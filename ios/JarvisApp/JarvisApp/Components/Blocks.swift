@@ -475,6 +475,66 @@ extension SettingsSection where Content == EmptyView {
     }
 }
 
+/// The place of a card that may have nothing to show yet, as a web
+/// component that returns null still runs its effects. A `Group` with
+/// nothing in it is no view at all, so a `.task` on it has nothing to
+/// start on and the card would never load; this is a view either way.
+struct CardSlot<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0, content: content)
+    }
+}
+
+/// Cards in a column, one gap apart. A card with nothing in it takes no
+/// room and no gap, so the cards around an empty `CardSlot` sit where they
+/// would without it.
+struct CardColumn: Layout {
+    var spacing: CGFloat
+
+    struct Arrangement: Equatable {
+        var tops: [CGFloat]
+        var height: CGFloat
+    }
+
+    static func arrange(heights: [CGFloat], spacing: CGFloat) -> Arrangement {
+        var tops: [CGFloat] = []
+        var y: CGFloat = 0
+        var above = false
+        for height in heights {
+            let shown = height > 0
+            if shown && above { y += spacing }
+            tops.append(y)
+            if shown {
+                y += height
+                above = true
+            }
+        }
+        return Arrangement(tops: tops, height: y)
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> Arrangement {
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        return Self.arrange(heights: heights, spacing: spacing)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let offered = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let width = offered ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        return CGSize(width: width, height: arrange(subviews, width: width).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let tops = arrange(subviews, width: bounds.width).tops
+        for (subview, top) in zip(subviews, tops) {
+            subview.place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + top), anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+}
+
 // MARK: - Sheet (Sheet in jm/shared/primitives.tsx)
 
 private struct SheetHeightKey: PreferenceKey {

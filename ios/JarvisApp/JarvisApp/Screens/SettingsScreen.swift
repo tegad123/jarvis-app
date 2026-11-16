@@ -30,48 +30,50 @@ struct SettingsScreen: View {
             title: "Settings",
             subtitle: "Your own accounts. Your assistant uses them for you; nobody else on the team can."
         ) {
-            if let problem {
-                ErrorState(
-                    label: "Settings unavailable", message: problem.message, detail: problem.detail,
-                    onRetry: { Task { await load() } })
-            }
+            CardColumn(spacing: JM.Space.s5) {
+                if let problem {
+                    ErrorState(
+                        label: "Settings unavailable", message: problem.message, detail: problem.detail,
+                        onRetry: { Task { await load() } })
+                }
 
-            SettingsSection(
-                title: "Your Google account",
-                description: "Your assistant uses it to check your calendar and email.",
-                status: connection != nil || phase != .idle ? SettingsWording.googleStatus(connection, phase: phase).status : nil,
-                rows: googleRows,
-                showsActions: phase != .disconnecting,
-                actions: {
-                    if !connected {
-                        JMButton("Connect", kind: .primary) {
-                            // The web's own connect flow, in the browser.
-                            if let url = model.client.webURL("/api/google/connect/start") {
-                                Platform.open(url)
+                SettingsSection(
+                    title: "Your Google account",
+                    description: "Your assistant uses it to check your calendar and email.",
+                    status: connection != nil || phase != .idle ? SettingsWording.googleStatus(connection, phase: phase).status : nil,
+                    rows: googleRows,
+                    showsActions: phase != .disconnecting,
+                    actions: {
+                        if !connected {
+                            JMButton("Connect", kind: .primary) {
+                                // The web's own connect flow, in the browser.
+                                if let url = model.client.webURL("/api/google/connect/start") {
+                                    Platform.open(url)
+                                }
+                            }
+                        } else {
+                            JMButton(confirm ? "Confirm disconnect" : "Disconnect") {
+                                Task { await disconnect() }
+                            }
+                            if confirm {
+                                JMButton("Cancel", kind: .ghost) { confirm = false }
                             }
                         }
-                    } else {
-                        JMButton(confirm ? "Confirm disconnect" : "Disconnect") {
-                            Task { await disconnect() }
-                        }
-                        if confirm {
-                            JMButton("Cancel", kind: .ghost) { confirm = false }
-                        }
-                    }
-                })
+                    })
 
-            if role != "operator" && model.session?.allows("browser") != false {
-                WebsiteLoginsSection()
-            }
-            if role != "operator" && model.session?.allows("imessage") != false {
-                MacMessagesSection()
-            }
-            if manager {
-                TeamSection()
-                ChannelsSection()
-            }
+                if role != "operator" && model.session?.allows("browser") != false {
+                    WebsiteLoginsSection()
+                }
+                if role != "operator" && model.session?.allows("imessage") != false {
+                    MacMessagesSection()
+                }
+                if manager {
+                    TeamSection()
+                    ChannelsSection()
+                }
 
-            PhoneSettings()
+                PhoneSettings()
+            }
         }
         .task { await load() }
         .onChange(of: scenePhase) { _, next in
@@ -132,7 +134,7 @@ private struct WebsiteLoginsSection: View {
     }
 
     var body: some View {
-        Group {
+        CardSlot {
             if enabled {
                 SettingsSection(
                     title: "Website logins",
@@ -156,8 +158,8 @@ private struct WebsiteLoginsSection: View {
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                             JMField("Password", text: $password, secure: true)
-                            JMButton("Save login", kind: .primary) { Task { await add() } }
-                                .disabled(busy || !complete)
+                            JMButton("Save login", kind: .primary, wide: true) { Task { await add() } }
+                                .disabled(busy)
                         }
                     })
             }
@@ -175,6 +177,8 @@ private struct WebsiteLoginsSection: View {
     }
 
     private func add() async {
+        // The web's fields are `required`: the browser won't submit without them.
+        guard complete else { return }
         busy = true
         error = nil
         defer { busy = false }
@@ -215,7 +219,7 @@ private struct MacMessagesSection: View {
     @State private var error: String?
 
     var body: some View {
-        Group {
+        CardSlot {
             if let status {
                 let devices = status.devices
                 let reminder = status.reminder.flatMap { $0.enabled && !devices.isEmpty ? $0 : nil }
@@ -472,7 +476,7 @@ private struct TeamSection: View {
     }
 
     var body: some View {
-        Group {
+        CardSlot {
             if let team {
                 SettingsSection(
                     title: "Team", description: Self.description, error: error,
@@ -677,7 +681,7 @@ private struct ChannelsSection: View {
     ]
 
     var body: some View {
-        Group {
+        CardSlot {
             if let settings {
                 let locked = busy || settings.canChange != true
                 SettingsSection(
