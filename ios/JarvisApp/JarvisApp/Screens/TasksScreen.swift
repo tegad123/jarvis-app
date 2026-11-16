@@ -275,6 +275,10 @@ struct TaskRow: View {
                             onChange: { onAssign($0.isEmpty ? nil : $0) })
                         JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
                     }
+                    // The web's shrink-0: the facts on the left wrap; the
+                    // picker and Archive keep their width, so a name is
+                    // never cut short of the picker's 180pt limit.
+                    .fixedSize()
                     .disabled(busy)
                 }
             }

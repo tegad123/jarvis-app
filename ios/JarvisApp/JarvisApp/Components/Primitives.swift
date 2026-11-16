@@ -391,10 +391,23 @@ struct JMSelect: View {
         } label: {
             HugLayout(maxWidth: 180) {
                 HStack(spacing: JM.Space.s1) {
-                    Text(current)
-                        .jmText(.caption)
-                        .foregroundStyle(Color.jmFg)
-                        .lineLimit(1)
+                    // A <select> is as wide as its longest option, whichever
+                    // one is showing, so a row of them lines up and a short
+                    // choice never leaves the long ones no room. The other
+                    // options are laid out, unseen, to give it that width.
+                    ZStack(alignment: .leading) {
+                        ForEach(options) { option in
+                            Text(option.label)
+                                .jmText(.caption)
+                                .lineLimit(1)
+                                .hidden()
+                                .accessibilityHidden(true)
+                        }
+                        Text(current)
+                            .jmText(.caption)
+                            .foregroundStyle(Color.jmFg)
+                            .lineLimit(1)
+                    }
                     Icon(.chevron, size: 14)
                         .rotationEffect(.degrees(90))
                         .foregroundStyle(Color.jmFgSecondary)
