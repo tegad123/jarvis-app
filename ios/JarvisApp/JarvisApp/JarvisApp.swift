@@ -11,8 +11,17 @@ struct JarvisApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if let name = LaunchPreview.name {
+                LaunchPreview.view(name)
+            } else {
+                RootView()
+                    .environmentObject(model)
+            }
+            #else
             RootView()
                 .environmentObject(model)
+            #endif
         }
     }
 }

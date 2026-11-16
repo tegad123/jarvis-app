@@ -8,10 +8,12 @@ import JarvisKit
 // rows the screenshots were taken with (PreviewTransport); nothing here
 // touches a network. Times are shown in America/Chicago, the zone the
 // screenshots were taken in, whatever zone the Mac is set to.
+//
+// A debug build opens straight on any numbered one: see LaunchPreview.swift.
 
 /// A screen as the app shows it: its model, its background, its theme.
 @MainActor
-private struct Stage<Screen: View>: View {
+struct Stage<Screen: View>: View {
     @StateObject private var model: AppModel
     private let screen: Screen
 
@@ -41,7 +43,7 @@ private struct Stage<Screen: View>: View {
 }
 
 /// A sheet over an empty screen, as `jmSheet` presents it.
-private struct SheetStage<Panel: View>: View {
+struct SheetStage<Panel: View>: View {
     @ViewBuilder var panel: () -> Panel
 
     var body: some View {
@@ -49,7 +51,7 @@ private struct SheetStage<Panel: View>: View {
     }
 }
 
-private let previewPeople = [
+let previewPeople = [
     PersonChoice(personKey: "dana", name: "Dana"),
     PersonChoice(personKey: "omar", name: "Omar"),
     PersonChoice(personKey: "priya", name: "Priya"),
