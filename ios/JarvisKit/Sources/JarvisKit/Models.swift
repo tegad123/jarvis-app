@@ -58,8 +58,9 @@ public struct AuthMethods: Decodable, Equatable {
     public var googleOnly: Bool { !pin && !passphrase }
 }
 
-/// What the phone sign-in path returns (app/devices.py). Held in memory.
-public struct AppTokens: Decodable, Equatable {
+/// What the phone sign-in path returns (app/devices.py). Kept in memory and,
+/// through the client's SessionStore, in the Keychain.
+public struct AppTokens: Codable, Equatable, Sendable {
     public var accessToken: String
     public var refreshToken: String
     public var deviceId: String

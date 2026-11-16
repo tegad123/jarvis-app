@@ -1,23 +1,32 @@
 import SwiftUI
 import JarvisKit
 
-/// Which of the three states the app is in: no address yet, signed out, or in.
+/// Which state the app is in: no address yet, checking a kept session,
+/// signed out, or in.
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
             Color.jmBg.ignoresSafeArea()
             if !model.hasOrigin {
                 ConnectScreen()
-            } else if model.session == nil {
-                SignInScreen()
-            } else {
+            } else if model.session != nil {
                 ShellView()
+            } else if model.checking {
+                // App.tsx's `checking`: the background and nothing else.
+                Color.clear.accessibilityLabel("Loading")
+            } else {
+                SignInScreen()
             }
         }
         .preferredColorScheme(model.light ? .light : .dark)
         .tint(Color.jmAccent)
+        .task { await model.resume() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await model.resume() } }
+        }
     }
 }
 

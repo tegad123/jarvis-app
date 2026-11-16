@@ -150,7 +150,13 @@ struct NDJSONParser {
 ///
 /// Two kinds of session, matching the server: the web's cookie (PIN sign-in,
 /// POST /api/login) and the phone's bearer tokens (Google through the system
-/// sign-in sheet, app/devices.py). Both live in memory only.
+/// sign-in sheet, app/devices.py).
+///
+/// Given a `SessionStore`, the client keeps whichever it holds there: it
+/// saves on sign-in and whenever the server rotates a token or cookie,
+/// `restoreSession()` puts it back on the next launch, and it is removed on
+/// sign-out, when the address changes, and the moment the server answers 401.
+/// Without a store the session lasts as long as the process.
 public final class JarvisClient {
     /// Where /app/start sends the one-time code. The server's default
     /// APP_MOBILE_REDIRECTS, and the app's URL scheme.
@@ -161,12 +167,24 @@ public final class JarvisClient {
     private var cookies = CookieJar()
     private var tokens: AppTokens?
     private var tokensExpire: Date?
+    private let store: SessionStore?
+    /// What the store holds, as far as this client knows, so an answer that
+    /// changes nothing is not written again.
+    private var stored: SavedSession?
     public private(set) var origin: TenantOrigin?
     public var aiConsent: Bool
 
-    public init(transport: HTTPTransport, aiConsent: Bool = false) {
+    /// Set when the store refused a read, a save or a delete: the session
+    /// then lives in memory only (or, after a failed delete, may still be
+    /// in the store). Names the operation and the status, never a credential.
+    public private(set) var sessionStoreError: String?
+    /// How many times the store has refused. A canary for the line above.
+    public private(set) var sessionStoreFailures = 0
+
+    public init(transport: HTTPTransport, aiConsent: Bool = false, sessionStore: SessionStore? = nil) {
         self.transport = transport
         self.aiConsent = aiConsent
+        self.store = sessionStore
     }
 
     public func useOrigin(_ raw: String) throws {
@@ -174,24 +192,98 @@ public final class JarvisClient {
         case .failure(let error):
             throw error
         case .success(let next):
-            if origin?.host != next.host {
-                cookies.clearAll()
-                tokens = nil
-                tokensExpire = nil
+            if let origin, origin.host != next.host {
+                // Another tenant: nothing issued by the old one goes with us,
+                // in memory or in the store.
+                endSession()
             }
             origin = next
         }
     }
 
     public func clearOrigin() {
-        cookies.clearAll()
-        tokens = nil
-        tokensExpire = nil
+        endSession()
         origin = nil
     }
 
     /// True when this client is signed in through the phone path.
     public var hasDeviceSession: Bool { tokens != nil }
+
+    /// True when the client holds something to sign requests with. Whether
+    /// the server still honours it is only known by asking (`session()`).
+    public var hasSession: Bool {
+        if tokens != nil { return true }
+        guard let host = origin?.host else { return false }
+        return cookies.header(for: host) != nil
+    }
+
+    // MARK: Staying signed in
+
+    /// Puts back the session the store kept, if it belongs to this address.
+    /// One kept for another address is deleted, not used. Call it once the
+    /// address is known, then ask `session()` whether the server still
+    /// honours it. Returns whether there is now a session to try.
+    @discardableResult
+    public func restoreSession() -> Bool {
+        guard let store, !hasSession else { return hasSession }
+        let saved: SavedSession?
+        do {
+            saved = try store.load()
+        } catch {
+            storeFailed(error)
+            // Unreadable is as good as absent, and must not be read again.
+            do { try store.clear() } catch { storeFailed(error) }
+            return false
+        }
+        guard let saved else { return false }
+        guard let host = origin?.host, saved.host == host, !saved.isEmpty else {
+            do { try store.clear() } catch { storeFailed(error) }
+            return false
+        }
+        cookies.restore(saved.cookies.map { StoredCookie(name: $0.name, value: $0.value, host: host) })
+        tokens = saved.tokens
+        tokensExpire = saved.tokens == nil ? nil : (saved.tokensExpire ?? .distantPast)
+        stored = saved
+        return true
+    }
+
+    /// Forgets the session here and in the store, without telling the
+    /// server. What sign-out, a 401 and a change of address all end in.
+    public func endSession() {
+        tokens = nil
+        tokensExpire = nil
+        cookies.clearAll()
+        stored = nil
+        guard let store else { return }
+        do { try store.clear() } catch { storeFailed(error) }
+    }
+
+    /// Writes the session as it now stands to the store.
+    private func persist() {
+        guard let store, let host = origin?.host else { return }
+        let next = SavedSession(
+            host: host,
+            cookies: cookies.cookies(for: host).map { SavedSession.Cookie(name: $0.name, value: $0.value) },
+            tokens: tokens, tokensExpire: tokensExpire)
+        guard next != stored else { return }
+        do {
+            if next.isEmpty {
+                try store.clear()
+                stored = nil
+            } else {
+                try store.save(next)
+                stored = next
+            }
+        } catch {
+            storeFailed(error)
+        }
+    }
+
+    private func storeFailed(_ error: Error) {
+        sessionStoreFailures += 1
+        sessionStoreError = (error as? SessionStoreError)?.description ?? "The session store failed"
+        NSLog("JarvisKit: %@ (failure %d)", sessionStoreError ?? "", sessionStoreFailures)
+    }
 
     // MARK: Sign-in
 
@@ -247,9 +339,7 @@ public final class JarvisClient {
         } else {
             _ = try? await send(method: "POST", path: "/api/logout", acceptError: true)
         }
-        tokens = nil
-        tokensExpire = nil
-        if let host = origin?.host { cookies.clear(host: host) }
+        endSession()
     }
 
     public func session() async throws -> SessionInfo {
@@ -271,7 +361,7 @@ public final class JarvisClient {
         if receipt.deleted || receipt.deletion != "pending" || !receipt.deactivated {
             throw JarvisError.http(502, "The server's reply did not match a pending request. Nothing here was treated as deleted.")
         }
-        dropSession()
+        endSession()
         return receipt
     }
 
@@ -305,7 +395,7 @@ public final class JarvisClient {
         if receipt.action != "team-deleted" || !receipt.deletedLocal || !receipt.signInBlocked {
             throw JarvisError.http(502, "The server did not confirm that this team's local records were removed.")
         }
-        dropSession()
+        endSession()
         return receipt
     }
 
@@ -434,6 +524,7 @@ public final class JarvisClient {
                 } catch is CancellationError {
                     continuation.finish(throwing: JarvisError.cancelled)
                 } catch {
+                    if (error as? JarvisError)?.isUnauthorized == true { self.endSession() }
                     continuation.finish(throwing: error)
                 }
             }
@@ -703,17 +794,12 @@ public final class JarvisClient {
         return cookies.names(for: host)
     }
 
-    private func dropSession() {
-        tokens = nil
-        tokensExpire = nil
-        if let host = origin?.host { cookies.clear(host: host) }
-    }
-
     private func adopt(_ next: AppTokens) {
         tokens = next
         tokensExpire = Date().addingTimeInterval(TimeInterval(next.expiresIn ?? 3600))
         // One session at a time: the phone's tokens replace a web cookie.
         if let host = origin?.host { cookies.clear(host: host) }
+        persist()
     }
 
     /// A new access token a minute before the old one runs out, so a long
@@ -732,10 +818,7 @@ public final class JarvisClient {
         request.setValue(nil, forHTTPHeaderField: "Authorization")
         let (data, response) = try await transport.send(request)
         guard (200..<300).contains(response.statusCode) else {
-            if response.statusCode == 401 {
-                tokens = nil
-                tokensExpire = nil
-            }
+            if response.statusCode == 401 { endSession() }
             throw JarvisError.http(response.statusCode, APIDecoding.message(from: data, status: response.statusCode))
         }
         adopt(try APIDecoding.decode(AppTokens.self, from: data))
@@ -754,10 +837,22 @@ public final class JarvisClient {
             (data, response) = try await perform(
                 method: method, path: path, query: query, body: body, contentType: contentType, headers: headers)
         }
+        if response.statusCode == 401, !signingIn, !Self.asksForThePIN(method: method, path: path) {
+            // The server no longer honours this session: it is not kept, and
+            // not offered again on the next launch.
+            endSession()
+        }
         if !acceptError && !(200..<300).contains(response.statusCode) {
             throw JarvisError.http(response.statusCode, APIDecoding.message(from: data, status: response.statusCode))
         }
         return data
+    }
+
+    /// The routes that check a PIN in the body and answer a wrong one with
+    /// 401. That 401 is about the PIN, so it does not end the session.
+    private static func asksForThePIN(method: String, path: String) -> Bool {
+        method == "POST"
+            && ["/api/login", "/api/account/deletion-request", "/api/account/tenant-deletion"].contains(path)
     }
 
     private func perform(
@@ -768,6 +863,7 @@ public final class JarvisClient {
         let (data, response) = try await transport.send(request)
         if let header = response.value(forHTTPHeaderField: "Set-Cookie"), let host = origin?.host {
             cookies.store(setCookieHeader: header, host: host)
+            persist()
         }
         return (data, response)
     }

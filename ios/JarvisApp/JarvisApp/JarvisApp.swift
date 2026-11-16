@@ -23,6 +23,10 @@ struct JarvisApp: App {
 final class AppModel: ObservableObject {
     @Published var originText: String
     @Published var session: SessionInfo?
+    /// True from launch until the server has said whether the session kept
+    /// in the Keychain still stands: the web's blank "checking" page, shown
+    /// instead of a sign-in screen that would only flash by.
+    @Published private(set) var checking = false
     /// A sentence for the first screen, such as a deletion receipt.
     @Published var status: String?
     /// The web's theme switch: dark unless the person chose light.
@@ -36,8 +40,10 @@ final class AppModel: ObservableObject {
         originText = saved
         light = UserDefaults.standard.string(forKey: Self.themeKey) == "light"
         let consent = UserDefaults.standard.bool(forKey: Self.consentKey)
-        client = JarvisClient(transport: URLSessionTransport(), aiConsent: consent)
+        client = JarvisClient(
+            transport: URLSessionTransport(), aiConsent: consent, sessionStore: DeviceSessionStore.make())
         if let parsed = try? Self.apply(saved, to: client) { originText = parsed }
+        checking = client.restoreSession()
     }
 
     /// For previews: a client that is already pointed somewhere, and
@@ -85,9 +91,23 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: Self.originKey)
     }
 
+    /// Signs out here, at the server, and in the Keychain.
     func signOut() async {
         await client.logout()
         session = nil
+    }
+
+    /// Asks the server about a session restored from the Keychain, as the
+    /// web asks about its cookie on load. A 401 removes it (JarvisKit does
+    /// that) and shows sign-in. If the server cannot be reached the session
+    /// is kept and sign-in is shown, as on the web; it is asked about again
+    /// the next time the app comes to the front.
+    func resume() async {
+        defer { checking = false }
+        guard session == nil, client.hasSession else { return }
+        if let restored = try? await client.session() {
+            session = restored
+        }
     }
 
     /// PIN sign-in, as the web does it: POST /api/login, then the session.
@@ -121,7 +141,8 @@ final class AppModel: ObservableObject {
 
     /// The sentence to show for a failed call: the server's own when it sent
     /// one, else `fallback`. A 401 signs the person out and returns nil,
-    /// because the sign-in screen is the message.
+    /// because the sign-in screen is the message. (JarvisKit has by then
+    /// dropped the session it was holding, and the copy in the Keychain.)
     func words(for error: Error, fallback: String) -> String? {
         guard let known = error as? JarvisError else { return "Could not reach Jarvis." }
         if known.isUnauthorized {

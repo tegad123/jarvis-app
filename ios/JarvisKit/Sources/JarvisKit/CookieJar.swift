@@ -6,8 +6,8 @@ struct StoredCookie: Equatable {
     var host: String
 }
 
-/// Session cookies for one process. Values are not printed. Cleared on logout
-/// and when the tenant origin changes. The PIN is never put here.
+/// Session cookies for one tenant. Values are not printed. Cleared on logout,
+/// on a 401, and when the tenant origin changes. The PIN is never put here.
 struct CookieJar: Equatable {
     private(set) var items: [StoredCookie] = []
 
@@ -33,6 +33,15 @@ struct CookieJar: Equatable {
     func header(for host: String) -> String? {
         let pairs = items.filter { $0.host == host }.map { "\($0.name)=\($0.value)" }
         return pairs.isEmpty ? nil : pairs.joined(separator: "; ")
+    }
+
+    func cookies(for host: String) -> [StoredCookie] {
+        items.filter { $0.host == host }
+    }
+
+    /// Puts back what a SessionStore kept, in place of whatever was there.
+    mutating func restore(_ saved: [StoredCookie]) {
+        items = saved
     }
 
     func names(for host: String) -> [String] {
