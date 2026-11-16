@@ -26,8 +26,8 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
     }
 
     /// A client already pointed at a made-up address, with Ask allowed.
-    public static func client(_ scenario: Scenario = .owner) -> JarvisClient {
-        let client = JarvisClient(transport: PreviewTransport(scenario), aiConsent: true)
+    public static func client(_ scenario: Scenario = .owner, now: Date = Date()) -> JarvisClient {
+        let client = JarvisClient(transport: PreviewTransport(scenario, now: now), aiConsent: true)
         try? client.useOrigin("https://jarvis.example")
         return client
     }
@@ -113,8 +113,8 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
     }
 
     /// Fills in the fixture clock: @@AGO:minutes@@ is an ISO time that long
-    /// ago, @@DAY:offset@@ a calendar day, and "@@TS:seconds@@" (with its
-    /// quotes) a Unix time.
+    /// ago, @@DAY:offset@@ the calendar day that many days from today, and
+    /// "@@TS:seconds@@" (with its quotes) a Unix time.
     func resolve(_ text: String) -> String {
         var out = ""
         var rest = Substring(text)
@@ -133,7 +133,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             case "AGO":
                 out += Self.iso(now.addingTimeInterval(-value * 60))
             case "DAY":
-                out += JarvisFormat.dayString(now.addingTimeInterval(value * 86_400))
+                out += Self.day(Int(value), from: now)
             case "TS":
                 if out.hasSuffix("\""), rest.hasPrefix("\"") {
                     out.removeLast()
@@ -145,6 +145,14 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             }
         }
         return out + rest
+    }
+
+    /// Counted in calendar days, not in 24-hour steps: the day a clock
+    /// change makes 23 or 25 hours long is still one day.
+    private static func day(_ offset: Int, from now: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = JarvisFormat.timeZone
+        return JarvisFormat.dayString(calendar.date(byAdding: .day, value: offset, to: now) ?? now)
     }
 
     private static func iso(_ date: Date) -> String {

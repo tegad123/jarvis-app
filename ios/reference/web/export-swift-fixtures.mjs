@@ -25,9 +25,19 @@ function table(role) {
   for (const full of routes.paths(role)) {
     const [path, query = ''] = full.split('?')
     const answer = routes.get(path, new URLSearchParams(query), { role, emptyHistory: false })
-    if (answer) out[full] = JSON.stringify(answer, null, 1)
+    if (!answer) continue
+    out[full] = JSON.stringify(answer, null, 1)
+    assertNoFixedDates(full, out[full])
   }
   return out
+}
+
+// A date written out in full is one that was read from the real clock
+// instead of the placeholder one: it would be right on the day of the export
+// and wrong on every day after. Refuse to write it.
+function assertNoFixedDates(key, text) {
+  const fixed = text.match(/\b20\d\d-\d\d-\d\d/)
+  if (fixed) throw new Error(`${key}: fixed date ${fixed[0]}; build it with ago(), day() or secondsAgo() inside a function`)
 }
 
 function literal(text) {

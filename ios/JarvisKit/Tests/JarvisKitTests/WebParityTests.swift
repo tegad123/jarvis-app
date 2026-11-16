@@ -720,4 +720,65 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(transport.resolve(#"{"ts": "@@TS:60@@", "at": "@@AGO:1@@", "day": "@@DAY:-1@@"}"#),
                        #"{"ts": 1786894475, "at": "2026-08-16T15:34:35.000000+00:00", "day": "2026-08-15"}"#)
     }
+
+    // MARK: Fixture dates move with the day the preview is opened
+
+    private static let fixedDate = try! NSRegularExpression(pattern: #"\b20\d\d-\d\d-\d\d"#)
+
+    private func fixedDates(in text: String) -> Int {
+        Self.fixedDate.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
+    }
+
+    func testNoFixtureCarriesAFixedDate() {
+        for (name, table) in [("owner", PreviewFixtures.owner), ("member", PreviewFixtures.member)] {
+            for (path, body) in table {
+                XCTAssertEqual(fixedDates(in: body), 0, "\(name) \(path) has a date that will go stale")
+            }
+        }
+        // The canary: the same check does find a date once the placeholders are filled in.
+        let resolved = PreviewTransport(.owner).resolve(PreviewFixtures.owner["/api/leads"] ?? "")
+        XCTAssertGreaterThan(fixedDates(in: resolved), 0)
+        // And the follow-up days are placeholders, not literals.
+        XCTAssertTrue(PreviewFixtures.owner["/api/leads"]?.contains(#""next_follow_up": "@@DAY:-2@@""#) == true)
+    }
+
+    func testLeadDueCountsDoNotDriftWithTheDate() async throws {
+        let zone = JarvisFormat.timeZone
+        defer { JarvisFormat.timeZone = zone }
+        JarvisFormat.timeZone = TimeZone(identifier: "America/Chicago")!
+
+        // The export day, months later, and an evening that is already
+        // tomorrow in UTC.
+        let days: [(Date, String)] = [
+            (Date(timeIntervalSince1970: 1_794_844_800), "2026-11-16"),
+            (Date(timeIntervalSince1970: 1_804_000_000), "2027-03-02"),
+            (Date(timeIntervalSince1970: 1_794_880_800), "2026-11-16"),
+        ]
+        for (now, today) in days {
+            let leads = try await PreviewTransport.client(.owner, now: now).leadsResponse()
+            XCTAssertEqual(leads.today, today)
+            let labels = leads.leads.map {
+                LeadDates.dueLabel(next: $0.nextFollowUp, today: leads.today, status: $0.status)
+            }
+            XCTAssertEqual(labels.map { $0?.now }, [true, true, false, true], today)
+            XCTAssertEqual(labels.filter { $0?.text.hasPrefix("Overdue") == true }.count, 1, today)
+            XCTAssertEqual(labels.filter { $0?.text == "Follow up today" }.count, 2, today)
+            XCTAssertEqual(
+                leads.leads.filter { LeadDates.isDue(next: $0.nextFollowUp, today: leads.today, status: $0.status) }.count,
+                3, today)
+        }
+    }
+
+    func testFixtureDaysAreCalendarDays() {
+        let zone = JarvisFormat.timeZone
+        defer { JarvisFormat.timeZone = zone }
+        JarvisFormat.timeZone = TimeZone(identifier: "America/Chicago")!
+        // 23:30 on the eve of the 23-hour day (clocks go forward 2027-03-14):
+        // 24 hours later is already the day after tomorrow.
+        let eve = Date(timeIntervalSince1970: 1_805_002_200)
+        XCTAssertEqual(JarvisFormat.dayString(eve), "2027-03-13")
+        XCTAssertEqual(JarvisFormat.dayString(eve.addingTimeInterval(86_400)), "2027-03-15")
+        let transport = PreviewTransport(.owner, now: eve)
+        XCTAssertEqual(transport.resolve("@@DAY:0@@ @@DAY:1@@ @@DAY:-2@@"), "2027-03-13 2027-03-14 2027-03-11")
+    }
 }

@@ -12,7 +12,9 @@
 let clock = {
   ago: (minutes) => new Date(Date.now() - minutes * 60_000).toISOString(),
   day: (offset) => {
-    const d = new Date(Date.now() + offset * 86_400_000)
+    // Calendar days, not 24-hour steps, so a clock change cannot skip a day.
+    const d = new Date()
+    d.setDate(d.getDate() + offset)
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
   },
   secondsAgo: (seconds) => Math.round(Date.now() / 1000) - seconds,
@@ -442,7 +444,10 @@ export function tasks() {
   }
 }
 
-const LEADS = [
+// A function, not a constant: the dates must be read when an answer is
+// built, after the Swift export has swapped the clock, and again on each
+// request so a long-running stub does not keep yesterday's "today".
+const leadRows = () => [
   {
     lead_id: 'ld-1',
     name: 'Renee Castillo',
@@ -526,7 +531,8 @@ const LEADS = [
 ]
 
 export function leads(role) {
-  const list = role === 'member' ? LEADS.filter((l) => l.tab === 'omar') : LEADS
+  const all = leadRows()
+  const list = role === 'member' ? all.filter((l) => l.tab === 'omar') : all
   return {
     leads: list,
     count: list.length,
@@ -541,7 +547,8 @@ export function leads(role) {
 }
 
 export function lead(id) {
-  const base = LEADS.find((l) => l.lead_id === id) ?? LEADS[0]
+  const all = leadRows()
+  const base = all.find((l) => l.lead_id === id) ?? all[0]
   return {
     lead: {
       ...base,
