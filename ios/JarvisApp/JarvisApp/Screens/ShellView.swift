@@ -418,7 +418,18 @@ struct HomeView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: JM.Space.s4) {
+        GeometryReader { proxy in
+            content(HomeLayout(
+                height: proxy.size.height,
+                safeTop: proxy.safeAreaInsets.top, safeBottom: proxy.safeAreaInsets.bottom))
+        }
+        // A sheet's keyboard must not re-space the list behind it.
+        .ignoresSafeArea(.keyboard)
+        .background(Color.jmBg.ignoresSafeArea())
+    }
+
+    private func content(_ layout: HomeLayout) -> some View {
+        VStack(alignment: .leading, spacing: layout.gap) {
             HStack {
                 Text("Jarvis")
                     .jmText(.heading)
@@ -439,13 +450,13 @@ struct HomeView: View {
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: JM.Space.s4) {
+                VStack(alignment: .leading, spacing: layout.gap) {
                     if let direct {
                         ConversationRow(thread: direct, onTap: { onOpen(direct) })
                     }
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 2) {
-                            sectionHeading(section.category.name) {
+                            sectionHeading(section.category.name, below: layout.headingGap) {
                                 if manager {
                                     JMButton(icon: .more, kind: .ghost, label: "Edit \(section.category.name)") {
                                         onEditCategory(section.category)
@@ -463,7 +474,7 @@ struct HomeView: View {
                     }
                     if !ungrouped.isEmpty || !anyChannel || manager {
                         VStack(alignment: .leading, spacing: 2) {
-                            sectionHeading("Channels") {
+                            sectionHeading("Channels", below: layout.headingGap) {
                                 if manager {
                                     JMButton(icon: .plus, kind: .ghost, label: "New category", action: onNewCategory)
                                 }
@@ -484,8 +495,9 @@ struct HomeView: View {
 
             footer
         }
-        .padding(JM.Space.s3)
-        .background(Color.jmBg.ignoresSafeArea())
+        .padding(.horizontal, JM.Space.s3)
+        .padding(.top, layout.top)
+        .padding(.bottom, layout.bottom)
     }
 
     private func navRow(_ item: NavItem) -> some View {
@@ -513,7 +525,9 @@ struct HomeView: View {
         .buttonStyle(JMRowStyle())
     }
 
-    private func sectionHeading<Trailing: View>(_ label: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+    private func sectionHeading<Trailing: View>(
+        _ label: String, below: CGFloat, @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
         HStack(spacing: JM.Space.s1) {
             Text(label)
                 .jmText(.caption)
@@ -525,7 +539,7 @@ struct HomeView: View {
         }
         .frame(minHeight: JM.Size.controlSm)
         .padding(.leading, JM.Space.s3)
-        .padding(.bottom, JM.Space.s1)
+        .padding(.bottom, below)
     }
 
     private func note(_ text: String) -> some View {
@@ -579,6 +593,71 @@ struct HomeView: View {
         .overlay(alignment: .top) {
             Rectangle().fill(Color.jmBorder).frame(height: 1)
         }
+    }
+}
+
+/// The home screen's vertical spacing.
+///
+/// The web's sidebar is spaced for the 852pt-tall viewport its reference
+/// screenshots are taken at, where the whole list down to the last channel
+/// is on screen with no scrolling. A phone gives the app less than that: an
+/// iPhone 17 keeps 62pt for the Dynamic Island and 34pt for the home
+/// indicator, which leaves 778pt, and at that height the web's own spacing
+/// pushes the last row ("Team" in the reference) below the fold. So below
+/// the reference height the gaps close up, and nothing else changes: every
+/// row, icon and type size is the web's.
+struct HomeLayout: Equatable {
+    /// Above the "Jarvis" heading and below the footer.
+    var top: CGFloat
+    var bottom: CGFloat
+    /// Between the heading, the tabs, the list and the footer, and between
+    /// the sections of the list (the web's gap-jm-4).
+    var gap: CGFloat
+    /// Under a section's heading (the web's mb-jm-1).
+    var headingGap: CGFloat
+
+    /// The web's spacing, unchanged.
+    static let web = HomeLayout(top: JM.Space.s3, bottom: JM.Space.s3, gap: JM.Space.s4, headingGap: JM.Space.s1)
+
+    /// The viewport height of the web reference screenshots.
+    static let referenceHeight: CGFloat = 852
+
+    init(top: CGFloat, bottom: CGFloat, gap: CGFloat, headingGap: CGFloat) {
+        self.top = top
+        self.bottom = bottom
+        self.gap = gap
+        self.headingGap = headingGap
+    }
+
+    /// `height` is what the screen leaves the app between its safe areas.
+    init(height: CGFloat, safeTop: CGFloat, safeBottom: CGFloat) {
+        guard height < Self.referenceHeight else {
+            self = .web
+            return
+        }
+        // The status bar and the home indicator already stand in for the
+        // web's 12pt of padding at those two edges.
+        self.init(
+            top: safeTop > 0 ? 0 : JM.Space.s3,
+            bottom: safeBottom > 0 ? 0 : JM.Space.s3,
+            gap: JM.Space.s2,
+            headingGap: 0)
+    }
+
+    /// How tall the home screen is with nothing scrolled: `tabs` rows in the
+    /// tab list, the Ask Jarvis row, and one entry per section with its
+    /// number of channel rows. The row heights are the web's.
+    func height(tabs: Int, direct: Bool, sections: [Int]) -> CGFloat {
+        let control = JM.Size.control
+        let row: CGFloat = 58
+        let nav = CGFloat(tabs) * control + CGFloat(max(tabs - 1, 0)) * 2
+        var blocks: [CGFloat] = direct ? [row] : []
+        for channels in sections {
+            blocks.append(control + headingGap + CGFloat(channels) * (2 + row))
+        }
+        let list = blocks.reduce(0, +) + CGFloat(max(blocks.count - 1, 0)) * gap
+        let footer = JM.Space.s3 + control
+        return top + control + gap + nav + gap + list + gap + footer + bottom
     }
 }
 

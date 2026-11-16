@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Type-checks ios/JarvisApp/JarvisApp/**/*.swift on Linux against Shim/.
+# Type-checks ios/JarvisApp/JarvisApp/**/*.swift on Linux against Shim/,
+# then runs Tests/ against the same sources.
 #
 #   ios/reference/typecheck/check.sh
 #
@@ -33,3 +34,5 @@ done < <(find "$app" -name '*.swift' -print0 | sort -z)
 echo "Type-checking $count files from ${app#"$here"/}"
 cd "$here"
 swift build --target JarvisAppCheck "$@"
+echo "Running the app's logic tests"
+swift test "$@"
