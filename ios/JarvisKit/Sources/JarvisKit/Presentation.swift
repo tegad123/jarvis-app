@@ -9,9 +9,10 @@ import Foundation
 public enum JarvisTime {
     /// Reads what the server writes: Python's isoformat() on a UTC-aware
     /// datetime ('2026-08-16T15:35:35.051992+00:00'), a trailing Z, or a bare
-    /// date. A time with no zone is read in the phone's own zone, a bare date
-    /// as UTC midnight, as the browser reads them.
-    public static func parse(_ raw: String?, timeZone: TimeZone = .current) -> Date? {
+    /// date. A time with no zone is read in the phone's own zone
+    /// (`JarvisFormat.timeZone`), a bare date as UTC midnight, as the browser
+    /// reads them.
+    public static func parse(_ raw: String?, timeZone: TimeZone = JarvisFormat.timeZone) -> Date? {
         guard let raw else { return nil }
         let text = Array(raw.trimmingCharacters(in: .whitespaces).utf8)
         var at = 0
@@ -136,10 +137,20 @@ public enum JarvisTime {
     }
 }
 
-/// Locale-following date text. Tests pin the locale and zone.
+/// Locale-following date text. Every clock time and calendar day the app
+/// prints goes through this zone: the phone's own, unless a test or a preview
+/// pins it.
 public enum JarvisFormat {
     nonisolated(unsafe) public static var locale: Locale = .current
     nonisolated(unsafe) public static var timeZone: TimeZone = .current
+
+    /// A Gregorian calendar in `timeZone`, for a date picker.
+    public static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        calendar.timeZone = timeZone
+        return calendar
+    }
 
     public static func string(_ date: Date, template: String) -> String {
         let formatter = DateFormatter()

@@ -7,6 +7,9 @@
 //
 // CHROME=/path/to/chrome overrides the browser. The viewport is an iPhone's
 // 393 x 852 points at 2x, which is the web app's phone layout (below 768px).
+// The stub and the browser both run in America/Chicago, the zone the SwiftUI
+// previews are pinned to, so a clock time reads the same in both whatever
+// machine took the picture.
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -21,6 +24,7 @@ const BASE = `http://127.0.0.1:${PORT}`
 const CHROME = process.env.CHROME || 'google-chrome'
 const W = 393
 const H = 852
+const ZONE = 'America/Chicago'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -38,7 +42,8 @@ async function waitFor(fn, what, timeout = 15000) {
   }
 }
 
-const server = spawn(process.execPath, [join(HERE, 'server.mjs'), String(PORT)], { stdio: 'inherit' })
+const env = { ...process.env, TZ: ZONE }
+const server = spawn(process.execPath, [join(HERE, 'server.mjs'), String(PORT)], { stdio: 'inherit', env })
 const profile = await mkdtemp(join(tmpdir(), 'jarvis-ref-'))
 const chrome = spawn(
   CHROME,
@@ -52,7 +57,7 @@ const chrome = spawn(
     '--force-color-profile=srgb',
     'about:blank',
   ],
-  { stdio: 'ignore' },
+  { stdio: 'ignore', env },
 )
 
 let failed = false
@@ -96,6 +101,9 @@ try {
   await send('Runtime.enable')
   await viewport()
   await send('Emulation.setTouchEmulationEnabled', { enabled: true })
+  await send('Emulation.setTimezoneOverride', { timezoneId: ZONE })
+  const zone = await evaluate('Intl.DateTimeFormat().resolvedOptions().timeZone')
+  if (zone !== ZONE) throw new Error(`the browser is in ${zone}, not ${ZONE}`)
 
   const stub = (state) =>
     fetch(`${BASE}/__stub/set`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) })

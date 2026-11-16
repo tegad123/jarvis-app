@@ -769,6 +769,54 @@ final class WebParityTests: XCTestCase {
         }
     }
 
+    func testPreviewsRenderInOneZoneWhateverTheMachineIs() async throws {
+        let zone = JarvisFormat.timeZone
+        let locale = JarvisFormat.locale
+        defer {
+            JarvisFormat.timeZone = zone
+            JarvisFormat.locale = locale
+        }
+        JarvisFormat.locale = Locale(identifier: "en_US")
+        XCTAssertEqual(PreviewTransport.timeZone.identifier, "America/Chicago")
+
+        // 02:10 UTC on Nov 17 is still the evening of Nov 16 in Chicago.
+        let now = Date(timeIntervalSince1970: 1_794_881_400)
+        func render() async throws -> [String] {
+            let client = PreviewTransport.client(.owner, now: now)
+            let leads = try await client.leadsResponse()
+            let detail = try await client.lead(id: "ld-1")
+            // Newer systems put a narrow no-break space before AM/PM, older ones a plain one.
+            return [
+                leads.today ?? "",
+                JarvisTime.clock("2026-11-17T02:10:00+00:00"),
+                JarvisTime.stamp(detail.timeline.first?.at),
+                JarvisFormat.dayString(now),
+                JarvisTime.clock("2026-11-16T20:10:00"),
+            ].map { $0.replacingOccurrences(of: "\u{202F}", with: " ") }
+        }
+
+        // The canary: on a machine in UTC, unpinned, the same rows read differently.
+        JarvisFormat.timeZone = TimeZone(identifier: "UTC")!
+        let unpinned = try await render()
+        XCTAssertEqual(unpinned[0], "2026-11-17")
+        XCTAssertEqual(unpinned[1], "2:10 AM")
+
+        var pinned: [[String]] = []
+        for machine in ["UTC", "Asia/Tokyo", "America/Los_Angeles"] {
+            JarvisFormat.timeZone = TimeZone(identifier: machine)!
+            PreviewTransport.pinTimeZone()
+            pinned.append(try await render())
+        }
+        XCTAssertEqual(pinned[0][0], "2026-11-16")
+        XCTAssertEqual(pinned[0][1], "8:10 PM")
+        XCTAssertEqual(pinned[0][3], "2026-11-16")
+        // A time the server wrote without a zone is read in the same zone it is shown in.
+        XCTAssertEqual(pinned[0][4], "8:10 PM")
+        XCTAssertNotEqual(pinned[0], unpinned)
+        XCTAssertEqual(pinned[1], pinned[0])
+        XCTAssertEqual(pinned[2], pinned[0])
+    }
+
     func testFixtureDaysAreCalendarDays() {
         let zone = JarvisFormat.timeZone
         defer { JarvisFormat.timeZone = zone }

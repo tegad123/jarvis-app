@@ -17,6 +17,16 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         case signedOut
     }
 
+    /// The zone every preview renders in, and the zone the web reference
+    /// screenshots are taken in (ios/reference/web/capture.mjs).
+    public static let timeZone = TimeZone(identifier: "America/Chicago") ?? TimeZone(secondsFromGMT: -6 * 3600)!
+
+    /// Pins the app's clock to `timeZone`, so a preview shows the same times
+    /// and the same "today" on any machine. Call it before the first screen.
+    public static func pinTimeZone() {
+        JarvisFormat.timeZone = timeZone
+    }
+
     private let scenario: Scenario
     private let now: Date
 

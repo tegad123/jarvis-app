@@ -456,6 +456,8 @@ struct JMDateField: View {
                     .datePickerStyle(.graphical)
                     .labelsHidden()
                     .tint(Color.jmAccent)
+                    .environment(\.calendar, JarvisFormat.calendar)
+                    .environment(\.timeZone, JarvisFormat.timeZone)
             }
         }
     }

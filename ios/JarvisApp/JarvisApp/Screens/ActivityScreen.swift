@@ -73,7 +73,7 @@ struct ActivityScreen: View {
     /// A summary that fails never blanks the list.
     private func load() async {
         async let feed = model.client.feed(limit: 50)
-        async let today = model.client.feedSummary(timeZone: TimeZone.current.identifier)
+        async let today = model.client.feedSummary(timeZone: JarvisFormat.timeZone.identifier)
         do {
             events = try await feed
             problem = nil

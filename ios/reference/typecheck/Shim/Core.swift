@@ -307,6 +307,14 @@ public struct EnvironmentValues {
         get { .leftToRight }
         set {}
     }
+    public var calendar: Calendar {
+        get { Calendar(identifier: .gregorian) }
+        set {}
+    }
+    public var timeZone: TimeZone {
+        get { TimeZone(secondsFromGMT: 0)! }
+        set {}
+    }
     public var isEnabled: Bool {
         get { true }
         set {}

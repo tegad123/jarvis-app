@@ -6,7 +6,8 @@ import JarvisKit
 // in the same order and under the same name, so the two can be put side by
 // side. They run the real screens and the real client against the invented
 // rows the screenshots were taken with (PreviewTransport); nothing here
-// touches a network.
+// touches a network. Times are shown in America/Chicago, the zone the
+// screenshots were taken in, whatever zone the Mac is set to.
 
 /// A screen as the app shows it: its model, its background, its theme.
 @MainActor
@@ -19,6 +20,7 @@ private struct Stage<Screen: View>: View {
         @ViewBuilder screen: () -> Screen
     ) {
         Platform.registerFonts()
+        PreviewTransport.pinTimeZone()
         let client = connected
             ? PreviewTransport.client(scenario)
             : JarvisClient(transport: PreviewTransport(.signedOut))
