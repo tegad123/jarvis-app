@@ -15,11 +15,12 @@ The server is unchanged.
 | `JarvisApp/JarvisApp/Components/` | Jarvis Mono components (`frontend/src/jm/*`) in SwiftUI. |
 | `JarvisApp/JarvisApp/Screens/` | One file per web screen. |
 | `JarvisApp/JarvisApp/Platform/Platform.swift` | Everything that needs UIKit: fonts, the system sign-in sheet, pickers, pasteboard. |
-| `JarvisApp/JarvisApp/Preview/Previews.swift` | A `#Preview` per reference screenshot, on the same invented rows. |
+| `JarvisApp/JarvisApp/Preview/Previews.swift` | A `#Preview` per reference screenshot, on the same invented rows, with times in America/Chicago whatever the Mac's zone. |
+| `JarvisApp/JarvisApp/Preview/LaunchPreview.swift` | Debug builds only: `-JarvisPreview <nn>` opens the app on that preview. |
 | `JarvisApp/JarvisApp/Fonts/` | Geist Regular, Medium and SemiBold (SIL Open Font License, `OFL.txt`), the web's typeface. |
 | `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (#2563EB, `--jm-accent`) and `AppIcon`. |
 | `reference/web/` | A stub server and a headless-Chrome capture of every web screen at phone size; `screens/` holds the pictures. |
-| `reference/typecheck/` | A Linux type-check of the app's sources against a hand-written copy of the SwiftUI declarations they use. |
+| `reference/typecheck/` | A Linux type-check of the app's sources against a hand-written copy of the SwiftUI declarations they use, and tests of the app's layout arithmetic. |
 
 The web app has no logo or favicon in this repo: its mark is the word
 "Jarvis" in Geist SemiBold. The app icon is that wordmark's "J" in the web's
@@ -75,11 +76,23 @@ Phone only, with no web twin:
 - **Menus**: the web's hover and right-click menus are a long press; its
   selects are the system menu; its date input is a pill with a calendar under
   it; an attachment opens in Quick Look rather than a new tab.
-- **Small drawing differences**: an @mention is tinted without the web's
-  rounded corners, streamed words do not fade in one by one, and the mention
-  list completes the @word at the end of the draft rather than at the caret.
-- **The session is kept in memory.** Closing the app signs the person out.
-  Keeping it would mean the Keychain, which is not in this change.
+- **Small drawing differences**: streamed words do not fade in one by one,
+  and the mention list completes the @word at the end of the draft rather
+  than at the caret.
+- **Text selection in a bubble with an @mention.** The web's rounded chip
+  needs the message set word by word (`WordFlow`), so in someone else's
+  bubble that has a mention the text can't be selected across words. Its
+  long-press menu has Copy. Other bubbles select as before.
+- **Home on a phone shorter than the reference.** The web pictures are
+  393 × 852. An iPhone 17 keeps 778pt between its safe areas, and the web's
+  own layout at that height also leaves the last channel row below the fold.
+  So that the row is on screen, below 852pt the home list drops the 12pt edge
+  padding the safe areas already give, halves the 16pt gaps and drops the 4pt
+  under a section heading (`HomeLayout`). Rows, type and icons do not change.
+  On a 759pt or 763pt phone (iPhone 16, 16e) up to 5pt of the last row's
+  bottom padding still runs off.
+- **The session outlives the app**, which a browser tab's does too, but it
+  is kept in the Keychain rather than a cookie jar. See Sign-in below.
 
 ## What a Mac with Xcode builds
 
@@ -95,29 +108,54 @@ Signing uses an empty development team and the placeholder bundle id
 `com.example.jarvis.development`. Replace both before a device or TestFlight
 build. There is no Apple team id in this repo.
 
-The previews in `Preview/Previews.swift` run without a server. To see the
-same rows in the simulator, run the stub and type its address on the Connect
-screen. It needs HTTPS, so put it behind a tunnel or a local certificate:
+The previews in `Preview/Previews.swift` run without a server. A debug build
+opens on any numbered one, to photograph the simulator next to the web
+picture of the same number:
+
+```bash
+xcrun simctl launch booted com.example.jarvis.development -JarvisPreview 19
+```
+
+A name that is no preview shows a screen saying so. Release builds do not
+have the argument.
+
+To use the app itself against the same rows, run the stub and type its
+address on the Connect screen. It needs HTTPS, so put it behind a tunnel or
+a local certificate:
 
 ```bash
 node ios/reference/web/server.mjs      # the web app and the stub API
 node ios/reference/web/capture.mjs     # retake the web pictures
 ```
 
+`capture.mjs` runs the stub and Chrome in America/Chicago, the zone the
+previews use. The leads pictures show follow-up days counted from today, so
+those six change with the date; the previews count the same days from the
+same fixtures (`@@DAY:n@@` in `PreviewFixtures.swift`).
+
 ## What Linux checks
 
 None of these is an Xcode or simulator build.
 
 ```bash
-cd ios/JarvisKit && swift test         # the client, wording, icons, fixtures
-ios/reference/typecheck/check.sh       # the app's sources against the shim
+cd ios/JarvisKit && swift test         # the client, session store, wording, icons, fixtures
+ios/reference/typecheck/check.sh       # the app's sources against the shim, then its logic tests
 ```
 
 `check.sh` compiles every file under `JarvisApp/JarvisApp` against
 `reference/typecheck/Shim`, a hand-written copy of the SwiftUI declarations
-the app uses. It catches wrong names, labels and types. It cannot catch what
-the copy gets wrong about SwiftUI, it does not see the UIKit half of
-`Platform.swift` or the `UIColor` branch of the theme, and it draws nothing.
+the app uses, once as a debug build and once as a release build. It catches
+wrong names, labels and types. It cannot catch what the copy gets wrong
+about SwiftUI, it does not see the UIKit half of `Platform.swift` or the
+`UIColor` branch of the theme, and it draws nothing. It then runs
+`reference/typecheck/Tests`: the arithmetic behind the home spacing, the
+word-by-word message layout and the settings column, and a check that each
+`-JarvisPreview` case is its `#Preview`.
+
+Linux has no Keychain. `KeychainSessionStore` and its one test are inside
+`#if canImport(Security)` and have only ever been compiled and run on a Mac;
+everything else about keeping a session is tested here against
+`MemorySessionStore`.
 
 ## Delete the team
 
@@ -158,3 +196,26 @@ for this phone's tokens (`app/devices.py`). PIN sign-in posts `person_key`
 and `pin` to `/api/login`, as the web does. A Google-only tenant shows no PIN
 link, as on the web (`/api/auth/methods`). App Store guideline 4.8 (offering
 another sign-in next to Google) is not decided here.
+
+The session is kept in the Keychain: one `kSecClassGenericPassword` item
+under the service `<bundle id>.session`, readable after the first unlock,
+this device only, not synced. It holds the tenant host and either the web
+session's cookie (PIN) or the phone's tokens (Google); never the PIN. The
+client (`JarvisClient`, `SessionStore.swift`) writes it when either changes,
+including each time the server rotates the tokens, and restores it at
+launch, when the app asks `/api/session` before showing anything. It is
+deleted on sign-out (also when the server can't be reached), when the
+address changes, when the account or team is deleted, and on any 401 other
+than a wrong PIN. If the server can't be reached at launch the sign-in
+screen shows and the session is kept; it is tried again when the app comes
+back to the front.
+
+How long that lasts is the server's rule, unchanged: a PIN session is the
+web's cookie and ends after `APP_SESSION_MAX_AGE` (12 hours by default); a
+Google sign-in lasts as long as the server keeps accepting the device's
+refresh token (`app/devices.py`).
+
+A Keychain call that fails is not silent: the client counts it
+(`sessionStoreFailures`), keeps the reason (`sessionStoreError`: the
+operation and status, never a credential) and logs that line. The person
+stays signed in for that run and signs in again next launch.
