@@ -658,6 +658,20 @@ public struct MentionRun: Equatable {
     public var isSelf: Bool
 }
 
+/// One unbreakable word of a message: its pieces (plain text and mentions,
+/// with nothing between them), and what separated it from the word before.
+public struct MentionWord: Equatable, Identifiable {
+    public var id: Int
+    public var pieces: [MentionRun]
+    /// Blanks before it on its own line. A tab counts as four.
+    public var spacesBefore: Int
+    /// Line breaks before it: 0 on the same line, 1 on the next, 2 after
+    /// one empty line.
+    public var breaksBefore: Int
+
+    public var hasMention: Bool { pieces.contains { $0.isMention } }
+}
+
 public enum Mentions {
     /// Splits text on @Name for the names given. A name only counts when it
     /// is not part of an address or a longer word, as on the web.
@@ -688,6 +702,59 @@ public enum Mentions {
             runs.append(MentionRun(text: whole.substring(from: at), isMention: false, isSelf: false))
         }
         return runs
+    }
+
+    /// The same text cut into words, for a bubble that draws each @mention
+    /// as a chip and so has to lay the words out itself. A word is whatever
+    /// stands between blanks, and is never broken: "@Dana," is one word of
+    /// two pieces, the mention and the comma. Each word carries the blanks
+    /// and line breaks that came before it, so the bubble can keep them the
+    /// way the web's `white-space: pre-wrap` does.
+    public static func words(_ text: String, names: [String], selfNames: [String] = []) -> [MentionWord] {
+        var words: [MentionWord] = []
+        var pieces: [MentionRun] = []
+        var plain = ""
+        var spaces = 0
+        var breaks = 0
+
+        func endPiece() {
+            guard !plain.isEmpty else { return }
+            pieces.append(MentionRun(text: plain, isMention: false, isSelf: false))
+            plain = ""
+        }
+        func endWord() {
+            endPiece()
+            guard !pieces.isEmpty else { return }
+            words.append(MentionWord(id: words.count, pieces: pieces, spacesBefore: spaces, breaksBefore: breaks))
+            pieces = []
+            spaces = 0
+            breaks = 0
+        }
+
+        for run in runs(text, names: names, selfNames: selfNames) {
+            if run.isMention {
+                endPiece()
+                pieces.append(run)
+                continue
+            }
+            for character in run.text {
+                if character.isNewline {
+                    endWord()
+                    breaks += 1
+                    spaces = 0
+                } else if character == "\t" {
+                    endWord()
+                    spaces += 4
+                } else if character.isWhitespace {
+                    endWord()
+                    spaces += 1
+                } else {
+                    plain.append(character)
+                }
+            }
+        }
+        endWord()
+        return words
     }
 
     /// The @word being typed at the end of the draft, if there is one:

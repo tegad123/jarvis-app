@@ -222,31 +222,40 @@ struct ChatScreen: View {
             let column = min(outer.size.width, JM.Size.chat) - JM.Space.s4 * 2
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: JM.Space.s5) {
-                        conversation(width: column)
-                        if let error {
-                            SystemLine(tone: .error, text: error)
+                    VStack(spacing: 0) {
+                        VStack(alignment: .leading, spacing: JM.Space.s5) {
+                            conversation(width: column)
+                            if let error {
+                                SystemLine(tone: .error, text: error)
+                            }
+                            if let notice {
+                                SystemLine(text: notice)
+                            }
+                            if let verified {
+                                SystemLine(tone: verified.ok ? .done : .error, text: verified.message)
+                            }
+                            if lastAssistant == nil {
+                                SavedActions(saved: [], live: chatActions)
+                            }
                         }
-                        if let notice {
-                            SystemLine(text: notice)
-                        }
-                        if let verified {
-                            SystemLine(tone: verified.ok ? .done : .error, text: verified.message)
-                        }
-                        if lastAssistant == nil {
-                            SavedActions(saved: [], live: chatActions)
-                        }
+                        .padding(.horizontal, JM.Space.s4)
+                        .padding(.vertical, JM.Space.s6)
+                        .frame(maxWidth: JM.Size.chat, alignment: .leading)
+                        .frame(maxWidth: .infinity)
+                        .background(GeometryReader { inner in
+                            let frame = inner.frame(in: .named("chat"))
+                            Color.clear.preference(
+                                key: ChatGeometryKey.self, value: ChatGeometry(bottom: frame.maxY, height: frame.height))
+                        })
+                        Color.clear.frame(height: 1).id(Self.end)
                     }
-                    .padding(.horizontal, JM.Space.s4)
-                    .padding(.vertical, JM.Space.s6)
-                    .frame(maxWidth: JM.Size.chat, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                    .background(GeometryReader { inner in
-                        let frame = inner.frame(in: .named("chat"))
-                        Color.clear.preference(
-                            key: ChatGeometryKey.self, value: ChatGeometry(bottom: frame.maxY, height: frame.height))
-                    })
-                    Color.clear.frame(height: 1).id(Self.end)
+                    // As on the web, a conversation starts at the top and
+                    // grows down: one too short to fill the screen sits
+                    // under the header, not on the composer. The column is
+                    // at least as tall as the screen, so the bottom anchor
+                    // below only has something to do once there is more
+                    // than a screenful, and then it shows the latest.
+                    .frame(maxWidth: .infinity, minHeight: outer.size.height, alignment: .top)
                 }
                 .coordinateSpace(name: "chat")
                 .defaultScrollAnchor(.bottom)
@@ -691,27 +700,28 @@ struct MessageBubble: View {
             style: .continuous)
     }
 
-    /// The words, with each @name marked. Inside the reader's own blue
+    /// The reader's own words, with each @name marked. Inside the blue
     /// bubble a tinted chip would vanish: weight and an underline instead.
     private func marked(_ text: String, _ mentions: MentionNames) -> AttributedString {
         var out = AttributedString()
         for run in Mentions.runs(text, names: mentions.names + mentions.own, selfNames: mentions.own) {
             var part = AttributedString(run.text)
             if run.isMention {
-                if mine {
-                    part.swiftUI.font = JMTextStyle.body.font(.semibold)
-                    part.swiftUI.underlineStyle = Text.LineStyle.single
-                } else if run.isSelf {
-                    part.swiftUI.backgroundColor = Color.jmAccent
-                    part.swiftUI.foregroundColor = Color.jmOnAccent
-                } else {
-                    part.swiftUI.backgroundColor = Color.jmAccentSoft
-                    part.swiftUI.foregroundColor = Color.jmAccentSoftText
-                }
+                part.swiftUI.font = JMTextStyle.body.font(.semibold)
+                part.swiftUI.underlineStyle = Text.LineStyle.single
             }
             out += part
         }
         return out
+    }
+
+    /// Someone else's words, cut up for chips, when there is an @name in
+    /// them to draw one for. Nil for the reader's own bubble and for text
+    /// with no mention, which stay one piece of selectable text.
+    private func chipped(_ text: String) -> [MentionWord]? {
+        guard let mentions, !mine else { return nil }
+        let words = Mentions.words(text, names: mentions.names + mentions.own, selfNames: mentions.own)
+        return words.contains { $0.hasMention } ? words : nil
     }
 
     var body: some View {
@@ -739,16 +749,22 @@ struct MessageBubble: View {
                     .accessibilityLabel(typingLabel ?? "Jarvis is thinking")
             } else if let text, !text.isEmpty {
                 Group {
-                    if let mentions {
-                        Text(marked(text, mentions))
+                    if let words = chipped(text) {
+                        MentionFlow(words: words, text: text)
                     } else {
-                        Text(text)
+                        Group {
+                            if let mentions {
+                                Text(marked(text, mentions))
+                            } else {
+                                Text(text)
+                            }
+                        }
+                        .jmText(.body)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .jmText(.body)
                 .foregroundStyle(mine ? Color.jmOnAccent : Color.jmFg)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, JM.Space.s4)
                 .padding(.vertical, JM.Space.s3)
                 .background(mine ? Color.jmAccent : Color.jmPanel, in: shape)
@@ -762,6 +778,57 @@ struct MessageBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: side)
+    }
+}
+
+/// A message with @mentions in it, set word by word so each mention can be
+/// the web's chip: the name on a rounded tint (`rounded-jm-sm px-0.5`), solid
+/// accent when it names the reader. The chip is as tall as the font's own
+/// line, so its 10pt corners close into a pill, as they do on the web.
+///
+/// Text cut into words cannot be selected across them, so the whole message
+/// is offered from the long-press menu instead.
+private struct MentionFlow: View {
+    var words: [MentionWord]
+    var text: String
+
+    private static let style = JMTextStyle.body
+    /// Geist's blank is a quarter of an em.
+    private static let space = style.size * 0.25
+
+    var body: some View {
+        WordFlow(space: Self.space, line: Self.style.line) {
+            ForEach(words) { word in
+                HStack(spacing: 0) {
+                    ForEach(Array(word.pieces.enumerated()), id: \.offset) { _, piece in
+                        if piece.isMention {
+                            chip(piece)
+                        } else {
+                            Text(piece.text).jmText(.body)
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .wordGap(spaces: word.spacesBefore, breaks: word.breaksBefore)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+        .contextMenu {
+            Button("Copy") { Platform.copy(text) }
+        }
+    }
+
+    private func chip(_ piece: MentionRun) -> some View {
+        Text(piece.text)
+            .font(Self.style.font())
+            .lineLimit(1)
+            .foregroundStyle(piece.isSelf ? Color.jmOnAccent : Color.jmAccentSoftText)
+            .padding(.horizontal, 2)
+            .background(
+                piece.isSelf ? Color.jmAccent : Color.jmAccentSoft,
+                in: RoundedRectangle(cornerRadius: JM.Radius.sm))
+            .padding(.vertical, Self.style.leading / 2)
     }
 }
 

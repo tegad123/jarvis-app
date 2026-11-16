@@ -517,6 +517,12 @@ public struct LayoutSubview: Equatable {
     public func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize { .zero }
     public func dimensions(in proposal: ProposedViewSize) -> ViewDimensions { ViewDimensions() }
     public func place(at position: CGPoint, anchor: UnitPoint = .topLeading, proposal: ProposedViewSize) {}
+    public subscript<K: LayoutValueKey>(key: K.Type) -> K.Value { K.defaultValue }
+}
+
+public protocol LayoutValueKey {
+    associatedtype Value
+    static var defaultValue: Value { get }
 }
 
 public struct LayoutSubviews: Equatable, RandomAccessCollection, Sendable {

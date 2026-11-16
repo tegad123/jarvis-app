@@ -196,6 +196,47 @@ final class WebParityTests: XCTestCase {
             Mentions.runs("hi @Dana Whitfield", names: ["Dana", "Dana Whitfield"]).last?.text, "@Dana Whitfield")
     }
 
+    func testAMessageIsCutIntoWordsThatKeepTheirMentionsAndBlanks() {
+        func plain(_ text: String) -> MentionRun { MentionRun(text: text, isMention: false, isSelf: false) }
+        func mention(_ text: String, own: Bool = false) -> MentionRun { MentionRun(text: text, isMention: true, isSelf: own) }
+
+        // The reference channel's last message, as Dana reads it.
+        let omar = Mentions.words("@Dana the inspector can do Thursday at 10.", names: ["jarvis", "Dana", "Omar"], selfNames: ["Dana"])
+        XCTAssertEqual(omar.count, 8)
+        XCTAssertEqual(omar[0], MentionWord(id: 0, pieces: [mention("@Dana", own: true)], spacesBefore: 0, breaksBefore: 0))
+        XCTAssertEqual(omar[1], MentionWord(id: 1, pieces: [plain("the")], spacesBefore: 1, breaksBefore: 0))
+        XCTAssertEqual(omar.filter(\.hasMention).count, 1)
+        XCTAssertEqual(omar.map(\.id), Array(0..<8))
+
+        // Punctuation stays glued to its mention; an address is not one.
+        let glued = Mentions.words("(@omar, @Dana's) dana@mail.example", names: ["Dana", "omar"], selfNames: ["dana"])
+        XCTAssertEqual(glued.map(\.pieces), [
+            [plain("("), mention("@omar"), plain(",")],
+            [mention("@Dana", own: true), plain("'s)")],
+            [plain("dana@mail.example")],
+        ])
+
+        // Blanks and line breaks are counted, not collapsed: pre-wrap.
+        let spaced = Mentions.words("one  two\n\n\tthree \n", names: ["x"])
+        XCTAssertEqual(spaced.map(\.spacesBefore), [0, 2, 4])
+        XCTAssertEqual(spaced.map(\.breaksBefore), [0, 0, 2])
+        XCTAssertEqual(spaced.map { $0.pieces.map(\.text).joined() }, ["one", "two", "three"])
+
+        // A name of two words is one chip.
+        let full = Mentions.words("hi @Dana Whitfield!", names: ["Dana", "Dana Whitfield"])
+        XCTAssertEqual(full.last?.pieces, [mention("@Dana Whitfield"), plain("!")])
+
+        // Nothing is lost: the pieces and blanks put back together are the text.
+        let text = "Seller  signed @jarvis.\nUploading (for @Dana) now"
+        let rebuilt = Mentions.words(text, names: ["jarvis", "Dana"]).map { word in
+            String(repeating: "\n", count: word.breaksBefore) + String(repeating: " ", count: word.spacesBefore)
+                + word.pieces.map(\.text).joined()
+        }.joined()
+        XCTAssertEqual(rebuilt, text)
+        XCTAssertTrue(Mentions.words("", names: ["Dana"]).isEmpty)
+        XCTAssertTrue(Mentions.words(" \n ", names: ["Dana"]).isEmpty)
+    }
+
     func testMentionQueryAndCompletion() {
         XCTAssertEqual(Mentions.query(in: "ask @da"), "da")
         XCTAssertEqual(Mentions.query(in: "@"), "")

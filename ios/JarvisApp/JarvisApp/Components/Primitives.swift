@@ -591,6 +591,100 @@ struct FlowLayout: Layout {
     }
 }
 
+/// What separates a word from the one before it in a `WordFlow`.
+struct WordGap: Equatable {
+    /// Blank widths before the word on its line.
+    var spaces = 0
+    /// Line breaks before the word.
+    var breaks = 0
+}
+
+private struct WordGapKey: LayoutValueKey {
+    static let defaultValue = WordGap()
+}
+
+extension View {
+    /// Tells a `WordFlow` what came before this word.
+    func wordGap(spaces: Int, breaks: Int) -> some View {
+        layoutValue(key: WordGapKey.self, value: WordGap(spaces: spaces, breaks: breaks))
+    }
+}
+
+/// Sets words the way a paragraph of `white-space: pre-wrap` text does: left
+/// to right with a blank between them, onto the next line when one does not
+/// fit, and onto a new line where the text has a line break. For text that
+/// has to carry a view in the middle of a line (an @mention's rounded chip),
+/// which a single `Text` cannot draw.
+struct WordFlow: Layout {
+    /// The width of one blank.
+    var space: CGFloat
+    /// The height of a line: no row is shorter, and an empty line is this tall.
+    var line: CGFloat
+
+    struct Arrangement: Equatable {
+        var origins: [CGPoint] = []
+        var size: CGSize = .zero
+    }
+
+    /// Where each word goes. `sizes` are the words' own sizes at this width.
+    static func arrange(width: CGFloat, sizes: [CGSize], gaps: [WordGap], space: CGFloat, line: CGFloat) -> Arrangement {
+        var out = Arrangement()
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight = line
+        var widest: CGFloat = 0
+        for (index, size) in sizes.enumerated() {
+            let gap = index < gaps.count ? gaps[index] : WordGap()
+            if gap.breaks > 0 {
+                // The first word has no row above it to close.
+                let closed = index == 0 ? 0 : rowHeight
+                y += closed + CGFloat(gap.breaks - (index == 0 ? 0 : 1)) * line
+                x = 0
+                rowHeight = line
+            }
+            var lead = CGFloat(gap.spaces) * space
+            // Half a point of give: the width a layout is placed in can be
+            // its own measured width rounded to a pixel, and a line that fit
+            // when measured must still fit when placed.
+            if x > 0, x + lead + size.width > width + 0.5 {
+                // A wrapped line starts at the margin: the blank that would
+                // have stood before the word is not carried down.
+                y += rowHeight
+                x = 0
+                rowHeight = line
+                lead = 0
+            }
+            out.origins.append(CGPoint(x: x + lead, y: y))
+            x += lead + size.width
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x)
+        }
+        out.size = CGSize(width: min(widest, width), height: sizes.isEmpty ? 0 : y + rowHeight)
+        return out
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (Arrangement, [CGSize]) {
+        let proposal = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
+        let sizes = subviews.map { $0.sizeThatFits(proposal) }
+        let gaps = subviews.map { $0[WordGapKey.self] }
+        return (Self.arrange(width: width, sizes: sizes, gaps: gaps, space: space, line: line), sizes)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).0.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (arrangement, sizes) = arrange(width: bounds.width, subviews: subviews)
+        for (index, origin) in arrangement.origins.enumerated() {
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: sizes[index].width, height: sizes[index].height))
+        }
+    }
+}
+
 /// Hugs its one child, up to a width: what `max-width` does to an inline
 /// box on the web. Past the width the child is squeezed, so text truncates.
 struct HugLayout: Layout {

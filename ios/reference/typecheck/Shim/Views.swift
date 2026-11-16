@@ -335,6 +335,7 @@ extension View {
     public func tint(_ tint: Color?) -> some View { self }
     public func opacity(_ opacity: Double) -> some View { self }
     public func hidden() -> some View { self }
+    public func layoutValue<K: LayoutValueKey>(key: K.Type, value: K.Value) -> some View { self }
     public func clipped(antialiased: Bool = false) -> some View { self }
     public func clipShape<S: Shape>(_ shape: S, style: FillStyle = FillStyle()) -> some View { self }
     public func contentShape<S: Shape>(_ shape: S, eoFill: Bool = false) -> some View { self }
