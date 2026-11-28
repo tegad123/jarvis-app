@@ -28,11 +28,15 @@ What it checks, in both:
 
   start      the app starts without the error above
   before     a member cannot delete; the owner is told what will go and what
-             will stay
+             will stay. People sign in with Google (the app's own stand-in
+             for it: APP_GOOGLE_OAUTH_MOCK=1 is added to the unit's
+             environment, the one thing here a stamped tenant does not have)
   interrupt  files set aside by a deletion that never finished are put back
              at the next start
   failure    a deletion that fails after setting files aside deletes nothing
-  delete     the owner's deletion empties the four databases and removes
+  delete     the owner confirms with a fresh Google sign-in that carries a
+             sign-in time, and a PIN in its place is refused (410) and
+             deletes nothing; the deletion empties the four databases and removes
              attachments, voice spool, feed, team file and follow-up state;
              nothing set aside is left on the disk; the answer names what
              stays: the platform tables (the app's database role cannot
@@ -82,8 +86,10 @@ import yaml  # noqa: E402
 CANARY = next((a[len("--canary-"):] for a in sys.argv if a.startswith("--canary-")), "")
 
 PREAMBLE = r'''
-import errno, io, json, logging, os, sqlite3
+import errno, io, json, logging, os, sqlite3, sys
 from pathlib import Path
+sys.path.insert(0, os.environ["VERIFY_DOCS"])
+import signin_mock
 CANARY = os.environ.get("VERIFY_CANARY", "")
 if CANARY == "layout":
     os.environ.pop("JARVIS_TENANT_HOME", None)
@@ -125,8 +131,15 @@ def counts(path):
     con.close()
     return n
 
+def people():
+    con = sqlite3.connect(f"file:{accounts.DB_PATH}?mode=ro", uri=True)
+    try:
+        return con.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+    finally:
+        con.close()
+
 def ledger():
-    return {"rows": {k: counts(v) for k, v in DBS.items()},
+    return {"rows": {k: counts(v) for k, v in DBS.items()}, "people": people(),
             "files": {k: v.exists() for k, v in FILES.items()},
             "settings": {k: v.exists() for k, v in SETTINGS.items()},
             "set_aside": sorted(str(p.name) for d in (private, state, att.parent, shared, state / "closure")
@@ -140,6 +153,19 @@ def log_lines():
 PUBLIC = {"x-forwarded-for": "203.0.113.9"}
 HDR = {"X-Jarvis-Confirm": "delete-tenant", **PUBLIC}
 out = {"uid": os.getuid()}
+EMAILS = {"owner": "morgan@maplestreet.invalid", "reviewer": "appreview@34dev.com"}
+
+def login(c, who):
+    """Google signs `who` in, from the public side. The status of /api/session after."""
+    c.cookies.clear()
+    signin_mock.google_signin(c, EMAILS[who], headers=PUBLIC)
+    r = c.get("/api/session", headers=PUBLIC)
+    return r.status_code if r.status_code != 200 or r.json().get("person_key") == who else 0
+
+def proof(c):
+    """A fresh Google sign-in as the owner, for deleting the team."""
+    got = signin_mock.google_confirm(c, EMAILS["owner"], "team-deletion", headers=PUBLIC)
+    return got.get("proof") or "", got
 '''
 
 DELETE = PREAMBLE + r'''
@@ -166,7 +192,9 @@ for p in (probe, state / "probe.txt", shared / "probe.txt"):
     except OSError:
         pass
 
-pins = {key: accounts.set_pin(key) for key in ("owner", "reviewer")}
+for key, role in (("owner", "owner"), ("reviewer", "member")):
+    accounts.add(key, role)
+    accounts.set_email(key, EMAILS[key])
 lead = leads_store.create("Two-user lead", owner_person="reviewer", emit=False)
 tasks_store.create("Two-user task", created_by="jarvis")
 tc = threads._ensure()
@@ -189,9 +217,6 @@ for name in tenant_delete.PLATFORM_TABLES:
 con.commit()
 con.close()
 out["seeded"] = ledger()
-
-def login(c, who):
-    return c.post("/api/login", headers=PUBLIC, json={"person_key": who, "pin": pins[who]}).status_code
 
 with TestClient(main.app, base_url="https://appreview.test") as c:
     out["start_log"] = log_lines()
@@ -216,20 +241,38 @@ with TestClient(main.app, base_url="https://appreview.test") as c:
     out["challenge"] = [ch.status_code, body.get("phrase") or body.get("detail")]
     (state / "closure").mkdir(parents=True, exist_ok=True)
     (state / "closure" / "failpoint").write_text("after_stage")
+    with_pin = c.post("/api/account/tenant-deletion", headers=HDR,
+                      json={"confirm": body.get("phrase", ""), "pin": "aaaa-bbbb-cccc", "nonce": body.get("nonce", "")})
+    no_proof = c.post("/api/account/tenant-deletion", headers=HDR,
+                      json={"confirm": body.get("phrase", ""), "nonce": body.get("nonce", "")})
+    out["unconfirmed"] = [with_pin.status_code, no_proof.status_code]
+    out["after_unconfirmed"] = ledger()
+    fresh, said = proof(c)
+    out["proof"] = {k: (bool(v) if k == "proof" else v) for k, v in said.items()}
     failed = c.post("/api/account/tenant-deletion", headers=HDR,
-                    json={"confirm": body.get("phrase", ""), "pin": pins["owner"], "nonce": body.get("nonce", "")})
+                    json={"confirm": body.get("phrase", ""), "google_proof": fresh, "nonce": body.get("nonce", "")})
     out["failed"] = [failed.status_code, failed.json().get("detail")]
     out["after_failed"] = ledger()
     (state / "closure" / "failpoint").unlink(missing_ok=True)
 
     ch = c.post("/api/account/tenant-deletion/challenge", headers=HDR)
     body = ch.json() if ch.status_code == 200 else {}
+    spent = c.post("/api/account/tenant-deletion", headers=HDR,
+                   json={"confirm": body.get("phrase", ""), "google_proof": fresh, "nonce": body.get("nonce", "")})
+    out["spent_proof"] = [spent.status_code, ledger()]
+    ch = c.post("/api/account/tenant-deletion/challenge", headers=HDR)
+    body = ch.json() if ch.status_code == 200 else {}
+    fresh, _ = proof(c)
     done = c.post("/api/account/tenant-deletion", headers=HDR,
-                  json={"confirm": body.get("phrase", ""), "pin": pins["owner"], "nonce": body.get("nonce", "")})
+                  json={"confirm": body.get("phrase", ""), "google_proof": fresh, "nonce": body.get("nonce", "")})
     out["done"] = [done.status_code, done.json()]
     out["after"] = ledger()
     out["session"] = c.get("/api/session", headers=PUBLIC).status_code
-    signin = c.post("/api/login", headers=PUBLIC, json={"person_key": "owner", "pin": pins["owner"]})
+    start = c.get("/api/auth/google/start", headers=PUBLIC, follow_redirects=False)
+    out["google_after"] = [start.status_code, start.json().get("detail") if start.status_code == 401 else None,
+                           login(c, "owner")]
+    out["after_google"] = ledger()
+    signin = c.post("/api/login", headers=PUBLIC, json={"passphrase": env["APP_PASSPHRASE"]})
     out["signin"] = [signin.status_code, signin.json().get("detail")]
     out["delete_log"] = log_lines()
 
@@ -246,7 +289,10 @@ RESTART = PREAMBLE + r'''
 with TestClient(main.app, base_url="https://appreview.test") as c:
     out["start_log"] = log_lines()
     out["later_rows"] = counts(leads_store.DB_PATH)
-    signin = c.post("/api/login", headers=PUBLIC, json={"person_key": "owner", "pin": "aaaa-bbbb-cccc"})
+    start = c.get("/api/auth/google/start", headers=PUBLIC, follow_redirects=False)
+    out["google_after"] = [start.status_code, start.json().get("detail") if start.status_code == 401 else None,
+                           login(c, "owner")]
+    signin = c.post("/api/login", headers=PUBLIC, json={"passphrase": env["APP_PASSPHRASE"]})
     out["signin"] = [signin.status_code, signin.json().get("detail")]
     operator = c.post("/api/login", json={"passphrase": env["APP_PASSPHRASE"]})
     out["operator"] = operator.status_code
@@ -256,12 +302,15 @@ print("RESULT " + json.dumps(out))
 
 def same(now: dict, was: dict) -> bool:
     """The ledger is what it was. The threads database also holds the app's
-    counters, which only grow, so its row count may be higher."""
+    counters, and the accounts database one row per trip to Google; both only
+    grow, so those two counts may be higher. The people in the accounts
+    database are counted on their own and must be the same."""
     if "error" in now:
         return False
-    rest = lambda led: {k: v for k, v in led["rows"].items() if k != "threads"}  # noqa: E731
-    return rest(now) == rest(was) and now["rows"]["threads"] >= was["rows"]["threads"] \
-        and all(now[k] == was[k] for k in ("files", "settings", "set_aside", "marker"))
+    grows = ("threads", "accounts")
+    rest = lambda led: {k: v for k, v in led["rows"].items() if k not in grows}  # noqa: E731
+    return rest(now) == rest(was) and all(now["rows"][k] >= was["rows"][k] for k in grows) \
+        and all(now[k] == was[k] for k in ("people", "files", "settings", "set_aside", "marker"))
 
 
 GONE = {"attachment", "spool", "feed", "team", "lead_state", "lead_lock", "text_state"}
@@ -296,7 +345,9 @@ def one(label: str, tmp: pathlib.Path, demo: dict, sandbox: bool) -> None:
         return
     env = tenant.app_env()
     extra = {"JARVIS_SWITCH_SENTINEL": "off", "JARVIS_PLATFORM_SQLITE": str(tenant.private / "platform.sqlite"),
-             "JARVIS_TENANT_DELETE_TEST": "1", "VERIFY_CANARY": CANARY}
+             "JARVIS_TENANT_DELETE_TEST": "1", "VERIFY_CANARY": CANARY,
+             # Nothing here can reach Google. A stamped tenant's start-up check refuses this setting.
+             "APP_GOOGLE_OAUTH_MOCK": "1", "VERIFY_DOCS": str(APP_ROOT / "docs")}
     try:
         got = tenant.result(DELETE, **extra)
         again = tenant.result(RESTART, **extra) if "error" not in got else {}
@@ -334,7 +385,8 @@ def one(label: str, tmp: pathlib.Path, demo: dict, sandbox: bool) -> None:
        not any(OLD_ERROR in ln or REFUSED in ln or "ERROR" in ln for ln in got["start_log"]), got["start_log"])
 
     print("  before")
-    ck("a member signs in and cannot read or start team deletion", got["member"] == [200, 403, 403], got["member"])
+    ck("a member signs in with Google and cannot read or start team deletion", got["member"] == [200, 403, 403],
+       got["member"])
     status, told = got["told"]
     stays = " ".join(told.get("not_removed") or [])
     ck("the owner is told what goes and what stays, and nothing is deleted by asking",
@@ -351,12 +403,21 @@ def one(label: str, tmp: pathlib.Path, demo: dict, sandbox: bool) -> None:
        and mid["marker"] is None, mid)
     ck("the next start puts every one back and leaves no marker", same(back, seeded), back)
 
+    print("  confirmation")
+    ck("with a PIN where the confirmation goes the deletion is refused (410), and with no confirmation at all (422)",
+       got["unconfirmed"] == [410, 422], got["unconfirmed"])
+    ck("and nothing was deleted by either", same(got["after_unconfirmed"], seeded), got["after_unconfirmed"])
+    ck("the owner's fresh Google sign-in gives a proof for deleting the team, with a sign-in time",
+       got["proof"] == {"proof": True, "purpose": "team-deletion", "dated": "1"}, got["proof"])
+
     print("  failure")
     ck("a deletion that fails after setting files aside answers 500 and says the data is still here",
        got["challenge"][0] == 200 and got["failed"][0] == 500 and "still here" in str(got["failed"][1]),
        (got["challenge"], got["failed"]))
     ck("and it is: same rows, same files, no marker, nothing left set aside", same(got["after_failed"], seeded),
        got["after_failed"])
+    ck("the proof that deletion used is spent: sent again it is refused (401) and changes nothing",
+       got["spent_proof"][0] == 401 and same(got["spent_proof"][1], seeded), got["spent_proof"])
 
     print("  delete")
     status, body = got["done"]
@@ -385,16 +446,21 @@ def one(label: str, tmp: pathlib.Path, demo: dict, sandbox: bool) -> None:
        json.loads(after["marker"] or "{}") == {"closed": True, "kind": "team", "done": True}, after["marker"])
 
     print("  after")
-    ck("the owner's session is over and their PIN is refused: the team was deleted",
-       got["session"] == 401 and got["signin"] == [401, "This team was deleted. Sign-in is off."],
-       (got["session"], got["signin"]))
+    off = "This team was deleted. Sign-in is off."
+    ck("the owner's session is over, Google sign-in is refused before it starts and the passphrase is refused: "
+       "the team was deleted",
+       got["session"] == 401 and got["google_after"] == [401, off, 401] and got["signin"] == [401, off],
+       (got["session"], got["google_after"], got["signin"]))
+    ck("and trying to sign in wrote nothing to the emptied databases",
+       got["after_google"]["rows"] == after["rows"], (got["after_google"]["rows"], after["rows"]))
     if "error" in again:
         ck("the app starts again after the deletion", False, again["error"][-1500:])
         return
     ck("after a restart, with a row the agent wrote later in a shared database, sign-in is still off",
-       again["later_rows"] > 0 and again["signin"] == [401, "This team was deleted. Sign-in is off."]
+       again["later_rows"] > 0 and again["signin"] == [401, off] and again["google_after"] == [401, off, 401]
        and again["operator"] == 401 and json.loads(again["after"]["marker"] or "{}").get("done") is True,
-       (again.get("later_rows"), again.get("signin"), again.get("operator"), again["after"]["marker"]))
+       (again.get("later_rows"), again.get("signin"), again.get("google_after"), again.get("operator"),
+        again["after"]["marker"]))
     ck("and that start logs no deletion error and puts nothing back",
        not any("ERROR" in ln for ln in again["start_log"]) and again["after"]["files"] == after["files"],
        again["start_log"])

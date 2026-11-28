@@ -320,6 +320,10 @@ def _mint_state(purpose: str, code_verifier: Optional[str] = None) -> Tuple[str,
 
 def start_login(request: Request, response: Response):
     """Redirect to Google (or the local mock) with OpenID scopes only."""
+    from . import tenant_delete  # noqa: PLC0415
+    if tenant_delete.closed():
+        # Before a state row is written: a deleted team's databases stay empty.
+        return JSONResponse({"detail": "This team was deleted. Sign-in is off."}, status_code=401)
     if auth.throttled(request):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
