@@ -353,6 +353,22 @@ def manifest_checks(manifest: dict) -> None:
     ck("the manifest at that commit has this slug, these people and this address, which that seed reads",
        all(then.get(k) == manifest[k] for k in ("slug", "people", "assistant_address", "public_origin", "boundary_domains")))
     ck("that commit has the server side of Sign in with Apple", pinned("app/apple_signin.py") is not None)
+    # What the units set is only as good as the code that reads it: the app
+    # tree is the pinned commit's, the unit files are this checkout's.
+    # (The bare name APP_GOOGLE would not do: APP_GOOGLE_TOKEN_KEY has it.)
+    READS_SIGNIN = ('get("APP_GOOGLE")', 'get("APP_OPERATOR_ACCESS")')
+    first = subprocess.run(["git", "-C", str(APP_ROOT), "show", "443efd549671b74985670e9297c127bd11039bae:app/config.py"],
+                           capture_output=True, text=True).stdout
+    ck("the app at that commit reads the two sign-in settings this manifest sets (PIN only)",
+       all(name in (pinned("app/config.py") or "") for name in READS_SIGNIN)
+       and then.get("google") is False and then.get("operator_access") == "host")
+    ck("the app at that commit deletes a team on the two-user layout (it reads JARVIS_TENANT_HOME)",
+       "JARVIS_TENANT_HOME" in (pinned("app/tenant_delete.py") or "")
+       and "JARVIS_TENANT_HOME" in (APP_ROOT / "scripts" / "templates" / "app.service").read_text())
+    ck("the web bundle at that commit is the one built from this checkout's sign-in screen",
+       pinned("static/index.html") == (APP_ROOT / "static" / "index.html").read_text())
+    ck("the first pin (443efd5) fails the same reading: it has neither setting",
+       not any(name in first for name in READS_SIGNIN) and "APP_GOOGLE_TOKEN_KEY" in first)
     roles = {k: p.get("roles") for k, p in manifest["people"].items()}
     ck("one owner, and the reviewer is neither owner nor admin",
        [k for k, r in roles.items() if "owner" in r] == ["owner"]
