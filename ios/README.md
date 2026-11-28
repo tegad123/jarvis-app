@@ -3,7 +3,8 @@
 A native SwiftUI app for one tenant's existing Jarvis API. It is the web app
 (`frontend/`), screen for screen, drawn natively: the same navigation, layout,
 colours, type, icons and copy as the web's phone layout. It is not a web view.
-The server is unchanged.
+The one thing the server gained for it is Sign in with Apple
+(`app/apple_signin.py`); see Sign-in below.
 
 ## Layout
 
@@ -14,7 +15,10 @@ The server is unchanged.
 | `JarvisApp/JarvisApp/Theme/IconView.swift` | Draws the web's own icon paths (`frontend/src/jm/shared/Icon.tsx`). |
 | `JarvisApp/JarvisApp/Components/` | Jarvis Mono components (`frontend/src/jm/*`) in SwiftUI. |
 | `JarvisApp/JarvisApp/Screens/` | One file per web screen. |
-| `JarvisApp/JarvisApp/Platform/Platform.swift` | Everything that needs UIKit: fonts, the system sign-in sheet, pickers, pasteboard. |
+| `JarvisApp/JarvisApp/Platform/Platform.swift` | Everything that needs UIKit: fonts, the system sign-in sheet, Sign in with Apple, pickers, pasteboard. |
+| `JarvisApp/Config/Signing.xcconfig` | The Apple team, the bundle id and the entitlements file. The one place they are set. |
+| `JarvisApp/Config/JarvisApp.entitlements` | Sign in with Apple, the app's only entitlement. |
+| `JarvisApp/JarvisApp/PrivacyInfo.xcprivacy` | The privacy manifest: no tracking, UserDefaults (CA92.1), and the data the app sends to the team's server. |
 | `JarvisApp/JarvisApp/Preview/Previews.swift` | A `#Preview` per reference screenshot, on the same invented rows, with times in America/Chicago whatever the Mac's zone. |
 | `JarvisApp/JarvisApp/Preview/LaunchPreview.swift` | Debug builds only: `-JarvisPreview <nn>` opens the app on that preview. |
 | `JarvisApp/JarvisApp/Fonts/` | Geist Regular, Medium and SemiBold (SIL Open Font License, `OFL.txt`), the web's typeface. |
@@ -24,7 +28,11 @@ The server is unchanged.
 
 The web app has no logo or favicon in this repo: its mark is the word
 "Jarvis" in Geist SemiBold. The app icon is that wordmark's "J" in the web's
-foreground white on its background black (#0A0A0A).
+foreground white on its background black (#0A0A0A). It is a placeholder, not
+a designed logo; see `APP_STORE.md`.
+
+Getting this app through App Review (bundle id, team, privacy policy,
+reviewer login, what a person still has to do) is in `APP_STORE.md`.
 
 ## Screen map
 
@@ -59,14 +67,18 @@ Phone only, with no web twin:
 | --- | --- | --- | --- |
 | Connect | A browser has an address bar; a phone has to be told which Jarvis. | `Screens/RootView.swift` (`ConnectScreen`) | 00 |
 | Before you send | The App Store wants a yes before a message goes to an AI service. | `Screens/ChatScreen.swift` (`ConsentSheet`) | 09b |
-| Settings: Ask on this phone, your sign-in, delete this team, this phone | The same consent, in-app account closure, and the saved address. | `Screens/PhoneSettings.swift` | 19 |
+| Settings: Ask on this phone, Sign in with Apple, your sign-in, delete this team, this phone | The same consent, linking an Apple Account, in-app account closure, the privacy policy, and the saved address. | `Screens/PhoneSettings.swift` | 19 |
 
 ## What is not the same as the web
 
 - **Operator access** and the operator's outbox are not here. The server never
   signs a phone in on the operator passphrase (`app/devices.py`).
 - **Voice notes, read-aloud and Jarvis's browser window** (the mic and speaker
-  buttons, the take-over card) are not built.
+  buttons, the take-over card) are not built, and nothing on the phone points
+  at them: no button, no icon, no "coming soon"
+  (`reference/typecheck/Tests/AppStoreReadinessTests.swift`).
+- **Sign in with Apple** is on the phone and not on the web. The web has no
+  App Store rule to meet.
 - **Lead spreadsheet import** and the **Mac app download** stay on the web;
   the iMessage steps say so.
 - **Connecting Google** (Settings, the Inbox, and the chat's "Connect your
@@ -104,16 +116,18 @@ cd ios/JarvisApp
 xcodebuild -scheme JarvisApp -destination 'platform=iOS Simulator,name=iPhone 17' -configuration Debug build
 ```
 
-Signing uses an empty development team and the placeholder bundle id
-`com.example.jarvis.development`. Replace both before a device or TestFlight
-build. There is no Apple team id in this repo.
+Signing is automatic, as team `HN5S652G6D` (34 DEV, LLC), bundle id
+`com.34dev.jarvis`. Both are set in `JarvisApp/Config/Signing.xcconfig` and
+nowhere else; the project file does not repeat them. There is no certificate,
+key or provisioning profile in this repo, and there must not be: Xcode makes
+them for whoever is signed in to that team.
 
 The previews in `Preview/Previews.swift` run without a server. A debug build
 opens on any numbered one, to photograph the simulator next to the web
 picture of the same number:
 
 ```bash
-xcrun simctl launch booted com.example.jarvis.development -JarvisPreview 19
+xcrun simctl launch booted com.34dev.jarvis -JarvisPreview 19
 ```
 
 A name that is no preview shows a screen saying so. Release builds do not
@@ -149,8 +163,17 @@ wrong names, labels and types. It cannot catch what the copy gets wrong
 about SwiftUI, it does not see the UIKit half of `Platform.swift` or the
 `UIColor` branch of the theme, and it draws nothing. It then runs
 `reference/typecheck/Tests`: the arithmetic behind the home spacing, the
-word-by-word message layout and the settings column, and a check that each
-`-JarvisPreview` case is its `#Preview`.
+word-by-word message layout and the settings column, a check that each
+`-JarvisPreview` case is its `#Preview`, and the App Store checks that can be
+read from files (`AppStoreReadinessTests`): team and bundle id set once, no
+signing material in the repo, the entitlement, the privacy manifest against
+the required-reason APIs the code names, usage strings, version and build,
+the export-compliance flag, the icon's size and missing alpha, and that
+every sign-in button is behind what the server offers.
+
+The UIKit half of `Platform.swift`, which now includes the Sign in with
+Apple sheet and Apple's button, has never been compiled here. It needs an
+Xcode build.
 
 Linux has no Keychain. `KeychainSessionStore` and its one test are inside
 `#if canImport(Security)` and have only ever been compiled and run on a Mac;
@@ -182,25 +205,56 @@ false. Leads, tasks, and messages stay. The only owner is refused. This is not
 account deletion. Removing the person and their shared history is still a
 release blocker because those records belong to the tenant, not only to them.
 
+A person who signed in with Apple may have no PIN. The same request then
+takes a fresh Apple identity token and its nonce in place of the PIN
+(`apple_identity_token`, `apple_nonce`); the phone's button is "Confirm with
+Apple and turn off". Either way the Apple link is removed and, when the
+server has a Sign in with Apple key, the token Apple issued is revoked. The
+response's `apple` field says which of the two happened.
+
 ## Privacy policy
 
-`site/privacy.md` describes the Yamin service at yamin.io. The phone does not
-link to it, because the address the person typed may be a different tenant.
+`https://yamin.io/privacy`, written in `site/privacy.md`. The phone links to
+it from the Connect screen, the sign-in screen and Settings → This phone
+(`AppLinks.privacyPolicy` in JarvisKit). It opens in the browser. Publishing
+a change to that page is a deploy of the yamin.io site, which this repo's
+agents do not do.
 
 ## Sign-in
 
-The sign-in screen is the web's: Continue with Google first, PIN sign-in
-behind a link. Google runs in the system sign-in sheet against the tenant's
-own `/app/start` page and comes back with a one-time code that the app trades
-for this phone's tokens (`app/devices.py`). PIN sign-in posts `person_key`
-and `pin` to `/api/login`, as the web does. A Google-only tenant shows no PIN
-link, as on the web (`/api/auth/methods`). App Store guideline 4.8 (offering
-another sign-in next to Google) is not decided here.
+The sign-in screen is the web's, plus Apple: Continue with Google, Continue
+with Apple, PIN sign-in behind a link. Each is drawn only when the tenant
+offers it (`/api/auth/methods`), so a tenant with no Google client shows no
+Google button, and a PIN-only tenant opens straight on the PIN form. Google
+runs in the system sign-in sheet against the tenant's own `/app/start` page
+and comes back with a one-time code that the app trades for this phone's
+tokens (`app/devices.py`). PIN sign-in posts `person_key` and `pin` to
+`/api/login`, as the web does.
+
+Sign in with Apple (guideline 4.8) is `app/apple_signin.py`. The phone asks
+the server for a one-time nonce, hands Apple its SHA-256, and posts the
+identity token, the raw nonce and the authorization code to `/api/app/apple`.
+The server checks the token's signature against Apple's published keys, its
+issuer, audience (`APP_APPLE_AUDIENCES`, the bundle id), expiry and nonce,
+and then decides who it is:
+
+1. an Apple Account already linked to a team member signs that member in;
+2. otherwise a verified email that is the person's own (not Apple's private
+   relay) and is exactly one enabled member's sign-in email links and signs
+   in;
+3. otherwise it is refused. Nobody joins a team by signing in.
+
+A member whose Apple email is hidden or different links from a signed-in
+session instead: Settings → Sign in with Apple. Unlinking is there too. The
+app asks Apple for the email only, never the name. It is off unless the
+tenant sets `APP_APPLE_AUDIENCES`; the manifest block is `apple_signin` in
+`scripts/provision_tenant.py`. `docs/mobile/verify_apple_signin.py` runs all
+of it against a stand-in Apple.
 
 The session is kept in the Keychain: one `kSecClassGenericPassword` item
 under the service `<bundle id>.session`, readable after the first unlock,
 this device only, not synced. It holds the tenant host and either the web
-session's cookie (PIN) or the phone's tokens (Google); never the PIN. The
+session's cookie (PIN) or the phone's tokens (Google, Apple); never the PIN. The
 client (`JarvisClient`, `SessionStore.swift`) writes it when either changes,
 including each time the server rotates the tokens, and restores it at
 launch, when the app asks `/api/session` before showing anything. It is
@@ -212,8 +266,8 @@ back to the front.
 
 How long that lasts is the server's rule, unchanged: a PIN session is the
 web's cookie and ends after `APP_SESSION_MAX_AGE` (12 hours by default); a
-Google sign-in lasts as long as the server keeps accepting the device's
-refresh token (`app/devices.py`).
+Google or Apple sign-in lasts as long as the server keeps accepting the
+device's refresh token (`app/devices.py`).
 
 A Keychain call that fails is not silent: the client counts it
 (`sessionStoreFailures`), keeps the reason (`sessionStoreError`: the
