@@ -27,17 +27,24 @@ What it checks:
 
   stamped     the demo tenant starts: app and gateway, posture blocked,
               writes off, all four files present so none is skipped
+  reviewer    the reviewer signs in with Google as appreview@34dev.com, and
+              34dev is a prior tenant's name, which the check refuses. The
+              manifest names that one address (preflight_person_addresses)
+              and the check skips exactly it: with the address named it
+              starts, with the naming taken out it is refused, and any other
+              34dev address or the bare name still stops it
   seeded      scripts/seed_demo_tenant.py runs against the same tree; the four
               files are byte for byte what they were; it still starts, also
               after the app has served the reviewer's phone
-  no pass     the demo tenant gets no exemption: .example, testco, FIXTURE- or
-              a prior tenant's name planted in any one of the four files stops
-              it, and the refusal names the file; so do writes switched on, a
-              mock sign-in flag and a live-shaped HERMES_HOME
+  no pass     the demo tenant gets no other exemption: .example, testco,
+              FIXTURE- or a prior tenant's name planted in any one of the four
+              files stops it, and the refusal names the file; so do writes
+              switched on, a mock sign-in flag and a live-shaped HERMES_HOME
   first draft the manifest with its first addresses (.example) is refused with
               the message the host gave
-  Apple on    with the apple_signin block added, the bundle ID reaches the
-              unit's environment and none of the four files, and it starts
+  Apple on    the apple_signin block's bundle ID reaches the unit's
+              environment and none of the four files; without the block the
+              unit has no such line
   real tenant a real tenant's manifest (docs/tenants/eddie.yaml) starts as it
               is stamped, and is refused with a leftover in its manifest or in
               any of the four files; the repo's own wrong-on-purpose manifest
@@ -176,13 +183,16 @@ LEFTOVERS = [
     ("copied from testco", REFUSAL),
     ("row FIXTURE-0001", REFUSAL),
     ("the cqhouston team", "prior-tenant term found in reachable config"),
+    ("someone@34dev.com", "prior-tenant term found in reachable config"),
+    ("the 34dev team", "prior-tenant term found in reachable config"),
 ]
 
 
 def every_file_is_read(tenant: Stamped, label: str) -> None:
     for name in tenant.files:
         bad = [text for text, why in LEFTOVERS if not tenant.planted(name, text, why)]
-        ck(f"{label}: .example, testco, FIXTURE- or a prior tenant's name in {name} stops it, and the refusal names the file",
+        ck(f"{label}: .example, testco, FIXTURE-, a prior tenant's name or another 34dev address in {name} stops it, "
+           "and the refusal names the file",
            bad == [], bad)
 
 
@@ -216,23 +226,42 @@ def main() -> int:
                (rc, err[-300:]))
         identity = tenant.files["identity.json"].read_text()
         ck("what it read has the demo's people in it, at .invalid addresses",
-           all(f"{who}@maplestreet.invalid" in identity for who in ("morgan", "riley", "sam", "reviewer", "maple")))
+           all(f"{who}@maplestreet.invalid" in identity for who in ("morgan", "riley", "sam", "maple")))
+        ck("the app unit is told how people sign in: Google through the front door, and Apple",
+           (env.get("APP_SIGNIN"), env.get("APP_OAUTH_FRONT"), env.get("APP_OPERATOR_ACCESS"),
+            env.get("APP_APPLE_AUDIENCES")) == ("google", "https://join.yamin.io", "host", "com.34dev.jarvis")
+           and "APP_GOOGLE" not in env, {k: v for k, v in env.items() if k.startswith("APP_")})
+
+        print("\nthe reviewer's address")
+        reviewer = vds.REVIEWER_ADDRESS
+        ck(f"identity.json has the reviewer at {reviewer}, and no other file has that name in it",
+           identity.count(reviewer) == 1 and identity.lower().count("34dev") == 1
+           and not any("34dev" in p.read_text().lower() for n, p in tenant.files.items() if n != "identity.json"))
+        ck("the check is stamped to skip exactly that address", f"OWNER_ADDRS='{reviewer}'" in script, 
+           [line for line in script.splitlines() if line.startswith("OWNER_ADDRS=")])
+        unnamed = copy.deepcopy(demo)
+        del unnamed["preflight_person_addresses"]
+        bare = Stamped(tmp / "unnamed", unnamed)
+        rc, out, err = bare.start("app")
+        print("    " + (err.strip().splitlines() or ["(no refusal)"])[-1][:200])
+        ck("with the naming taken out of the manifest the same tenant is refused, on identity.json: the skip is "
+           "what lets it start, and nothing else does",
+           "OWNER_ADDRS=''" in bare.script.read_text()
+           and bare.refuses("prior-tenant term found in reachable config", str(bare.files["identity.json"])))
 
         print("\nseeded")
         before, was = tenant.hashes(), tenant.box.ledger()
-        rc, out, err, pin = tenant.box.seed()
+        rc, out, err = tenant.box.seed()
         now = tenant.box.ledger()
         print(f"    ledger before {was}\n    ledger after  {now}")
-        ck("the seed runs against this tree: leads 0 -> 8, tasks 0 -> 8, channels 0 -> 3, one PIN",
-           rc == 0 and bool(pin) and (was["leads"], was["tasks"], was["channels"]) == (0, 0, 0)
-           and (now["leads"], now["tasks"], now["channels"], now["pins"]) == (8, 8, 3, 1), err[-400:])
+        ck("the seed runs against this tree: leads 0 -> 8, tasks 0 -> 8, channels 0 -> 3, one account, no PIN",
+           rc == 0 and (was["leads"], was["tasks"], was["channels"], was["accounts"]) == (0, 0, 0, 0)
+           and (now["leads"], now["tasks"], now["channels"], now["accounts"], now["pins"]) == (8, 8, 3, 1, 0)
+           and "REVIEWER_PIN" not in out + err, err[-400:])
         ck("the seed changed none of the four files the check reads", tenant.hashes() == before)
         ck("the seeded tenant still starts", tenant.starts())
-        try:
-            got = tenant.box.phone(pin or "none")
-        except RuntimeError as exc:
-            got = {"error": str(exc)[-800:]}
-        ck("the app serves the reviewer's phone from it (PIN sign-in, their five leads, the eight tasks)",
+        got = tenant.box.phone()
+        ck("the app serves the reviewer's phone from it (Google sign-in, their five leads, the eight tasks)",
            got.get("login") == 200 and len((got.get("leads") or [0, []])[1]) == 5 and got.get("tasks") == [200, 8],
            got)
         ck("and after that the four files are the same and it still starts",
@@ -258,15 +287,15 @@ def main() -> int:
            old.refuses(REFUSAL, str(old.box.skills / "_shared")))
 
         print("\nApple on")
-        with_apple = copy.deepcopy(demo)
-        with_apple["apple_signin"] = {"bundle_ids": ["com.34dev.jarvis"]}
-        apple = Stamped(tmp / "apple", with_apple)
         ck("the bundle ID reaches the app unit's environment",
-           apple.env["app"].get("APP_APPLE_AUDIENCES") == "com.34dev.jarvis"
-           and "APP_APPLE_AUDIENCES" not in tenant.env["app"], apple.env["app"].get("APP_APPLE_AUDIENCES"))
+           tenant.env["app"].get("APP_APPLE_AUDIENCES") == "com.34dev.jarvis", tenant.env["app"].get("APP_APPLE_AUDIENCES"))
         ck("and none of the four files, where the prior-tenant check would stop on it",
-           not any("34dev" in p.read_text().lower() for p in apple.files.values()))
-        ck("so the demo tenant with Sign in with Apple on still starts", apple.starts())
+           not any("com.34dev.jarvis" in p.read_text().lower() for p in tenant.files.values()))
+        no_apple = copy.deepcopy(demo)
+        del no_apple["apple_signin"]
+        plain = Stamped(tmp / "no-apple", no_apple)
+        ck("without the apple_signin block the unit has no such line, and the tenant starts the same",
+           "APP_APPLE_AUDIENCES" not in plain.env["app"] and plain.starts())
 
         print("\nreal tenant")
         source = (TENANTS / "eddie.yaml").read_text()

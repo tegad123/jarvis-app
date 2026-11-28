@@ -148,16 +148,30 @@ class TwoUser(vdp.Stamped):
 
     def reapply(self, manifest: dict, keep_private: bool = True) -> None:
         """What `provision_tenant.py --upgrade` does to a tenant that already
-        has data, as far as the app can tell: the units are rendered again from
-        the manifest (install_units) and ownership is applied again with
-        keep_private (apply_isolation). The code swap, the snapshot and the
-        restart are the host's and are not here. Layout mode only."""
+        has data, as far as the app can tell: the skills config is rendered
+        again from the manifest (render_skill_config: people and their
+        addresses), the units and the start-up check are rendered again
+        (install_units) and ownership is applied again with keep_private
+        (apply_isolation). The code swap, the snapshot and the restart are the
+        host's and are not here. Layout mode only."""
         if self.sandbox:
             raise NotImplementedError("reapply is for the layout mode")
-        self.manifest = manifest
+        self.manifest = self.box.manifest = manifest
+        shared = self.box.skills / "_shared"
+        for name in ("identity.json", "runtime.json", "channels.json"):
+            (shared / name).chmod(0o640)   # this user stands for root, who can write them whatever their mode
+        out, sys.stdout = sys.stdout, open(os.devnull, "w")
+        try:
+            loadout = pt.load_loadout(self.box.skills, manifest.get("skill_loadout") or "base")
+            pt.render_skill_config(manifest, pt.posture_rules(manifest), self.root, self.box.skills,
+                                   self.box.shipped, loadout, self.root / "hermes")
+        finally:
+            sys.stdout.close()
+            sys.stdout = out
         mapping = pt.common_map(manifest, pt.posture_rules(manifest), "PENDING", "", self.box.shipped)
         self.mapping = {k: str(v).replace(f"/opt/{self.slug}", str(self.root)) for k, v in mapping.items()}
         self.env = {role: self.unit_env(names) for role, names in vdp.ROLES.items()}
+        self.script.write_text(pt.fill(pt.read_template("preflight.sh"), self.mapping))
         self.own_as_me(keep_private=keep_private)
 
     def helper(self, verb: str, cmd=(), env=None, timeout=600):
@@ -196,11 +210,10 @@ class TwoUser(vdp.Stamped):
         return json.loads(line[-1][7:])
 
     def seed(self, *args):
-        """scripts/seed_demo_tenant.py --inside, as the app unit. (exit code, stdout, stderr, PIN)."""
+        """scripts/seed_demo_tenant.py --inside, as the app unit. (exit code, stdout, stderr)."""
         code = vds.RUNNER.format(root=str(APP_ROOT), seed=str(vds.SEED), patch="")
         done = self.app(code, "--inside", *args)
-        found = vds.seed.PIN_LINE.search(done.stdout)
-        return done.returncode, done.stdout, done.stderr, (found.group(1) if found else None)
+        return done.returncode, done.stdout, done.stderr
 
     def close(self) -> None:
         if self.sandbox:

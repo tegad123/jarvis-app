@@ -22,32 +22,41 @@ Two ways to build the tenant's shared skills modules:
 What it checks:
 
   manifest   app_origin_sha is a commit this repository has, with this seed
-             and these people in it;
+             and these people in it, and with no PIN sign-in in its app;
              the provisioner's own rules accept it (slug, models, sign-in
-             lines, posture); writes are blocked; the units get Apple's
-             audience only if the manifest turns Sign in with Apple on; every
-             address is reserved and ends in .invalid; its ports are nobody
-             else's, the front door's included
-  first run  0 -> 3 channels, 8 leads, 8 tasks, a short Ask exchange; one PIN
-             line; the PIN signs the reviewer in as a member; nobody else got
-             a login; the reviewer's iMessage, browser and send are off; the
-             reviewer sees the channels, their leads and their tasks
-  the phone  the real app, asked the way the iPhone app asks: PIN is
-             offered (and Apple when the manifest turns it on), the PIN signs
-             in through /api/app/login, and the
-             reviewer's token gets the channels, leads, tasks and activity;
-             pairing a Mac, deleting the team and managing the team answer
-             403; a wrong PIN is refused
-  again      nothing is added twice and no PIN is shown
-  --new-pin  the old PIN stops working and the new one works
-  closure    after the reviewer turns their sign-in off, the next run mints
-             a PIN and signs them in again
+             lines, posture); the public side signs in with Google and Apple
+             only and Google answers the front door; writes are blocked;
+             every address is reserved and ends in .invalid except the
+             reviewer's, which is exactly the one Google account App Review
+             signs in with, and the start-up check is told to skip exactly
+             that address; its ports are nobody else's, the front door's
+             included
+  first run  0 -> 3 channels, 8 leads, 8 tasks, a short Ask exchange; no PIN
+             is made, printed or stored; the reviewer's account has the
+             reviewer's address and nobody else got an account; the
+             reviewer's iMessage, browser and send are off; the reviewer sees
+             the channels, their leads and their tasks
+  the phone  the real app, asked the way the iPhone app asks: Google and
+             Apple are offered and no PIN; the old PIN sign-in answers 410;
+             Google (the app's own mock of it) signs the reviewer's address
+             in and no other; the reviewer's token gets the channels, leads,
+             tasks and activity; pairing a Mac, deleting the team and
+             managing the team answer 403
+  again      nothing is added twice
+  old PINs   a tenant seeded before PIN sign-in was removed: its PIN hashes
+             are emptied and counted, the old PIN file is removed, and
+             Google still signs the reviewer in (the app does not need the
+             columns gone)
+  closure    after the reviewer turns their sign-in off Google refuses them,
+             and the next run turns it on again; a changed sign-in address is
+             put back
   later rows a lead the reviewer added is left alone
-  refusals   another tenant's slug, a real-looking address, an extra person,
-             writes on, a tenant that already has real rows, a database path
-             that does not exist: each exits 2 and changes nothing
-  root half  the PIN is taken out of what is printed; the paths it hands the
-             app user are the ones the service templates set
+  refusals   another tenant's slug, a real-looking address, the reviewer
+             under any other address, an extra person, writes on, a tenant
+             that already has real rows, a database path that does not
+             exist: each exits 2 and changes nothing
+  root half  the paths it hands the app user are the ones the service
+             templates set, and nothing secret
   the data   reserved addresses, 555-01xx numbers, nothing copied from a
              real tenant's names, and no word the tenant's start-up check
              refuses (its own patterns, read from scripts/templates/
@@ -57,6 +66,8 @@ What it checks:
 Canaries, each of which must turn checks red:
 
     --canary-address   every address counts as a reserved one
+    --canary-reviewer  the reviewer may have any address
+    --canary-pins      old PIN hashes are left where they are
     --canary-guard     the tenant check is skipped
     --canary-twice     the seed does not see its own earlier leads
 
@@ -95,9 +106,11 @@ def _load(name, path):
 
 vlt = _load("vlt", APP_ROOT / "docs" / "leads" / "verify_lead_tracker.py")
 seed = _load("seed_demo_tenant", SEED)
+REVIEWER_ADDRESS = seed.REVIEWER_ADDRESS
 
 PASS = FAIL = 0
-PIN = re.compile(r"^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$")
+# What a PIN looked like when the app issued them.
+PIN_SHAPED = re.compile(r"\b[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}\b")
 CANARY = next((a[len("--canary-"):] for a in sys.argv if a.startswith("--canary-")), "")
 SKILLS = sys.argv[sys.argv.index("--skills") + 1] if "--skills" in sys.argv else ""
 
@@ -113,6 +126,10 @@ def roster():
 # Runs the seed with one thing broken, to prove the checks can fail.
 CANARY_PATCH = {
     "address": "mod.reserved = lambda address: True",
+    "reviewer": "mod.address_problem = lambda key, person: None if key == mod.REVIEWER else "
+                "(f'{key} has an address that is not a reserved address' "
+                "if any(not mod.reserved(a) for a in person.get('email') or []) else None)",
+    "pins": "mod.clear_old_pins = lambda conn: 0",
     "guard": "mod.check_tenant = lambda manifest: None",
     "twice": "import app.leads_store as ls; ls.get_by_external = lambda ref: None",
 }
@@ -126,18 +143,37 @@ sys.exit(mod.main(sys.argv[1:]))
 """
 
 
-# The reviewer's phone, against the real app (FastAPI TestClient).
+# The reviewer's phone, against the real app (FastAPI TestClient). Google is
+# the app's own mock of it: the sheet goes to Google, Google answers with an
+# address, and the app decides who that is.
 PHONE = r"""
-import json, os
+import json, os, sys
+sys.path.insert(0, os.environ["VERIFY_DOCS"])
+import signin_mock
 from fastapi.testclient import TestClient
 from app import main
 c = TestClient(main.app)
 out = {"methods": c.get("/api/auth/methods").json()}
-bad = c.post("/api/app/login", json={"person_key": "reviewer", "pin": "aaaa-bbbb-cccc", "device_name": "iPhone", "platform": "ios"})
-out["wrong_pin"] = bad.status_code
-r = c.post("/api/app/login", json={"person_key": "reviewer", "pin": os.environ["TRY_PIN"], "device_name": "iPhone", "platform": "ios"})
-out["login"] = r.status_code
-h = {"Authorization": "Bearer " + r.json().get("access_token", "")}
+old = c.post("/api/app/login", json={"person_key": "reviewer", "pin": "aaaa-bbbb-cccc", "device_name": "iPhone", "platform": "ios"})
+out["old_pin_signin"] = [old.status_code, old.json().get("detail")]
+out["old_roster"] = c.get("/api/people").status_code
+web = c.post("/api/login", json={"person_key": "reviewer", "pin": "aaaa-bbbb-cccc"})
+out["old_web_pin"] = web.status_code
+out["others"] = {}
+for who in json.loads(os.environ["OTHER_ADDRESSES"]):
+    sheet = TestClient(main.app)
+    try:
+        signin_mock.phone_code(sheet, who)
+        out["others"][who] = "signed in"
+    except signin_mock.SignInError:
+        out["others"][who] = signin_mock.signed_in(sheet) or "refused"
+sheet = TestClient(main.app)
+try:
+    tokens = signin_mock.phone_signin(sheet, os.environ["REVIEWER_ADDRESS"], device_name="iPhone", phone=c)
+    out["login"] = 200
+except signin_mock.SignInError as exc:
+    tokens, out["login"] = {}, str(exc)
+h = {"Authorization": "Bearer " + tokens.get("access_token", "")}
 out["no_token"] = c.get("/api/leads").status_code
 sess = c.get("/api/session", headers=h).json()
 out["session"] = {k: sess.get(k) for k in ("person_key", "role", "display_name", "features")}
@@ -159,6 +195,20 @@ out["mac_app"] = c.get("/api/imessage/mac-app", headers=h).status_code
 out["team_delete"] = c.post("/api/account/tenant-deletion/challenge", headers=h).status_code
 out["team"] = c.patch("/api/team/sam", headers=h, json={"disabled": True}).status_code
 print("RESULT " + json.dumps(out))
+"""
+
+# Who Google's answer signs in on the web, for one address.
+GOOGLE = r"""
+import json, os, sys
+sys.path.insert(0, os.environ["VERIFY_DOCS"])
+import signin_mock
+from fastapi.testclient import TestClient
+from app import main
+c = TestClient(main.app)
+signin_mock.google_signin(c, os.environ["TRY_ADDRESS"])
+r = c.get("/api/session")
+body = r.json() if r.status_code == 200 else {}
+print("RESULT " + json.dumps({"ok": r.status_code == 200, "person": body.get("person_key"), "role": body.get("role")}))
 """
 
 
@@ -248,24 +298,43 @@ class Box:
             full.pop(name)
         p = subprocess.run([sys.executable, "-c", code, "--inside", *args], env=full, cwd=str(APP_ROOT),
                            capture_output=True, text=True, timeout=300)
-        found = seed.PIN_LINE.search(p.stdout)
-        return p.returncode, p.stdout, p.stderr, (found.group(1) if found else None)
+        return p.returncode, p.stdout, p.stderr
 
-    def phone(self, pin: str) -> dict:
+    def app_env(self) -> dict:
+        """The running app's settings: Apple's are the ones the manifest
+        would put on the unit, and Google is the app's own mock of it."""
         from scripts import provision_tenant as pt  # noqa: PLC0415
 
         state = self.root / "hermes" / "state"
-        # Apple's settings are the ones the manifest would put on the unit.
         apple = dict(line[len("Environment="):].split("=", 1)
                      for line in pt.signin_lines(self.manifest).splitlines() if "=APP_APPLE_" in line)
-        out = self.py(PHONE, TRY_PIN=pin, APP_SESSION_SECRET="verify-demo-session-secret",
-                      APP_PASSPHRASE="verify-demo-operator-pass", APP_COOKIE_SECURE="0",
-                      APP_LOGIN_MAX_FAILURES="1000", **apple,
-                      JARVIS_SWITCH_SENTINEL="off", JARVIS_PLATFORM_SQLITE=str(state / "platform.sqlite"),
-                      JARVIS_ATTACHMENTS_DIR=str(self.root / "attachments"),
-                      JARVIS_TRANSCRIBE_SPOOL=str(self.root / "spool"))
+        return {"APP_SESSION_SECRET": "verify-demo-session-secret", "APP_PASSPHRASE": "verify-demo-operator-pass",
+                "APP_COOKIE_SECURE": "0", "APP_LOGIN_MAX_FAILURES": "1000", **apple,
+                "APP_GOOGLE_OAUTH_MOCK": "1", "APP_PUBLIC_ORIGIN": "http://testserver",
+                "VERIFY_DOCS": str(APP_ROOT / "docs"),
+                "JARVIS_SWITCH_SENTINEL": "off", "JARVIS_PLATFORM_SQLITE": str(state / "platform.sqlite"),
+                "JARVIS_ATTACHMENTS_DIR": str(self.root / "attachments"),
+                "JARVIS_TRANSCRIBE_SPOOL": str(self.root / "spool")}
+
+    def result(self, code: str, **env) -> dict:
+        try:
+            out = self.py(code, **self.app_env(), **env)
+        except RuntimeError as exc:
+            return {"error": str(exc)[-1500:]}
         line = [ln for ln in out.splitlines() if ln.startswith("RESULT ")]
         return json.loads(line[-1][7:]) if line else {}
+
+    def phone(self) -> dict:
+        others = [a for p in self.manifest["people"].values() for a in p.get("email") or []
+                  if a != REVIEWER_ADDRESS] + ["someone@34dev.com", "appreview@gmail.com"]
+        return self.result(PHONE, REVIEWER_ADDRESS=REVIEWER_ADDRESS, OTHER_ADDRESSES=json.dumps(others))
+
+    def google(self, address: str = REVIEWER_ADDRESS) -> dict:
+        """Who Google's answer for `address` signs in: {"ok", "person", "role"}."""
+        return self.result(GOOGLE, TRY_ADDRESS=address)
+
+    def pin_columns(self) -> list:
+        return sorted(r[1] for r in self.sql("ACCOUNTS", "PRAGMA table_info(accounts)") if r[1].startswith("pin_"))
 
     def sql(self, which: str, query: str, *args):
         path = self.env[f"JARVIS_{which}_DB"]
@@ -289,15 +358,10 @@ class Box:
             "channels": self.one("THREADS", "SELECT COUNT(*) FROM threads WHERE direct_for IS NULL"),
             "messages": self.one("THREADS", "SELECT COUNT(*) FROM messages"),
             "accounts": self.one("ACCOUNTS", "SELECT COUNT(*) FROM accounts"),
-            "pins": self.one("ACCOUNTS", "SELECT COUNT(*) FROM accounts WHERE pin_hash IS NOT NULL"),
+            "pins": (self.one("ACCOUNTS", "SELECT COUNT(*) FROM accounts WHERE pin_hash IS NOT NULL OR pin_salt IS NOT NULL")
+                     if self.pin_columns() else 0),
             "feed": len(feed.read_text().splitlines()) if feed.exists() else 0,
         }
-
-    def signs_in(self, pin: str):
-        out = self.py("import json, os\nfrom app import accounts\n"
-                      "a = accounts.verify('reviewer', os.environ['TRY_PIN'])\n"
-                      "print(json.dumps({'ok': bool(a), 'role': (a or {}).get('role')}))", TRY_PIN=pin)
-        return json.loads(out.strip().splitlines()[-1])
 
 
 def manifest_checks(manifest: dict) -> None:
@@ -317,24 +381,63 @@ def manifest_checks(manifest: dict) -> None:
     ck("the provisioner's rules accept the manifest", ok, posture)
     ck("its sign-in lines carry the slug", "Environment=APP_TENANT_SLUG=appreview" in lines, lines)
     block = manifest.get("apple_signin") or {}
-    want = ["Environment=APP_APPLE_AUDIENCES=" + ",".join(block["bundle_ids"])] if block else []
-    ck(f"the units get Apple's audience only if the manifest turns Sign in with Apple on (it is {'on' if block else 'off'})",
-       [line for line in lines if "APP_APPLE_AUDIENCES" in line] == want
-       and (not block or block["bundle_ids"] == ["com.34dev.jarvis"]) and ok, lines)
-    ck("sign-in is by PIN (not Google-only)", "Environment=APP_SIGNIN=google" not in lines and ok)
-    ck("and by PIN only: Google is off and operator access is kept to the host "
+    ck("the units get Apple's audience, the app's bundle id: Sign in with Apple is on",
+       [line for line in lines if "APP_APPLE_AUDIENCES" in line] == ["Environment=APP_APPLE_AUDIENCES=com.34dev.jarvis"]
+       and block.get("bundle_ids") == ["com.34dev.jarvis"] and ok, lines)
+    ck("the public side signs in with Google and Apple only, and Google answers the front door",
+       manifest.get("signin") == "google" and "Environment=APP_SIGNIN=google" in lines
+       and "Environment=APP_OAUTH_FRONT=https://join.yamin.io" in lines and ok, lines)
+    ck("Google is not switched off, and operator access is kept to the host "
        "(docs/mobile/verify_demo_signin.py asks the stamped tenant)",
-       manifest.get("google") is False and manifest.get("operator_access") == "host"
-       and "Environment=APP_GOOGLE=off" in lines and "Environment=APP_OPERATOR_ACCESS=host" in lines, lines)
+       "google" not in manifest and not any("APP_GOOGLE=" in line for line in lines)
+       and manifest.get("operator_access") == "host" and "Environment=APP_OPERATOR_ACCESS=host" in lines, lines)
+
+    def refused(change) -> bool:
+        other = json.loads(json.dumps(manifest))
+        change(other)
+        err, sys.stderr = sys.stderr, open(os.devnull, "w")
+        try:
+            pt.signin_lines(other)
+            pt.preflight_person_addresses(other)
+            return False
+        except SystemExit:
+            return True
+        finally:
+            sys.stderr.close()
+            sys.stderr = err
+
+    ck("the provisioner refuses this manifest with signin: pin, and with Google off and no Apple "
+       "(nobody could sign in)",
+       refused(lambda m: m.update(signin="pin"))
+       and refused(lambda m: (m.pop("signin"), m.pop("oauth_front"), m.pop("apple_signin"), m.update(google=False)))
+       and not refused(lambda m: None))
     ck("no Apple key or key path is in the manifest", not any("APP_APPLE_KEY" in line for line in lines) and ok)
     ck("writes are blocked and never armed",
        manifest["writes_posture"] == "blocked" and posture.get("writes_armed") is False
        and posture.get("app_writes_armed") is False and "live_writes" not in manifest, posture)
     ck("the phone can reach it: an https origin", str(manifest["public_origin"]).startswith("https://"))
     addresses = [a for p in manifest["people"].values() for a in p.get("email") or []] + [manifest["assistant_address"]]
-    ck("every address in the manifest is reserved and ends in .invalid (never delivered, and not a test stamp's .example)",
-       len(addresses) >= 5 and all(seed.reserved(a) and a.endswith(".invalid") for a in addresses)
+    real = [a for a in addresses if not seed.reserved(a)]
+    ck(f"the one real address in the manifest is the reviewer's Google account, {REVIEWER_ADDRESS}",
+       real == [REVIEWER_ADDRESS] and manifest["people"]["reviewer"]["email"] == [REVIEWER_ADDRESS], real)
+    ck("every other address is reserved and ends in .invalid (never delivered, and not a test stamp's .example)",
+       len(addresses) >= 6 and all(a.endswith(".invalid") for a in addresses if a != REVIEWER_ADDRESS)
        and all(d.endswith(".invalid") for d in manifest["boundary_domains"]), addresses)
+    ck("the seed's own rule says the same: it accepts these people, and refuses the reviewer under another "
+       "address, with a second address, or with none",
+       all(seed.address_problem(k, p) is None for k, p in manifest["people"].items())
+       and all(seed.address_problem("reviewer", {"email": e})
+               for e in (["reviewer@gmail.com"], [REVIEWER_ADDRESS, "alex@maplestreet.invalid"], [],
+                         ["alex@maplestreet.invalid"]))
+       and bool(seed.address_problem("sam", {"email": [REVIEWER_ADDRESS]})))
+    ck("the start-up check is told to skip exactly the reviewer's address, and no owner's",
+       pt.preflight_person_addresses(manifest) == [REVIEWER_ADDRESS] and pt.preflight_owner_addresses(manifest) == []
+       and manifest.get("preflight_person_addresses") == [REVIEWER_ADDRESS])
+    ck("that list takes nobody else: not the owner's address, not the assistant's, not one the manifest lacks, "
+       "not the same one twice",
+       all(refused(lambda m, bad=bad: m.update(preflight_person_addresses=bad))
+           for bad in (["morgan@maplestreet.invalid"], ["maple@maplestreet.invalid"], ["someone@34dev.com"],
+                       [REVIEWER_ADDRESS, REVIEWER_ADDRESS], REVIEWER_ADDRESS)))
     ck("a real address is not counted as reserved (the check can fail)",
        not seed.reserved("someone@gmail.com") and not seed.reserved("a@notexample.com")
        and not seed.reserved("a@example.com.evil.io") and seed.reserved("a@sub.example.com"))
@@ -353,22 +456,41 @@ def manifest_checks(manifest: dict) -> None:
     ck("the manifest at that commit has this slug, these people and this address, which that seed reads",
        all(then.get(k) == manifest[k] for k in ("slug", "people", "assistant_address", "public_origin", "boundary_domains")))
     ck("that commit has the server side of Sign in with Apple", pinned("app/apple_signin.py") is not None)
+    # The app that runs is the pinned commit's. No PIN there means: the fresh
+    # sign-in that confirms a deletion exists, and nothing can set a PIN.
+    # The docstring may name the old columns (it says they are never read);
+    # no statement may. So: no function that makes or checks a PIN, and the
+    # column names in no line of code after the docstring.
+    def NO_PIN(accounts):
+        if accounts is None or "def set_pin(" in accounts or "def verify(" in accounts:
+            return False
+        code = accounts.split('"""', 2)[-1]
+        return not any("pin_hash" in ln or "pin_salt" in ln for ln in code.splitlines() if not ln.lstrip().startswith("#"))
+    before = subprocess.run(["git", "-C", str(APP_ROOT), "show", "9cc3a3e1a6629cd0bb5df354d824728ffd900df4:app/accounts.py"],
+                            capture_output=True, text=True).stdout
+    ck("the app at that commit has no PIN sign-in: nothing sets or stores one, and a deletion is confirmed "
+       "with a fresh Google or Apple sign-in (app/reauth.py)",
+       NO_PIN(pinned("app/accounts.py")) and pinned("app/reauth.py") is not None
+       and "PIN sign-in was removed" in (pinned("app/devices.py") or ""))
+    ck("the pin before this one (9cc3a3e) fails that reading: it could set a PIN", bool(before) and not NO_PIN(before))
     # What the units set is only as good as the code that reads it: the app
     # tree is the pinned commit's, the unit files are this checkout's.
     # (The bare name APP_GOOGLE would not do: APP_GOOGLE_TOKEN_KEY has it.)
-    READS_SIGNIN = ('get("APP_GOOGLE")', 'get("APP_OPERATOR_ACCESS")')
+    READS_SIGNIN = ('get("APP_SIGNIN")', 'get("APP_OPERATOR_ACCESS")', 'get("APP_OAUTH_FRONT")')
     first = subprocess.run(["git", "-C", str(APP_ROOT), "show", "443efd549671b74985670e9297c127bd11039bae:app/config.py"],
                            capture_output=True, text=True).stdout
-    ck("the app at that commit reads the two sign-in settings this manifest sets (PIN only)",
+    ck("the app at that commit reads the sign-in settings this manifest sets, and the manifest there sets them",
        all(name in (pinned("app/config.py") or "") for name in READS_SIGNIN)
-       and then.get("google") is False and then.get("operator_access") == "host")
+       and then.get("signin") == "google" and then.get("operator_access") == "host"
+       and then.get("oauth_front") == manifest["oauth_front"] and then.get("apple_signin") == manifest["apple_signin"]
+       and then.get("preflight_person_addresses") == manifest["preflight_person_addresses"])
     ck("the app at that commit deletes a team on the two-user layout (it reads JARVIS_TENANT_HOME)",
        "JARVIS_TENANT_HOME" in (pinned("app/tenant_delete.py") or "")
        and "JARVIS_TENANT_HOME" in (APP_ROOT / "scripts" / "templates" / "app.service").read_text())
     ck("the web bundle at that commit is the one built from this checkout's sign-in screen",
        pinned("static/index.html") == (APP_ROOT / "static" / "index.html").read_text())
-    ck("the first pin (443efd5) fails the same reading: it has neither setting",
-       not any(name in first for name in READS_SIGNIN) and "APP_GOOGLE_TOKEN_KEY" in first)
+    ck("the first pin (443efd5) fails the same reading: it does not read operator access",
+       'get("APP_OPERATOR_ACCESS")' not in first and "APP_GOOGLE_TOKEN_KEY" in first)
     roles = {k: p.get("roles") for k, p in manifest["people"].items()}
     ck("one owner, and the reviewer is neither owner nor admin",
        [k for k, r in roles.items() if "owner" in r] == ["owner"]
@@ -417,10 +539,15 @@ def data_checks(manifest: dict) -> None:
 
     # apple_signin reaches a unit's environment only, never a file the check
     # reads (verify_demo_preflight.py stamps a tenant with it on to show that).
-    values = strings_in({k: v for k, v in manifest.items() if k != "apple_signin"})
+    # The reviewer's address is the one string the check is told to skip
+    # (preflight_person_addresses); verify_demo_preflight.py runs the check.
+    values = [v for v in strings_in({k: v for k, v in manifest.items() if k != "apple_signin"})
+              if v != REVIEWER_ADDRESS]
     rows = strings_in([seed.CHANNELS, seed.DIRECT, seed.LEADS, seed.TASKS, seed.MARK])
-    ck("no key or value in the manifest is something the start-up check refuses",
+    ck("no key or value in the manifest is something the start-up check refuses, the reviewer's address aside",
        len(values) > 150 and hits(values) == [], hits(values))
+    ck("and that address is one it would refuse: the skip is needed, and is for this one string",
+       hits([REVIEWER_ADDRESS]) == [REVIEWER_ADDRESS] and manifest["preflight_person_addresses"] == [REVIEWER_ADDRESS])
     ck("no string in the seed's rows is either", len(rows) > 150 and hits(rows) == [], hits(rows))
     ck("and no row says 'example', 'fixture' or 'testco' at all",
        not [s for s in rows if re.search("example|fixture|testco", s, re.I)])
@@ -448,15 +575,22 @@ def strings_in(value) -> list:
 
 def root_half_checks(manifest: dict) -> None:
     print("\nroot half")
-    shown, pin = seed.take_pin("seed: minted\nREVIEWER_PIN=abcd-efgh-jkmn\nseed: done\n")
-    ck("the PIN is taken out of what is printed", pin == "abcd-efgh-jkmn" and "abcd-efgh-jkmn" not in shown
-       and "seed: done" in shown, shown)
-    ck("output with no PIN is passed through", seed.take_pin("seed: nothing\n") == ("seed: nothing\n", None))
     with tempfile.TemporaryDirectory() as tmp:
-        path = pathlib.Path(tmp) / "onboarding" / "pin.txt"
-        seed.write_secret(path, "PIN: x\n")
-        ck("the PIN file is readable by its owner only",
-           oct(path.stat().st_mode & 0o777) == "0o600" and oct(path.parent.stat().st_mode & 0o777) == "0o700")
+        path = pathlib.Path(tmp) / "appreview-reviewer-pin.txt"
+        path.write_text("PIN: abcd-efgh-jkmn\n")
+        keep = pathlib.Path(tmp) / "something-else.txt"
+        keep.write_text("kept\n")
+        out, sys.stdout = sys.stdout, open(os.devnull, "w")
+        try:
+            first, second = seed.drop_old_pin_file(path), seed.drop_old_pin_file(path)
+        finally:
+            sys.stdout.close()
+            sys.stdout = out
+        ck("the PIN file an earlier seed wrote is removed, once, and nothing beside it is",
+           first is True and second is False and not path.exists() and keep.read_text() == "kept\n")
+    ck("the seed has nothing left that makes, prints or keeps a PIN",
+       not any(hasattr(seed, name) for name in ("PIN_LINE", "take_pin", "write_secret"))
+       and "set_pin" not in SEED.read_text() and "--new-pin" not in SEED.read_text())
     slug = manifest["slug"]
     subs = {"OPT": f"/opt/{slug}", "JARVIS_APP": f"/opt/{slug}/jarvis-app", "HERMES_HOME": f"/opt/{slug}/hermes",
             "SKILLS": f"/opt/{slug}/skills/openclaw-imports", "APP_PRIVATE": f"/opt/{slug}/app-private"}
@@ -487,7 +621,8 @@ def main() -> int:
 
         print("\nfirst run")
         before = box.ledger()
-        rc, out, err, pin = box.seed()
+        there = {p: p.read_bytes() for p in box.root.rglob("*") if p.is_file()}
+        rc, out, err = box.seed()
         after = box.ledger()
         print(f"    ledger before {before}\n    ledger after  {after}")
         ck("it exits 0", rc == 0, err[-600:])
@@ -498,16 +633,23 @@ def main() -> int:
         ck("messages 0 -> 13 (11 in channels, 2 in the reviewer's Ask)", after["messages"] == 13, after["messages"])
         ck("the feed gained an event for every lead and task", after["feed"] - before["feed"] >= 16,
            after["feed"] - before["feed"])
-        ck("one PIN line, in the shape the app issues", bool(pin and PIN.fullmatch(pin)) and out.count("REVIEWER_PIN=") == 1)
-        ck("exactly one account and one PIN exist: the reviewer's",
-           box.sql("ACCOUNTS", "SELECT person_key, role, disabled FROM accounts WHERE pin_hash IS NOT NULL")
-           == [("reviewer", "member", 0)] and after["accounts"] == 1)
-        good = box.signs_in(pin or "none")
-        ck("the PIN signs the reviewer in, as a member", good == {"ok": True, "role": "member"}, good)
-        ck("a wrong PIN does not", box.signs_in("aaaa-bbbb-cccc") == {"ok": False, "role": None})
-        files = [p for p in box.root.rglob("*") if p.is_file()]
-        leaked = [str(p) for p in files if pin and pin.encode() in p.read_bytes()]
-        ck("the PIN is in no file (the database keeps a hash)", leaked == [] and len(files) > 5, leaked)
+        ck("no PIN is printed, and nothing PIN-shaped either",
+           "REVIEWER_PIN" not in out + err and not PIN_SHAPED.search(out + err) and "seed:" in out, out[-400:])
+        ck("that matcher finds a PIN in what the old seed printed",
+           bool(PIN_SHAPED.search("seed: minted\nREVIEWER_PIN=abcd-efgh-jkmn\n")))
+        ck("it says how the reviewer signs in, and that the password is not here",
+           f"signs in with Google as {REVIEWER_ADDRESS}" in out and "The password is not here" in out, out[-400:])
+        ck("exactly one account exists: the reviewer's, a member, on, with the reviewer's address",
+           box.sql("ACCOUNTS", "SELECT person_key, role, disabled, email FROM accounts")
+           == [("reviewer", "member", 0, REVIEWER_ADDRESS)], box.sql("ACCOUNTS", "SELECT * FROM accounts"))
+        ck("the accounts table has nowhere to keep a PIN", box.pin_columns() == [] and after["pins"] == 0,
+           box.pin_columns())
+        # What the seed made or changed, not what was stamped before it ran
+        # (a skills template names a credential file with the word in it).
+        files = [p for p in box.root.rglob("*") if p.is_file() and there.get(p) != p.read_bytes()]
+        worded = [str(p) for p in files if b"password" in p.read_bytes().lower()]
+        ck("no file the seed made or changed says 'password' (and it changed the stores)",
+           worded == [] and len([p for p in files if p.suffix == ".db"]) >= 3, (worded, [p.name for p in files]))
         ck("the reviewer's iMessage, browser and send are off, and nothing else",
            sorted(box.sql("ACCOUNTS", "SELECT feature, enabled FROM person_features WHERE person_key='reviewer'"))
            == [("browser", 0), ("imessage", 0), ("send", 0)])
@@ -547,18 +689,22 @@ def main() -> int:
                    not team_file.exists() and stale == 3, (team_file.exists(), stale))
 
         print("\nthe phone")
-        try:
-            got = box.phone(pin or "none")
-        except RuntimeError as exc:
-            got = {"error": str(exc)[-1500:]}
-        print("    " + json.dumps(got)[:900])
-        apple_on = bool(manifest.get("apple_signin"))
-        ck(f"the sign-in screen is offered PIN, no Google (no client here), and Apple as the manifest says "
-           f"({'on' if apple_on else 'off'})",
-           got.get("methods") == {"pin": True, "passphrase": True, "google": False, "apple": apple_on},
+        got = box.phone()
+        print("    " + json.dumps(got)[:1100])
+        ck("the sign-in screen is offered Google and Apple, and no PIN",
+           got.get("methods") == {"pin": False, "passphrase": True, "google": True, "apple": True},
            got.get("methods"))
-        ck("a wrong PIN is refused and the right one signs the phone in",
-           got.get("wrong_pin") == 401 and got.get("login") == 200, (got.get("wrong_pin"), got.get("login")))
+        ck("the old PIN sign-in is refused with a sentence that says what to do (410), on the phone and on the web, "
+           "and the roster it chose from is gone",
+           got.get("old_pin_signin") == [410, "PIN sign-in was removed. Update the Jarvis app, then sign in with "
+                                              "Google or Apple."]
+           and got.get("old_web_pin") == 410 and got.get("old_roster") == 404,
+           (got.get("old_pin_signin"), got.get("old_web_pin"), got.get("old_roster")))
+        ck(f"Google signs the phone in for {REVIEWER_ADDRESS}", got.get("login") == 200, got.get("login"))
+        others = got.get("others") or {}
+        ck("and for no other address: not the invented people's (they have no account), not another 34dev.com "
+           "address, not the reviewer's name at another domain",
+           len(others) == 6 and set(others.values()) == {"refused"}, others)
         ck("without a token the leads are refused", got.get("no_token") == 401, got.get("no_token"))
         sess = got.get("session") or {}
         ck("the session is the reviewer, a member, by name",
@@ -582,40 +728,76 @@ def main() -> int:
             ck("real notify: Activity shows the reviewer new leads and tasks",
                {"lead.created", "task.created"} <= set((got.get("feed") or [0, []])[1]), got.get("feed"))
         link = got.get("apple_link") or {}
-        ck(f"Settings is told Sign in with Apple is {'on' if apple_on else 'off'}, and nothing is linked",
-           link.get("enabled") is apple_on and link.get("linked") is False, link)
+        ck("Settings is told Sign in with Apple is on, and nothing is linked yet",
+           link.get("enabled") is True and link.get("linked") is False, link)
         ck("what the phone hides is also refused by the server: pairing a Mac, the Mac app, deleting the team, "
            "managing the team",
            (got.get("imessage"), got.get("mac_app"), got.get("team_delete"), got.get("team")) == (403, 403, 403, 403),
            (got.get("imessage"), got.get("mac_app"), got.get("team_delete"), got.get("team")))
 
         print("\nagain")
-        rc, out, err, again = box.seed()
+        counted = ("leads", "tasks", "channels", "messages", "accounts")
+        before = box.ledger()
+        rc, out, err = box.seed()
         twice = box.ledger()
         print(f"    ledger after  {twice}")
-        ck("it exits 0 and shows no PIN", rc == 0 and again is None and "REVIEWER_PIN" not in out + err, err[-400:])
-        ck("nothing was added twice", {k: twice[k] for k in ("leads", "tasks", "channels", "messages", "accounts")}
-           == {k: after[k] for k in ("leads", "tasks", "channels", "messages", "accounts")}, twice)
-        ck("the first PIN still works", box.signs_in(pin or "none")["ok"])
+        ck("it exits 0", rc == 0, err[-400:])
+        ck("nothing was added twice", {k: twice[k] for k in counted} == {k: before[k] for k in counted}
+           and (twice["leads"], twice["tasks"], twice["channels"], twice["accounts"]) == (8, 8, 3, 1), twice)
+        ck("Google still signs the reviewer in on the web, as a member",
+           box.google() == {"ok": True, "person": "reviewer", "role": "member"}, box.google())
 
-        print("\n--new-pin")
-        rc, out, err, second = box.seed("--new-pin")
-        ck("a different PIN is minted", rc == 0 and bool(second) and second != pin)
-        ck("the old PIN stops working and the new one works",
-           not box.signs_in(pin or "none")["ok"] and box.signs_in(second or "none")["ok"])
+        print("\nold PINs")
+        # A tenant seeded before PIN sign-in was removed: its accounts table
+        # has the two columns, and the reviewer and an owner hold a hash.
+        box.py("import os, sqlite3\n"
+               "c = sqlite3.connect(os.environ['JARVIS_ACCOUNTS_DB'])\n"
+               "c.execute('ALTER TABLE accounts ADD COLUMN pin_hash TEXT')\n"
+               "c.execute('ALTER TABLE accounts ADD COLUMN pin_salt TEXT')\n"
+               "c.execute(\"UPDATE accounts SET pin_hash = 'old-hash', pin_salt = 'old-salt'\")\n"
+               "c.execute(\"INSERT INTO accounts (person_key, role, pin_hash, pin_salt, disabled, created_at, updated_at) \"\n"
+               "          \"VALUES ('owner', 'owner', 'old-hash-2', 'old-salt-2', 0, '2026-01-01', '2026-01-01')\")\n"
+               "c.commit()")
+        held = box.ledger()
+        ck("the old tenant holds two PIN hashes", box.pin_columns() == ["pin_hash", "pin_salt"] and held["pins"] == 2, held)
+        ck("the app runs on that database as it is: Google signs the reviewer in with the old columns still full",
+           box.google() == {"ok": True, "person": "reviewer", "role": "member"} and box.ledger()["pins"] == 2)
+        rc, out, err = box.seed()
+        emptied = box.ledger()
+        print(f"    PIN hashes {held['pins']} -> {emptied['pins']}")
+        ck("the seed empties both, 2 -> 0, and says how many", rc == 0 and emptied["pins"] == 0
+           and "emptied 2 PIN hashes left from before PIN sign-in was removed" in out, (emptied, out[-300:]))
+        rows = sorted(box.sql("ACCOUNTS", "SELECT person_key, role, disabled, email, pin_hash, pin_salt FROM accounts"))
+        # The app itself copies a registry address onto an account row that
+        # has none (accounts._ensure); the owner's is a .invalid one.
+        ck("the accounts themselves are as they were: same people, same roles, still on",
+           rows == [("owner", "owner", 0, "morgan@maplestreet.invalid", None, None),
+                    ("reviewer", "member", 0, REVIEWER_ADDRESS, None, None)], rows)
+        ck("the reviewer still signs in",
+           box.google() == {"ok": True, "person": "reviewer", "role": "member"})
+        rc, out, err = box.seed()
+        ck("the next run finds nothing to empty and does not say it did", rc == 0 and "emptied" not in out, out[-300:])
 
         print("\nclosure")
         box.py("from app import accounts\naccounts.request_deletion('reviewer', 'reviewer')")
-        ck("after the reviewer turns their sign-in off, the PIN is dead",
-           not box.signs_in(second or "none")["ok"]
-           and box.sql("ACCOUNTS", "SELECT disabled, pin_hash FROM accounts WHERE person_key='reviewer'") == [(1, None)])
-        rc, out, err, third = box.seed()
-        ck("the next run mints a PIN without being asked, and it signs in",
-           rc == 0 and bool(third) and box.signs_in(third or "none") == {"ok": True, "role": "member"}, err[-400:])
+        ck("after the reviewer turns their sign-in off, Google does not sign them in",
+           box.google() == {"ok": False, "person": None, "role": None}
+           and box.one("ACCOUNTS", "SELECT disabled FROM accounts WHERE person_key='reviewer'") == 1)
+        rc, out, err = box.seed()
+        ck("the next run turns it on again without being asked, says so, and Google signs them in",
+           rc == 0 and "sign-in was off and is on again" in out
+           and box.google() == {"ok": True, "person": "reviewer", "role": "member"}, err[-400:] or out[-400:])
+        box.py("from app import accounts\naccounts.set_email('reviewer', 'alex@maplestreet.invalid')")
+        ck("with the reviewer's address changed, their Google account is refused",
+           box.google()["ok"] is False and box.google("alex@maplestreet.invalid")["person"] == "reviewer")
+        rc, out, err = box.seed()
+        ck("the next run puts the address back, and only that address signs in",
+           rc == 0 and f"sign-in address is now {REVIEWER_ADDRESS}" in out and box.google()["ok"] is True
+           and box.google("alex@maplestreet.invalid")["ok"] is False, err[-400:] or out[-400:])
 
         print("\nlater rows")
         box.py("from app import leads_store\nleads_store.create('Added By The Reviewer', created_by='user', emit=False)")
-        rc, out, err, _ = box.seed()
+        rc, out, err = box.seed()
         ck("a lead the reviewer added is left alone, and said so",
            rc == 0 and box.one("LEADS", "SELECT COUNT(*) FROM leads") == 9
            and "1 leads and 0 tasks added since the first seed are left as they are" in out, out[-400:])
@@ -624,10 +806,10 @@ def main() -> int:
 
         def refused(name, target, *, expect="", **env):
             was = target.ledger()
-            rc, out, err, pin = target.seed(**env)
+            rc, out, err = target.seed(**env)
             now = target.ledger()
             ck(f"{name}: exits 2, says why, changes nothing",
-               rc == 2 and "REFUSED:" in err and expect in err and pin is None and now == was,
+               rc == 2 and "REFUSED:" in err and expect in err and now == was,
                (rc, err[-300:], was, now))
 
         fresh = Box(tmp / "fresh", manifest)
@@ -638,17 +820,30 @@ def main() -> int:
         refused("a database path that does not exist", fresh, expect="does not exist", JARVIS_LEADS_DB=missing)
         ck("and that database was not created", not pathlib.Path(missing).exists())
 
-        people = json.loads(json.dumps(manifest["people"]))
-        people["owner"]["email"] = ["morgan@gmail.com"]
-        refused("a person with a real-looking address", Box(tmp / "realmail", manifest, people=people),
+        def with_people(change):
+            people = json.loads(json.dumps(manifest["people"]))
+            change(people)
+            return people
+
+        refused("a person with a real-looking address",
+                Box(tmp / "realmail", manifest, people=with_people(lambda p: p["owner"].update(email=["morgan@gmail.com"]))),
                 expect="not a reserved address")
-        people = json.loads(json.dumps(manifest["people"]))
-        people["spare"] = {"name": "Spare Person", "roles": ["internal"], "email": ["spare@maplestreet.invalid"]}
-        refused("a tenant with a person the manifest does not have", Box(tmp / "extra", manifest, people=people),
+        refused("a second person with the reviewer's address",
+                Box(tmp / "second", manifest, people=with_people(lambda p: p["sam"].update(email=[REVIEWER_ADDRESS]))),
+                expect="not a reserved address")
+        refused("the reviewer under another real address",
+                Box(tmp / "otherrev", manifest, people=with_people(lambda p: p["reviewer"].update(email=["alex@gmail.com"]))),
+                expect=f"address must be {REVIEWER_ADDRESS}")
+        refused("the reviewer with a second address",
+                Box(tmp / "tworev", manifest, people=with_people(
+                    lambda p: p["reviewer"].update(email=[REVIEWER_ADDRESS, "alex@gmail.com"]))),
+                expect=f"address must be {REVIEWER_ADDRESS}")
+        refused("a tenant with a person the manifest does not have",
+                Box(tmp / "extra", manifest, people=with_people(lambda p: p.update(
+                    spare={"name": "Spare Person", "roles": ["internal"], "email": ["spare@maplestreet.invalid"]}))),
                 expect="not the demo manifest's people")
-        people = json.loads(json.dumps(manifest["people"]))
-        people["owner"]["name"] = "Somebody Else"
-        refused("a tenant whose owner is someone else", Box(tmp / "othername", manifest, people=people),
+        refused("a tenant whose owner is someone else",
+                Box(tmp / "othername", manifest, people=with_people(lambda p: p["owner"].update(name="Somebody Else"))),
                 expect="not the demo manifest's owner")
         refused("an identity file for another client", Box(tmp / "otherclient", manifest, slug="acme"),
                 expect="not the demo tenant", APP_TENANT_SLUG="acme")
@@ -664,9 +859,9 @@ def main() -> int:
         ck("and its rows are as they were", (used.one("LEADS", "SELECT COUNT(*) FROM leads"),
                                             used.one("TASKS", "SELECT COUNT(*) FROM tasks"),
                                             used.one("ACCOUNTS", "SELECT COUNT(*) FROM accounts")) == (1, 1, 0))
-        rc, out, err, pin = fresh.seed(canary=False)
+        rc, out, err = fresh.seed(canary=False)
         ck("the tenant those refusals ran against still seeds (they refused for the stated reason)",
-           rc == 0 and bool(pin) and fresh.ledger()["leads"] == 8, err[-400:])
+           rc == 0 and fresh.ledger()["leads"] == 8 and fresh.ledger()["accounts"] == 1, err[-400:])
 
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0

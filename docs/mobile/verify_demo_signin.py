@@ -1,60 +1,82 @@
 #!/usr/bin/env python3
-"""The App Review demo tenant offers the PIN and nothing else.
+"""The App Review demo tenant signs people in with Google and with Apple, and with nothing else.
 
-On the host, the tenant stamped from docs/tenants/appreview.yaml answered
-GET /api/auth/methods with Google and the operator passphrase beside the PIN.
-Nothing in the manifest asked for either. A two-user tenant is always given
-the platform's Google client file, so the app took Google to be available;
-and the operator passphrase was offered wherever the PIN was. Earlier tests
-ran the app with an environment written by hand, without that client file,
-and saw neither.
-
-The manifest now says `google: off` and `operator_access: host`. This stamps
-it the way the provisioner does (docs/platform/two_user_harness.py: the real
-layout, the unit's own environment, the client file in place), seeds it with
+There is no PIN. The demo tenant (docs/tenants/appreview.yaml) says
+`signin: google`, `oauth_front: https://join.yamin.io`, an `apple_signin`
+block and `operator_access: host`, and its reviewer signs in with Google as
+appreview@34dev.com. This stamps it the way the provisioner does
+(docs/platform/two_user_harness.py: the real layout, the unit's own
+environment, the platform's Google client file in place), seeds it with
 scripts/seed_demo_tenant.py, and asks the app as the app unit, twice:
 
   layout   the tenant's paths and the unit's environment
   sandbox  the same as the unit's own user under the unit's mounts. Needs
            root or passwordless sudo; without it this part FAILS.
 
-What it checks on the demo tenant:
+What it checks on the demo tenant, with the unit's environment as stamped:
 
   offered   from the public side the answer is exactly
             docs/mobile/fixtures/appreview_auth_methods.json, the file the
-            iPhone app's test reads (DemoTenantSignInTests.swift)
-  PIN       the reviewer signs in with the seeded PIN, in a browser and on a
-            phone, from the public side; a wrong PIN does not
+            iPhone app's test reads (DemoTenantSignInTests.swift): Google and
+            Apple, no PIN, no operator passphrase
+  PIN       a PIN sent to the web or the phone sign-in is answered 410 and
+            signs nobody in, the roster it chose from is gone, and each
+            attempt is counted and logged
   operator  the passphrase is refused from the public side, right or wrong,
             with the same answer, counted and logged; on the host it works
-  Google    nothing sends a browser to Google: sign-in start, the phone's
-            sign-in page, connect start and the callback all answer with this
-            tenant's own page; counted and logged; the inbox says there is no
-            mailbox instead of offering to connect one
+  Google    sign-in start sends the browser to Google asking for the three
+            sign-in scopes only, with the front door as the place Google
+            answers and this tenant's slug on the state so the front door can
+            hand the answer back; the phone's sign-in page heads there too
+  Apple     the phone can ask for a sign-in nonce, and a token that is not
+            Apple's is refused
   starts    the start-up check still passes on this tree
+
+Nothing here can reach Google, so who Google's answer signs in is asked with
+one thing added to the unit's environment, APP_GOOGLE_OAUTH_MOCK=1 (the app's
+own stand-in for Google; a stamped tenant's start-up check refuses to start
+with it, and this script checks that it does):
+
+  reviewer  appreview@34dev.com signs in from the public side, in a browser
+            and on a phone, as the reviewer, a member, by name; the phone's
+            token works; Settings is told Sign in with Apple is on and
+            nothing is linked
+  nobody    no other address signs anyone in: not the invented people's, not
+            another 34dev.com address
+  closure   the reviewer confirms with a fresh Google sign-in and turns their
+            own sign-in off, as App Review may; Google then refuses them; the
+            next seed turns it on again
 
 And that the checks can fire:
 
-  as found      the same manifest without the two lines: Google and the
-                passphrase are offered and work, as ops saw on the host
-  re-applied    that tenant, seeded and running as ops found it, is then
-                given the manifest as it is now, the way --upgrade re-renders
-                the units and re-applies ownership (the code swap, snapshot
-                and restart are the host's and are not run here): it offers
-                the PIN only, the reviewer's PIN is the same PIN, every row
-                the seed wrote is still there, and a seed run after it adds
-                nothing and shows no PIN. The before and after are read
-                with docs/mobile/demo_tenant_ledger.py, the read-only script
-                ops run on the host for the same comparison; it prints
-                neither the PIN nor its hash and creates no file
-  real tenant   docs/tenants/eddie.yaml still offers Google and still sends
-                the browser to Google
-  refusals      the provisioner refuses a misspelt value and `google: off`
-                with `signin: google`; the app refuses to start on either
+  as it was     the tenant as it stands on the host today, stamped from the
+                manifest as it was (PIN only: google off, the reviewer at a
+                .invalid address, a PIN hash in the database and the PIN in a
+                root-only file), then given the manifest as it is now the way
+                --upgrade re-renders the skills config and the units and
+                re-applies ownership, then seeded (the code swap, snapshot and
+                restart are the host's and are not run here). Before: no
+                Google, no Apple, and the reviewer's Google account signs
+                nobody in. After: Google and Apple, the reviewer's Google
+                account signs in, the PIN hash is emptied, the PIN file is
+                gone, and every row the first seed wrote is still there. The
+                before and after are read with docs/mobile/demo_tenant_ledger.py,
+                the read-only script ops run on the host for the same
+                comparison; it prints no PIN and no hash and creates no file
+  real tenant   docs/tenants/eddie.yaml offers Google and Apple and sends the
+                browser to Google the same way; its operator passphrase works
+                on the host
+  refusals      the provisioner refuses `signin: pin`, a misspelt value, and
+                Google off with no Apple; the app refuses to start on a
+                misspelt setting; with APP_SIGNIN=pin left on a unit the app
+                starts, offers no PIN, and says the setting is ignored
 
-    --canary-open   the app ignores both settings; the demo checks must fail
-    --canary-wipe   ownership is re-applied without keep_private, as on a
-                    first stamp; the re-applied checks must fail
+    --canary-open    the app ignores Google-only and host-only; the demo
+                     checks on the passphrase must fail
+    --canary-wipe    ownership is re-applied without keep_private, as on a
+                     first stamp; the "as it was" checks must fail
+    --canary-anyone  Google's answer signs in whoever is asked for; the
+                     "nobody" checks must fail
 
     LT_PYTHONPATH=/path/to/site-packages python3 docs/mobile/verify_demo_signin.py --skills DIR
 """
@@ -66,6 +88,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from urllib.parse import parse_qs, urlsplit
 
 HERE = pathlib.Path(__file__).resolve().parent
 APP_ROOT = HERE.parent.parent
@@ -89,25 +112,36 @@ vdp, vds, pt, ck = harness.vdp, harness.vds, harness.pt, harness.ck
 import yaml  # noqa: E402
 
 CANARY = next((a[len("--canary-"):] for a in sys.argv if a.startswith("--canary-")), "")
-GOOGLE = "https://accounts.google.com/"
+REVIEWER = vds.REVIEWER_ADDRESS
+OLD_REVIEWER = "reviewer@maplestreet.invalid"
+OTHERS = ["morgan@maplestreet.invalid", "riley@maplestreet.invalid", "sam@maplestreet.invalid",
+          "someone@34dev.com", OLD_REVIEWER]
+FRONT = "https://join.yamin.io"
+METHODS = {"pin": False, "passphrase": False, "google": True, "apple": True}
 
 ASK = r'''
 import io, json, logging, os, sys
 buf = io.StringIO()
 logging.basicConfig(stream=buf, level=logging.INFO)
+sys.path.insert(0, os.environ["VERIFY_DOCS"])
+import signin_mock
 from fastapi.testclient import TestClient
-from app import config, inbox, threads
+from app import accounts, config, threads
 if os.environ.get("VERIFY_CANARY") == "open":
-    config.google_off = lambda: False
+    config.google_only_in_public = lambda: False
     config.operator_host_only = lambda: False
+if os.environ.get("VERIFY_CANARY") == "anyone":
+    accounts.get_by_email = lambda email: accounts.get("reviewer")
 import app.main as main
 
 PUBLIC = {"x-forwarded-for": "203.0.113.9"}
 ORIGIN = os.environ["APP_PUBLIC_ORIGIN"]
 PASS = os.environ["APP_PASSPHRASE"]
-pin = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "-" else None
-out = {"uid": os.getuid(), "env": {k: os.environ.get(k) for k in ("APP_GOOGLE", "APP_OPERATOR_ACCESS", "APP_SIGNIN")},
-       "client_file": bool(config.oauth_client_path())}
+REVIEWER, OTHERS = sys.argv[1], json.loads(sys.argv[2])
+MOCK = config.oauth_mock()
+out = {"uid": os.getuid(), "mock": MOCK, "client_file": bool(config.oauth_client_path()),
+       "env": {k: os.environ.get(k) for k in ("APP_GOOGLE", "APP_OPERATOR_ACCESS", "APP_SIGNIN", "APP_OAUTH_FRONT",
+                                              "APP_APPLE_AUDIENCES", "APP_TENANT_SLUG")}}
 
 def client():
     return TestClient(main.app, base_url=ORIGIN, follow_redirects=False)
@@ -122,32 +156,21 @@ def brief(r):
 def counter(name):
     return (threads.all_counters().get(name) or {}).get("value", 0)
 
-NAMES = ("signin_operator_refused_public", "google_off_refused", "app_start_google_off_refused")
+NAMES = ("signin_pin_refused_removed", "app_login_pin_refused_removed", "signin_secret_refused_public",
+         "signin_operator_refused_public", "google_reauth_proved", "google_reauth_proof_spent")
 before = {n: counter(n) for n in NAMES}
 
 with client() as c:
     out["methods_public"] = c.get("/api/auth/methods", headers=PUBLIC).json()
     out["methods_host"] = c.get("/api/auth/methods").json()
-    out["people"] = [p["name"] for p in c.get("/api/people", headers=PUBLIC).json()["people"]]
+    out["roster"] = c.get("/api/people", headers=PUBLIC).status_code
 
-if pin:
-    with client() as c:
-        out["pin_wrong"] = brief(c.post("/api/login", headers=PUBLIC, json={"person_key": "reviewer", "pin": "aaaa-bbbb-cccc"}))
-        out["after_wrong"] = c.get("/api/session", headers=PUBLIC).status_code
-        r = c.post("/api/login", headers=PUBLIC, json={"person_key": "reviewer", "pin": pin})
-        out["pin_web"] = [r.status_code, r.json().get("person_key"), r.json().get("role")]
-        who = c.get("/api/session", headers=PUBLIC)
-        out["session"] = [who.status_code, who.json().get("person_key"), who.json().get("display_name")]
-        out["connect_signed_in"] = brief(c.get("/api/google/connect/start", headers=PUBLIC))
-        out["connection"] = c.get("/api/google/connection", headers=PUBLIC).json().get("status")
-    with client() as c:
-        r = c.post("/api/app/login", headers=PUBLIC,
-                   json={"person_key": "reviewer", "pin": pin, "device_name": "Review iPhone", "platform": "ios"})
-        body = r.json()
-        out["pin_phone"] = [r.status_code, body.get("person_key"), bool(body.get("access_token"))]
-        if body.get("access_token"):
-            who = c.get("/api/session", headers={**PUBLIC, "Authorization": "Bearer " + body["access_token"]})
-            out["phone_session"] = [who.status_code, who.json().get("person_key")]
+with client() as c:
+    out["pin_web"] = brief(c.post("/api/login", headers=PUBLIC, json={"person_key": "reviewer", "pin": "aaaa-bbbb-cccc"}))
+    out["pin_phone"] = brief(c.post("/api/app/login", headers=PUBLIC,
+                                    json={"person_key": "reviewer", "pin": "aaaa-bbbb-cccc",
+                                          "device_name": "Review iPhone", "platform": "ios"}))
+    out["after_pin"] = c.get("/api/session", headers=PUBLIC).status_code
 
 with client() as c:
     out["operator_public"] = brief(c.post("/api/login", headers=PUBLIC, json={"passphrase": PASS}))
@@ -158,41 +181,87 @@ with client() as c:
     out["operator_host"] = [r.status_code, r.json().get("role")]
 
 with client() as c:
-    out["google_start"] = brief(c.get("/api/auth/google/start", headers=PUBLIC))
-    out["google_start_cookies"] = sorted(c.cookies.keys())
+    out["google_start"] = brief(c.get("/api/auth/google/start", headers=PUBLIC))[:2]
     out["app_start"] = brief(c.get("/app/start", headers=PUBLIC,
-                                   params={"challenge": "A" * 43, "redirect": "jarvis://auth"}))
-    out["callback"] = brief(c.get("/oauth/callback", headers=PUBLIC, params={"code": "x", "state": "y"}))
+                                   params={"challenge": "A" * 43, "redirect": "jarvis://auth"}))[:2]
+    nonce = c.post("/api/app/apple/nonce", headers=PUBLIC)
+    out["apple_nonce"] = [nonce.status_code, sorted(nonce.json())] if nonce.status_code == 200 else brief(nonce)
+    out["apple_forged"] = brief(c.post("/api/app/apple", headers=PUBLIC, json={
+        "identity_token": "not.apple." + "x" * 40, "nonce": "n" * 43, "device_name": "Review iPhone",
+        "platform": "ios"}))[0]
 
-box = inbox.snapshot()
-out["inbox"] = [box.get("status"), box.get("notice")]
+if MOCK:
+    def who(c, headers=PUBLIC):
+        r = c.get("/api/session", headers=headers)
+        body = r.json() if r.status_code == 200 else {}
+        return [r.status_code, body.get("person_key"), body.get("role"), body.get("display_name")]
+
+    with client() as c:
+        last = signin_mock.google_signin(c, REVIEWER, headers=PUBLIC)
+        out["web"] = who(c)
+        out["web_landed"] = [last.status_code, last.headers.get("location")]
+    out["others"] = {}
+    for address in OTHERS:
+        with client() as c:
+            last = signin_mock.google_signin(c, address, headers=PUBLIC)
+            out["others"][address] = [who(c)[0], who(c)[1], str(last.url)]
+    with client() as sheet, client() as phone:
+        try:
+            tokens = signin_mock.phone_signin(sheet, REVIEWER, device_name="Review iPhone", headers=PUBLIC, phone=phone)
+        except signin_mock.SignInError as exc:
+            tokens, out["phone_error"] = {}, str(exc)
+        bearer = {**PUBLIC, "Authorization": "Bearer " + tokens.get("access_token", "")}
+        out["phone"] = [bool(tokens.get("access_token")), tokens.get("person_key")]
+        out["phone_session"] = who(phone, bearer)
+        out["phone_cookies"] = sorted(phone.cookies.keys())
+        link = phone.get("/api/apple/link", headers=bearer)
+        out["apple_link"] = link.json() if link.status_code == 200 else link.status_code
+        if os.environ.get("VERIFY_CLOSE") == "1":
+            proof = signin_mock.google_confirm(phone, REVIEWER, "account-deletion", headers=PUBLIC, sheet=sheet,
+                                               auth={"Authorization": bearer["Authorization"]})
+            out["confirm"] = {k: (bool(v) if k == "proof" else v) for k, v in proof.items()}
+            none = phone.post("/api/account/deletion-request", headers=bearer, json={"confirm": "request-account-deletion"})
+            out["close_without_proof"] = none.status_code
+            done = phone.post("/api/account/deletion-request", headers=bearer,
+                              json={"confirm": "request-account-deletion", "google_proof": proof.get("proof") or "x" * 30})
+            out["close"] = [done.status_code, (done.json() or {}).get("confirmed_with")]
+            out["after_close"] = who(phone, bearer)[0]
+            with client() as c:
+                signin_mock.google_signin(c, REVIEWER, headers=PUBLIC)
+                out["google_after_close"] = who(c)[0]
+
 out["counters"] = {n: counter(n) - before[n] for n in NAMES}
-out["log"] = [ln for ln in buf.getvalue().splitlines() if "refused" in ln]
+lines = buf.getvalue().splitlines()
+out["log"] = [ln for ln in lines if "refused" in ln or "PIN" in ln]
+out["said_at_start"] = sorted({ln.split("sign-in: ", 1)[1] for ln in lines if "sign-in: google " in ln})
 print("RESULT " + json.dumps(out))
 '''
 
-START = "import app.main\nprint('RESULT {\"started\": true}')\n"
+START = r'''
+import io, json, logging
+buf = io.StringIO()
+logging.basicConfig(stream=buf, level=logging.INFO)
+from fastapi.testclient import TestClient
+import app.main as main
+with TestClient(main.app) as c:
+    methods = c.get("/api/auth/methods").json()
+print("RESULT " + json.dumps({"started": True, "methods": methods,
+                              "said": [ln for ln in buf.getvalue().splitlines() if "APP_SIGNIN=pin" in ln]}))
+'''
 
-EXTRA = {"JARVIS_SWITCH_SENTINEL": "off"}
+EXTRA = {"JARVIS_SWITCH_SENTINEL": "off", "VERIFY_DOCS": str(APP_ROOT / "docs")}
 
 
-def ask(tenant, pin=None):
-    return tenant.result(ASK, pin or "-", VERIFY_CANARY=CANARY,
-                         JARVIS_PLATFORM_SQLITE=str(tenant.private / "platform.sqlite"), **EXTRA)
+def ask(tenant, mock: bool = False, close: bool = False):
+    more = {"APP_GOOGLE_OAUTH_MOCK": "1"} if mock else {}
+    return tenant.result(ASK, REVIEWER, json.dumps(OTHERS), VERIFY_CANARY=CANARY, VERIFY_CLOSE="1" if close else "0",
+                         JARVIS_PLATFORM_SQLITE=str(tenant.private / "platform.sqlite"), **EXTRA, **more)
 
 
 def ledger(tenant) -> dict:
     """What docs/mobile/demo_tenant_ledger.py prints for this tenant: rows per
-    table and the reviewer's PIN fingerprint, read from the files."""
+    table, the reviewer's account and what PIN sign-in left, read from the files."""
     return ledger_mod.read(tenant.root)
-
-
-def stored_hash(tenant) -> str:
-    con = ledger_mod._open(pathlib.Path(tenant.env["app"]["JARVIS_ACCOUNTS_DB"]))
-    try:
-        return con.execute("SELECT pin_hash FROM accounts WHERE person_key='reviewer'").fetchone()[0] or ""
-    finally:
-        con.close()
 
 
 def ledger_script(tenant, pin_path: pathlib.Path):
@@ -202,8 +271,21 @@ def ledger_script(tenant, pin_path: pathlib.Path):
     return done.returncode, (json.loads(done.stdout) if done.returncode == 0 else done.stderr)
 
 
-def to_google(answer) -> bool:
-    return answer[0] in (302, 307) and str(answer[1] or "").startswith(GOOGLE)
+def to_google(answer, slug: str):
+    """What a redirect to Google asks for, or None when it is not one."""
+    if answer[0] not in (302, 307):
+        return None
+    where = urlsplit(str(answer[1] or ""))
+    if (where.scheme, where.netloc) != ("https", "accounts.google.com"):
+        return None
+    asked = {k: v[0] for k, v in parse_qs(where.query).items()}
+    return {"redirect_uri": asked.get("redirect_uri"), "scope": sorted((asked.get("scope") or "").split()),
+            "slug_on_state": (asked.get("state") or "").startswith(slug + "."),
+            "mailbox_scopes": [s for s in (asked.get("scope") or "").split() if "gmail" in s or "calendar" in s]}
+
+
+SIGNIN_ONLY = {"redirect_uri": f"{FRONT}/oauth/callback", "slug_on_state": True, "mailbox_scopes": [],
+               "scope": ["email", "openid", "profile"]}
 
 
 def demo(label: str, tmp: pathlib.Path, manifest: dict, sandbox: bool) -> None:
@@ -216,43 +298,55 @@ def demo(label: str, tmp: pathlib.Path, manifest: dict, sandbox: bool) -> None:
     try:
         if not sandbox:
             ck("the start-up check passes on this tree, app and gateway", tenant.starts())
-        rc, _, err, pin = tenant.seed()
-        ck("the seed runs as the app unit and mints the reviewer's PIN", rc == 0 and bool(pin), err[-600:])
+            ck("and refuses the stand-in for Google that the sign-in checks below add",
+               tenant.refuses("production posture refuses APP_GOOGLE_OAUTH_MOCK=1", APP_GOOGLE_OAUTH_MOCK="1"))
+        rc, out, err = tenant.seed()
+        ck("the seed runs as the app unit, and prints no PIN", rc == 0 and "REVIEWER_PIN" not in out + err
+           and not vds.PIN_SHAPED.search(out + err), err[-600:])
         again = tenant.seed()
-        ck("run again, the seed shows no PIN: the first one stands", again[0] == 0 and again[3] is None, again[2][-600:])
-        got = ask(tenant, pin)
+        ck("run again, it adds nothing", again[0] == 0 and "added 0 channels, 0 messages, 0 leads, 0 tasks" in again[1],
+           again[2][-600:] or again[1][-300:])
+        got = ask(tenant)
+        signed = ask(tenant, mock=True, close=True)
+        after_close = tenant.seed()
+        back = ask(tenant, mock=True)
     finally:
         tenant.close()
-    if "error" in got:
-        ck("the app answered", False, got["error"][-1500:])
-        return
+    for name, answer in (("as stamped", got), ("with the stand-in for Google", signed), ("after the next seed", back)):
+        if "error" in answer:
+            ck(f"the app answered ({name})", False, answer["error"][-1500:])
+            return
     env = tenant.env["app"]
-    ck("the unit carries APP_GOOGLE=off and APP_OPERATOR_ACCESS=host, is not Google-only, and still has the "
-       "platform's Google client file (as every two-user tenant does)",
-       env.get("APP_GOOGLE") == "off" and env.get("APP_OPERATOR_ACCESS") == "host" and "APP_SIGNIN" not in env
-       and got["env"] == {"APP_GOOGLE": "off", "APP_OPERATOR_ACCESS": "host", "APP_SIGNIN": None}
-       and got["client_file"] is True, (got["env"], got["client_file"]))
+    want = {"APP_GOOGLE": None, "APP_OPERATOR_ACCESS": "host", "APP_SIGNIN": "google", "APP_OAUTH_FRONT": FRONT,
+            "APP_APPLE_AUDIENCES": "com.34dev.jarvis", "APP_TENANT_SLUG": "appreview"}
+    ck("the unit carries Google-only on the public side, the front door for Google's answer, operator access on "
+       "the host only and Apple's audience; Google is not switched off; and it has the platform's Google client "
+       "file (as every two-user tenant does)",
+       got["env"] == want and all(env.get(k) == v for k, v in want.items() if v) and "APP_GOOGLE" not in env
+       and got["client_file"] is True and got["mock"] is False, (got["env"], got["client_file"], got["mock"]))
     if sandbox:
         ck("the app ran as the unit's own user", got["uid"] == int(tenant.names["app_user"]), got["uid"])
+    ck("at start the app says which ways in a person has", got["said_at_start"]
+       == ["google on, apple on, operator passphrase host only"], got["said_at_start"])
 
     fixture = json.loads(FIXTURE.read_text())
-    ck("from the public side the tenant offers the PIN and nothing else: exactly the file the iPhone test reads",
-       got["methods_public"] == fixture == {"pin": True, "passphrase": False, "google": False, "apple": False},
-       (got["methods_public"], fixture))
-    ck("on the host the operator passphrase is offered; Google is not there either",
-       got["methods_host"] == {"pin": True, "passphrase": True, "google": False, "apple": False}, got["methods_host"])
-    ck("the reviewer is on the list of people to choose from, as Alex", "Alex" in got["people"], got["people"])
+    ck("from the public side the tenant offers Google and Apple and nothing else: exactly the file the iPhone "
+       "test reads", got["methods_public"] == fixture == METHODS, (got["methods_public"], fixture))
+    ck("on the host the operator passphrase is offered beside them; still no PIN",
+       got["methods_host"] == {**METHODS, "passphrase": True}, got["methods_host"])
 
-    ck("a wrong PIN is refused (401) and signs nobody in",
-       got["pin_wrong"][0] == 401 and got["after_wrong"] == 401, (got["pin_wrong"], got["after_wrong"]))
-    ck("the seeded PIN signs the reviewer in from the public side, in a browser",
-       got["pin_web"] == [200, "reviewer", "member"] and got["session"][:2] == [200, "reviewer"]
-       and got["session"][2] == "Alex", (got["pin_web"], got["session"]))
-    ck("and on a phone (POST /api/app/login), which gets a token that works",
-       got["pin_phone"] == [200, "reviewer", True] and got.get("phone_session") == [200, "reviewer"],
-       (got["pin_phone"], got.get("phone_session")))
+    gone = "PIN sign-in was removed."
+    ck("a PIN sent to the web sign-in is answered 410 with a sentence that says what to do, and signs nobody in",
+       got["pin_web"][0] == 410 and str(got["pin_web"][2]).startswith(gone) and got["after_pin"] == 401,
+       (got["pin_web"], got["after_pin"]))
+    ck("so is the phone's old PIN sign-in (POST /api/app/login), and the roster it chose from is gone (404)",
+       got["pin_phone"][0] == 410 and str(got["pin_phone"][2]).startswith(gone) and got["roster"] == 404,
+       (got["pin_phone"], got["roster"]))
+    ck("both were counted (signin_pin_refused_removed +1, app_login_pin_refused_removed +1) and logged",
+       got["counters"]["signin_pin_refused_removed"] == 1 and got["counters"]["app_login_pin_refused_removed"] == 1
+       and sum("PIN sign-in was removed" in ln for ln in got["log"]) == 2, (got["counters"], got["log"]))
 
-    said = "Operator access is not available on this address."
+    said = "Sign in with Google on this address."
     ck("the operator passphrase, typed correctly from the public side, is refused (403) and signs nobody in",
        got["operator_public"] == [403, None, said] and got["operator_public_session"] == 401,
        (got["operator_public"], got["operator_public_session"]))
@@ -260,87 +354,134 @@ def demo(label: str, tmp: pathlib.Path, manifest: dict, sandbox: bool) -> None:
        got["operator_public_wrong"] == got["operator_public"], got["operator_public_wrong"])
     ck("on the host the passphrase still signs the operator in", got["operator_host"] == [200, "operator"],
        got["operator_host"])
-    ck("both refusals were counted (signin_operator_refused_public +2) and logged",
-       got["counters"]["signin_operator_refused_public"] == 2
-       and sum("operator passphrase attempt from the public side was refused" in ln for ln in got["log"]) == 2,
+    ck("both refusals were counted (signin_secret_refused_public +2) and logged",
+       got["counters"]["signin_secret_refused_public"] == 2
+       and sum("passphrase attempt from the public side was refused" in ln for ln in got["log"]) == 2,
        (got["counters"], got["log"]))
 
-    page = "This Jarvis does not use Google"
-    ck("Google sign-in start answers with this tenant's own page (404), sends the browser nowhere and sets no cookie",
-       got["google_start"][0] == 404 and got["google_start"][1] is None and page in got["google_start"][2]
-       and got["google_start_cookies"] == [], (got["google_start"], got["google_start_cookies"]))
-    ck("the phone's sign-in page says the same, with no redirect",
-       got["app_start"][0] == 404 and got["app_start"][1] is None and page in got["app_start"][2], got["app_start"])
-    ck("connecting a Google account, signed in as the reviewer, is refused the same way",
-       got["connect_signed_in"][0] == 404 and got["connect_signed_in"][1] is None
-       and page in got["connect_signed_in"][2] and got["connection"] == "disconnected",
-       (got["connect_signed_in"], got["connection"]))
-    ck("so is Google's callback", got["callback"][0] == 404 and page in str(got["callback"][2]), got["callback"])
-    ck("each was counted (google_off_refused +3, app_start_google_off_refused +1) and logged",
-       got["counters"]["google_off_refused"] == 3 and got["counters"]["app_start_google_off_refused"] == 1
-       and sum("Google is off on this tenant" in ln for ln in got["log"]) == 3, (got["counters"], got["log"]))
-    ck("the inbox says there is no mailbox here; it does not ask anyone to connect one",
-       got["inbox"][0] == "unavailable" and "Google is not set up for this team" in str(got["inbox"][1]), got["inbox"])
+    asked = to_google(got["google_start"], tenant.slug)
+    ck("Google sign-in start sends the browser to Google for the three sign-in scopes and no mailbox, with the "
+       "front door as the place Google answers and this tenant's slug on the state",
+       asked == SIGNIN_ONLY, (asked, got["google_start"]))
+    ck("the phone's sign-in page heads for the same start", got["app_start"] == [302, "/api/auth/google/start"],
+       got["app_start"])
+    ck("the phone can ask for a Sign in with Apple nonce, and a token that is not Apple's is refused (401)",
+       got["apple_nonce"][0] == 200 and "nonce" in got["apple_nonce"][1] and got["apple_forged"] == 401,
+       (got["apple_nonce"], got["apple_forged"]))
+
+    ck(f"with the stand-in for Google: {REVIEWER} signs in from the public side, in a browser, as the reviewer, "
+       "a member, by name", signed["mock"] is True and signed["web"] == [200, "reviewer", "member", "Alex"],
+       (signed["web"], signed.get("web_landed")))
+    ck("and on a phone, which gets a token that works and no cookie",
+       signed["phone"] == [True, "reviewer"] and signed["phone_session"][:2] == [200, "reviewer"]
+       and signed["phone_cookies"] == [], (signed["phone"], signed["phone_session"], signed.get("phone_error")))
+    ck("no other address signs anyone in: the invented people have no account, another 34dev.com address is "
+       "nobody's, and the reviewer's old placeholder address is no longer theirs",
+       len(signed["others"]) == 5 and all(v[:2] == [401, None] and "signin=failed" in str(v[2])
+                                          for v in signed["others"].values()), signed["others"])
+    link = signed["apple_link"]
+    ck("Settings is told Sign in with Apple is on and nothing is linked: a new Apple Account has to be linked "
+       "after a Google sign-in", isinstance(link, dict) and link.get("enabled") is True and link.get("linked") is False,
+       link)
+
+    ck("the reviewer confirms with a fresh Google sign-in (a proof that carries a sign-in time) and turns their "
+       "own sign-in off; without the proof the same request is refused (422)",
+       signed.get("confirm") == {"proof": True, "purpose": "account-deletion", "dated": "1"}
+       and signed.get("close_without_proof") == 422 and signed.get("close", [0])[0] == 200
+       and signed["close"][1] == {"by": "google", "sign_in_time_checked": True},
+       (signed.get("confirm"), signed.get("close_without_proof"), signed.get("close")))
+    ck("the proof was made once and spent once (google_reauth_proved +1, google_reauth_proof_spent +1)",
+       signed["counters"]["google_reauth_proved"] == 1 and signed["counters"]["google_reauth_proof_spent"] == 1,
+       signed["counters"])
+    ck("after that their token is dead and Google does not sign them in",
+       signed.get("after_close") == 401 and signed.get("google_after_close") == 401,
+       (signed.get("after_close"), signed.get("google_after_close")))
+    ck("the next seed turns their sign-in on again, and Google signs them in",
+       after_close[0] == 0 and "sign-in was off and is on again" in after_close[1]
+       and back["web"] == [200, "reviewer", "member", "Alex"], (after_close[1][-300:], back["web"]))
 
 
-def as_found(tmp: pathlib.Path, manifest: dict) -> None:
-    print("\nas ops found it: the same manifest without `google: off` and `operator_access: host`")
-    before = copy.deepcopy(manifest)
-    ck("the demo manifest has both lines to take out",
-       before.pop("google", None) is False and before.pop("operator_access", None) == "host")
-    tenant = harness.TwoUser(tmp / "as-found", before)
+def as_it_was(tmp: pathlib.Path, manifest: dict) -> None:
+    print("\nas it was: the tenant as it stands on the host today (PIN only), then given this manifest")
+    old = copy.deepcopy(manifest)
+    for key in ("signin", "oauth_front", "apple_signin", "preflight_person_addresses"):
+        old.pop(key)
+    old["google"] = False
+    old["people"]["reviewer"]["email"] = [OLD_REVIEWER]
+    # The first stamp and the first seed, as they were. The old seed is not in
+    # this checkout; its effect is put there by hand: today's rows, the
+    # reviewer under the old address, a PIN hash, and the root-only PIN file.
+    # The provisioner now refuses that manifest (Google off, no Apple: nobody
+    # could sign in). The lines it used to write for it are made here.
+    real_lines = pt.signin_lines
+
+    def lines_then(m):
+        if m.get("google") is False and not m.get("apple_signin"):
+            with_apple = real_lines({**m, "apple_signin": {"bundle_ids": ["x.y.z"]}})
+            return "\n".join(ln for ln in with_apple.splitlines() if "APP_APPLE" not in ln)
+        return real_lines(m)
+
+    pt.signin_lines = lines_then
+    tenant = harness.TwoUser(tmp / "as-it-was", old)
+    pin_file = tenant.root.parent / "appreview-reviewer-pin.txt"
     try:
-        rc, _, err, pin = tenant.seed()
-        got = ask(tenant, pin)
-        if "error" in got or rc != 0:
-            ck("the app answered", False, (got.get("error", "")[-1500:], err[-400:]))
+        env = dict(tenant.env["app"])
+        ck("the tenant as it was carries APP_GOOGLE=off and no Apple, and its people file has the reviewer at a "
+           ".invalid address",
+           env.get("APP_GOOGLE") == "off" and "APP_APPLE_AUDIENCES" not in env and "APP_SIGNIN" not in env
+           and OLD_REVIEWER in tenant.files["identity.json"].read_text()
+           and REVIEWER not in tenant.files["identity.json"].read_text(), env)
+        code = vds.RUNNER.format(root=str(APP_ROOT), seed=str(vds.SEED),
+                                 patch=f"mod.REVIEWER_ADDRESS = {OLD_REVIEWER!r}\n"
+                                       "mod.address_problem = lambda key, person: None")
+        first = tenant.app(code, "--inside")
+        planted = tenant.app(
+            "import os, sqlite3\n"
+            "c = sqlite3.connect(os.environ['JARVIS_ACCOUNTS_DB'])\n"
+            "c.execute('ALTER TABLE accounts ADD COLUMN pin_hash TEXT')\n"
+            "c.execute('ALTER TABLE accounts ADD COLUMN pin_salt TEXT')\n"
+            "c.execute(\"UPDATE accounts SET pin_hash = 'old-hash-of-the-reviewer-pin', pin_salt = 'old-salt' \"\n"
+            "          \"WHERE person_key = 'reviewer'\")\n"
+            "c.commit()\n")
+        pin_file.write_text("PIN: abcd-efgh-jkmn\n")
+        pin_file.chmod(0o600)
+        ck("it is seeded as it was: the reviewer's account at the old address, with a PIN hash",
+           first.returncode == 0 and planted.returncode == 0, (first.stderr[-400:], planted.stderr[-400:]))
+        got = ask(tenant, mock=True)
+        if "error" in got:
+            ck("the app answered", False, got["error"][-1500:])
             return
-        found(got)
-        reapplied(tenant, manifest, pin)
+        ck("before: it offers no Google and no Apple, so with the PIN gone nobody could sign in from the public side",
+           got["methods_public"] == {"pin": False, "passphrase": False, "google": False, "apple": False},
+           got["methods_public"])
+        ck("before: the reviewer's Google account signs nobody in",
+           got["web"][0] == 401 and got["phone"] == [False, None], (got["web"], got["phone"]))
+        reapplied(tenant, manifest, pin_file)
     finally:
+        pt.signin_lines = real_lines
         tenant.close()
 
 
-def found(got: dict) -> None:
-    ck("the unit has neither setting", got["env"] == {"APP_GOOGLE": None, "APP_OPERATOR_ACCESS": None, "APP_SIGNIN": None},
-       got["env"])
-    ck("the public side is offered Google and the operator passphrase beside the PIN: what the host showed",
-       got["methods_public"] == {"pin": True, "passphrase": True, "google": True, "apple": False}, got["methods_public"])
-    ck("the passphrase signs an operator in from the public side",
-       got["operator_public"][0] == 200 and got["operator_public_session"] == 200, got["operator_public"])
-    ck("Google sign-in start sends the browser to Google", to_google(got["google_start"]), got["google_start"])
-    ck("the phone's sign-in page heads for Google sign-in",
-       got["app_start"][:2] == [302, "/api/auth/google/start"], got["app_start"])
-    ck("connecting a Google account sends the browser to Google", to_google(got["connect_signed_in"]),
-       got["connect_signed_in"])
-    ck("the inbox offers to connect a mailbox", got["inbox"][0] == "disconnected", got["inbox"])
-    ck("nothing was counted as refused", not any(got["counters"].values()), got["counters"])
-    ck("the reviewer's PIN works there too", got["pin_web"] == [200, "reviewer", "member"], got["pin_web"])
-
-
-def reapplied(tenant, manifest: dict, pin: str) -> None:
-    print("\nre-applied: that tenant, with its data, given the manifest as it is now")
+def reapplied(tenant, manifest: dict, pin_file: pathlib.Path) -> None:
     was = ledger(tenant)
     rows = was["rows"]
-    ck("before: the seed's rows are there (the reviewer's account, channels and messages, leads, tasks) "
-       "and the reviewer has a PIN",
-       rows["accounts"].get("accounts", 0) >= 1 and rows["threads"].get("messages", 0) > 0
+    ck("before, read from the files: the seed's rows are there (the reviewer's account, channels and messages, "
+       "leads, tasks), the reviewer is at the old address, and one PIN hash is held",
+       rows["accounts"].get("accounts", 0) == 1 and rows["threads"].get("messages", 0) > 0
        and rows["leads"].get("leads", 0) >= 8 and rows["tasks"].get("tasks", 0) >= 8
-       and was["reviewer"]["pin_set"] is True and was["reviewer"]["role"] == "member"
-       and len(was["reviewer"]["pin_fingerprint"]) == 16, was)
+       and was["reviewer"] == {"account": True, "role": "member", "disabled": False, "signin_address": OLD_REVIEWER}
+       and was["old_pins"] == {"columns": True, "held": 1}, was)
     dbs = [tenant.root / rel for rel in ledger_mod.DATABASES.values()]
     beside = lambda: sorted(f.name for d in {p.parent for p in dbs} for f in d.iterdir()  # noqa: E731
                             if f.name.startswith(tuple(p.name for p in dbs)))
-    stand_in = tenant.root.parent / "reviewer-pin.txt"
-    stand_in.write_text(pin + "\n")
-    stand_in.chmod(0o600)
-    rc, printed = ledger_script(tenant, stand_in)
+    rc, printed = ledger_script(tenant, pin_file)
     text = json.dumps(printed)
-    ck("demo_tenant_ledger.py, run the way a person runs it, prints the same, says the PIN file is there, "
-       "and prints neither the PIN nor its stored hash",
-       rc == 0 and {k: printed[k] for k in ("rows", "reviewer")} == was
+    ck("demo_tenant_ledger.py, run the way a person runs it, prints the same, says the PIN file is there, and "
+       "prints neither the PIN nor the stored hash",
+       rc == 0 and {k: printed[k] for k in ("rows", "reviewer", "old_pins")} == was
        and printed["pin_file"]["exists"] is True and printed["pin_file"]["mode"] == "-rw-------"
-       and pin not in text and stored_hash(tenant) not in text and len(stored_hash(tenant)) > 20, printed)
+       and "abcd-efgh-jkmn" not in text and "old-hash-of-the-reviewer-pin" not in text and "old-salt" not in text,
+       printed)
     # The app's databases are in WAL mode. A plain read-only open of one with
     # no -shm creates a -shm and a -wal owned by the reader; on a host that is
     # root, and the app could not write them afterwards.
@@ -348,10 +489,10 @@ def reapplied(tenant, manifest: dict, pin: str) -> None:
         con = sqlite3.connect(path)
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         con.close()
-    rc, quiet = ledger_script(tenant, stand_in)
+    rc, quiet = ledger_script(tenant, pin_file)
     ck("with the app stopped (no -wal, no -shm) it reads the same and creates no file beside a database",
-       rc == 0 and {k: quiet[k] for k in ("rows", "reviewer")} == was and beside() == sorted(p.name for p in dbs),
-       beside())
+       rc == 0 and {k: quiet[k] for k in ("rows", "reviewer", "old_pins")} == was
+       and beside() == sorted(p.name for p in dbs), beside())
     plain = sqlite3.connect(f"file:{dbs[0]}?mode=ro", uri=True)
     plain.execute("SELECT COUNT(*) FROM accounts").fetchone()
     plain.close()
@@ -361,38 +502,62 @@ def reapplied(tenant, manifest: dict, pin: str) -> None:
     rc = subprocess.run([sys.executable, str(HERE / "demo_tenant_ledger.py"), "--root", str(tenant.root / "hermes")],
                         capture_output=True, text=True).returncode
     ck("pointed at a directory that is not a tenant's, it refuses", rc == 2, rc)
+
+    print("\nre-applied: that tenant, with its data, given the manifest as it is now, then seeded")
+    # What --upgrade does that the app can see: the skills config is rendered
+    # again from the manifest (the reviewer's new address), the units and the
+    # start-up check are rendered again, and ownership is applied again
+    # keeping app-private.
     tenant.reapply(manifest, keep_private=CANARY != "wipe")
     env = tenant.env["app"]
-    ck("the unit is rendered again with both settings",
-       env.get("APP_GOOGLE") == "off" and env.get("APP_OPERATOR_ACCESS") == "host", env)
-    got = ask(tenant, pin)
+    ck("the unit is rendered again for Google and Apple, and the people file has the reviewer's Google address",
+       env.get("APP_SIGNIN") == "google" and env.get("APP_OAUTH_FRONT") == FRONT and "APP_GOOGLE" not in env
+       and env.get("APP_APPLE_AUDIENCES") == "com.34dev.jarvis"
+       and REVIEWER in tenant.files["identity.json"].read_text(), env)
+    ck("the start-up check passes on the re-applied tree: the reviewer's address is the one it is told to skip",
+       tenant.starts())
+    middle = ask(tenant, mock=True)
+    ck("before the seed has run, the reviewer's Google account still signs nobody in: the seed is a step, not "
+       "an extra", "error" not in middle and middle["web"][0] == 401 and middle["methods_public"] == METHODS,
+       middle.get("web") or middle.get("error", "")[-600:])
+    rc, out, err = tenant.seed()
+    ck("the seed runs on it, sets the reviewer's address and empties the one PIN hash, and says both",
+       rc == 0 and f"sign-in address is now {REVIEWER}" in out
+       and "emptied 1 PIN hashes left from before PIN sign-in was removed" in out
+       and "added 0 channels, 0 messages, 0 leads, 0 tasks" in out, (err[-400:], out[-500:]))
+    ck("the root half removes the PIN file", vds.seed.drop_old_pin_file(pin_file) is True and not pin_file.exists())
+    now = ledger(tenant)
+    print(f"    reviewer {was['reviewer']} -> {now['reviewer']}\n    old_pins {was['old_pins']} -> {now['old_pins']}")
+    ck(f"after, read from the files: the reviewer signs in as {REVIEWER}, same role, still on",
+       now["reviewer"] == {**was["reviewer"], "signin_address": REVIEWER}, now["reviewer"])
+    ck("PIN hashes held 1 -> 0 (the columns are still there: dropping them is the migration's, and nothing "
+       "needs it)", now["old_pins"] == {"columns": True, "held": 0}, now["old_pins"])
+    grew = {"oauth_states"}   # one row per trip to Google: this script's own sign-in attempts, above
+    rest = lambda led: {db: {t: c for t, c in tables.items() if t not in grew}  # noqa: E731
+                        for db, tables in led["rows"].items()}
+    ck("every table has the rows it had (only this script's own trips to Google were added)",
+       rest(now) == rest(was) and all(rest(now).values()),
+       {db: {t: (rows[db].get(t), c) for t, c in tables.items() if rows[db].get(t) != c}
+        for db, tables in now["rows"].items()})
+    got = ask(tenant, mock=True)
     if "error" in got:
         ck("the app answered", False, got["error"][-1500:])
         return
-    ck("it now offers the PIN and nothing else from the public side",
+    ck("it now offers Google and Apple from the public side: exactly the file the iPhone test reads",
        got["methods_public"] == json.loads(FIXTURE.read_text()), got["methods_public"])
-    ck("the PIN minted before still signs the reviewer in, in a browser and on a phone",
-       got.get("pin_web") == [200, "reviewer", "member"] and got.get("pin_phone") == [200, "reviewer", True],
-       (got.get("pin_web"), got.get("pin_phone")))
-    now = ledger(tenant)
-    ck("the reviewer's stored PIN is the one from before (same fingerprint, same role, not disabled)",
-       now["reviewer"] == was["reviewer"], (was["reviewer"], now["reviewer"]))
-    grew = {"app_devices"}   # the phone sign-in this script just made
-    rest = lambda led: {db: {t: c for t, c in tables.items() if t not in grew}  # noqa: E731
-                        for db, tables in led["rows"].items()}
-    ck("every table has the rows it had (read from the files by this script; only this script's own "
-       "phone sign-in was added)", rest(now) == rest(was) and all(rest(now).values()),
-       {db: {t: (rows[db].get(t), c) for t, c in tables.items() if rows[db].get(t) != c}
-        for db, tables in now["rows"].items()})
-    rc, out, err, shown = tenant.seed()
-    ck("a seed run after it adds nothing and shows no PIN",
-       rc == 0 and shown is None and ledger(tenant) == now, (rc, err[-400:]))
+    ck("the reviewer's Google account signs in, in a browser and on a phone, and the old address does not",
+       got["web"] == [200, "reviewer", "member", "Alex"] and got["phone"] == [True, "reviewer"]
+       and got["others"][OLD_REVIEWER][:2] == [401, None], (got["web"], got["phone"], got["others"]))
+    ck("a PIN is refused there too (410)", got["pin_web"][0] == 410 and got["pin_phone"][0] == 410,
+       (got["pin_web"], got["pin_phone"]))
 
 
 def real_tenant(tmp: pathlib.Path) -> None:
     print("\na real tenant: docs/tenants/eddie.yaml")
     manifest = yaml.safe_load((vdp.TENANTS / "eddie.yaml").read_text())
-    ck("it sets neither `google` nor `operator_access`", "google" not in manifest and "operator_access" not in manifest)
+    ck("it is Google-only on the public side, through the front door, with Sign in with Apple on",
+       manifest.get("signin") == "google" and manifest.get("oauth_front") == FRONT
+       and manifest.get("apple_signin") == {"bundle_ids": ["com.34dev.jarvis"]} and "google" not in manifest)
     tenant = harness.TwoUser(tmp / "eddie", manifest)
     try:
         got = ask(tenant)
@@ -401,52 +566,71 @@ def real_tenant(tmp: pathlib.Path) -> None:
     if "error" in got:
         ck("the app answered", False, got["error"][-1500:])
         return
-    ck("its public side still offers Google, and only Google (signin: google)",
-       got["methods_public"]["google"] is True and got["methods_public"]["pin"] is False
-       and got["methods_public"]["passphrase"] is False, got["methods_public"])
-    ck("Google sign-in start still sends the browser to Google", to_google(got["google_start"]), got["google_start"])
+    ck("its public side offers Google and Apple, no PIN and no passphrase", got["methods_public"] == METHODS,
+       got["methods_public"])
+    ck("Google sign-in start sends the browser to Google the same way, with its own slug on the state",
+       to_google(got["google_start"], "eddie") == SIGNIN_ONLY, got["google_start"])
     ck("on the host its operator passphrase works as before", got["operator_host"] == [200, "operator"],
        got["operator_host"])
+    ck("a PIN is refused there too (410)", got["pin_web"][0] == 410 and got["pin_phone"][0] == 410,
+       (got["pin_web"], got["pin_phone"]))
 
 
 def refusals(tmp: pathlib.Path, manifest: dict) -> None:
     print("\nrefusals")
 
-    def lines(**changes):
-        changed = {**manifest, **changes}
+    def lines(drop=(), **changes):
+        changed = {k: v for k, v in {**manifest, **changes}.items() if k not in drop}
+        err, sys.stderr = sys.stderr, open("/dev/null", "w")
         try:
             return pt.signin_lines(changed).splitlines()
         except SystemExit as exc:
             return f"refused: {exc}"
+        finally:
+            sys.stderr.close()
+            sys.stderr = err
 
     here = lines()
-    ck("the demo manifest renders exactly the two settings, each once",
-       isinstance(here, list) and here.count("Environment=APP_GOOGLE=off") == 1
-       and here.count("Environment=APP_OPERATOR_ACCESS=host") == 1
-       and not any("APP_SIGNIN" in ln or "APP_APPLE" in ln for ln in here), here)
-    plain = lines(google="on", operator_access="public")
-    ck("spelt out as on and public, neither line is written",
-       isinstance(plain, list) and not any("APP_GOOGLE" in ln or "APP_OPERATOR_ACCESS" in ln for ln in plain), plain)
-    ck("`google: \"off\"` as a string reads the same as a bare off",
-       lines(google="off") == here, lines(google="off"))
-    for label, changes in (("google: sometimes", {"google": "sometimes"}),
-                           ("operator_access: nowhere", {"operator_access": "nowhere"}),
-                           ("google: off with signin: google", {"signin": "google"})):
-        answer = lines(**changes)
+    ck("the demo manifest renders each sign-in setting once, and no APP_GOOGLE line",
+       isinstance(here, list) and all(here.count(ln) == 1 for ln in (
+           "Environment=APP_SIGNIN=google", f"Environment=APP_OAUTH_FRONT={FRONT}",
+           "Environment=APP_OPERATOR_ACCESS=host", "Environment=APP_APPLE_AUDIENCES=com.34dev.jarvis"))
+       and not any("APP_GOOGLE=" in ln for ln in here), here)
+    for label, drop, changes in (
+            ("signin: pin", (), {"signin": "pin"}),
+            ("signin: sometimes", (), {"signin": "sometimes"}),
+            ("google: sometimes", (), {"google": "sometimes"}),
+            ("operator_access: nowhere", (), {"operator_access": "nowhere"}),
+            ("google: off with signin: google", (), {"google": False}),
+            ("google: off and no apple_signin (nobody could sign in)", ("signin", "oauth_front", "apple_signin"),
+             {"google": False})):
+        answer = lines(drop, **changes)
         ck(f"the provisioner refuses `{label}`", str(answer).startswith("refused"), answer)
+    apple_only = lines(("signin", "oauth_front"), google=False)
+    ck("Google off with Sign in with Apple on is accepted: people sign in with Apple",
+       isinstance(apple_only, list) and "Environment=APP_GOOGLE=off" in apple_only
+       and "Environment=APP_APPLE_AUDIENCES=com.34dev.jarvis" in apple_only, apple_only)
 
     tenant = harness.TwoUser(tmp / "refusals", manifest)
     try:
         for label, env, why in (
+                ("APP_SIGNIN=sometimes", {"APP_SIGNIN": "sometimes"}, "REFUSED: APP_SIGNIN must be google or unset"),
                 ("APP_GOOGLE=sometimes", {"APP_GOOGLE": "sometimes"}, "REFUSED: APP_GOOGLE must be on or off"),
                 ("APP_OPERATOR_ACCESS=nowhere", {"APP_OPERATOR_ACCESS": "nowhere"},
                  "REFUSED: APP_OPERATOR_ACCESS must be public or host"),
-                ("APP_GOOGLE=off with APP_SIGNIN=google", {"APP_SIGNIN": "google"}, "REFUSED: APP_GOOGLE=off with APP_SIGNIN=google")):
+                ("APP_GOOGLE=off with APP_SIGNIN=google", {"APP_GOOGLE": "off"},
+                 "REFUSED: APP_GOOGLE=off with APP_SIGNIN=google")):
             done = tenant.app(START, **EXTRA, **env)
             ck(f"the app does not start with {label}",
                done.returncode != 0 and why in done.stderr and "RESULT" not in done.stdout, done.stderr[-300:])
-        done = tenant.app(START, **EXTRA)
-        ck("and starts as the manifest sets it", done.returncode == 0 and "RESULT" in done.stdout, done.stderr[-300:])
+        plain = tenant.result(START, JARVIS_PLATFORM_SQLITE=str(tenant.private / "platform.sqlite"), **EXTRA)
+        ck("and starts as the manifest sets it, saying nothing about a PIN setting",
+           plain.get("started") is True and plain.get("said") == [], plain)
+        legacy = tenant.result(START, JARVIS_PLATFORM_SQLITE=str(tenant.private / "platform.sqlite"), **EXTRA,
+                               APP_SIGNIN="pin")
+        ck("with APP_SIGNIN=pin left on a unit from before, it starts, offers no PIN, and says the setting is ignored",
+           legacy.get("started") is True and (legacy.get("methods") or {}).get("pin") is False
+           and len(legacy.get("said") or []) == 1 and "PIN sign-in was removed" in legacy["said"][0], legacy)
     finally:
         tenant.close()
 
@@ -461,7 +645,7 @@ def main() -> int:
         ck("the skills tree is the commit the manifest pins", pinned, what)
         demo("layout", tmp, manifest, sandbox=False)
         demo("sandbox", tmp, manifest, sandbox=True)
-        as_found(tmp, manifest)
+        as_it_was(tmp, manifest)
         real_tenant(tmp)
         refusals(tmp, manifest)
     print(f"\n{vds.PASS} passed, {vds.FAIL} failed")
