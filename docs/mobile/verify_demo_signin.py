@@ -43,7 +43,10 @@ And that the checks can fire:
                 and restart are the host's and are not run here): it offers
                 the PIN only, the reviewer's PIN is the same PIN, every row
                 the seed wrote is still there, and a seed run after it adds
-                nothing and shows no PIN
+                nothing and shows no PIN. The before and after are read
+                with docs/mobile/demo_tenant_ledger.py, the read-only script
+                ops run on the host for the same comparison; it prints
+                neither the PIN nor its hash and creates no file
   real tenant   docs/tenants/eddie.yaml still offers Google and still sends
                 the browser to Google
   refusals      the provisioner refuses a misspelt value and `google: off`
@@ -60,6 +63,7 @@ import importlib.util
 import json
 import pathlib
 import sqlite3
+import subprocess
 import sys
 import tempfile
 
@@ -79,6 +83,7 @@ def _load(name, path):
 
 
 harness = _load("two_user_harness", APP_ROOT / "docs" / "platform" / "two_user_harness.py")
+ledger_mod = _load("demo_tenant_ledger", HERE / "demo_tenant_ledger.py")
 vdp, vds, pt, ck = harness.vdp, harness.vds, harness.pt, harness.ck
 
 import yaml  # noqa: E402
@@ -177,27 +182,24 @@ def ask(tenant, pin=None):
 
 
 def ledger(tenant) -> dict:
-    """{database: {table: rows}}, read from the files by this script. The
-    app's own counters are left out: they grow with every request."""
-    out = {}
-    for name in ("ACCOUNTS", "THREADS", "LEADS", "TASKS"):
-        con = sqlite3.connect(f"file:{tenant.env['app'][f'JARVIS_{name}_DB']}?mode=ro", uri=True)
-        try:
-            names = [n for (n,) in con.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-            rows = {n: con.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0] for n in names}
-        finally:
-            con.close()
-        out[name.lower()] = {n: c for n, c in rows.items() if c and n not in ("counters", "counter_days")}
-    return out
+    """What docs/mobile/demo_tenant_ledger.py prints for this tenant: rows per
+    table and the reviewer's PIN fingerprint, read from the files."""
+    return ledger_mod.read(tenant.root)
 
 
-def pin_hash(tenant) -> list:
-    con = sqlite3.connect(f"file:{tenant.env['app']['JARVIS_ACCOUNTS_DB']}?mode=ro", uri=True)
+def stored_hash(tenant) -> str:
+    con = ledger_mod._open(pathlib.Path(tenant.env["app"]["JARVIS_ACCOUNTS_DB"]))
     try:
-        return con.execute("SELECT pin_hash, pin_salt, role, disabled FROM accounts WHERE person_key='reviewer'").fetchall()
+        return con.execute("SELECT pin_hash FROM accounts WHERE person_key='reviewer'").fetchone()[0] or ""
     finally:
         con.close()
+
+
+def ledger_script(tenant, pin_path: pathlib.Path):
+    """The script itself, the way a person runs it. (exit code, parsed output or stderr)."""
+    done = subprocess.run([sys.executable, str(HERE / "demo_tenant_ledger.py"), "--root", str(tenant.root),
+                           "--pin-file", str(pin_path)], capture_output=True, text=True, timeout=60)
+    return done.returncode, (json.loads(done.stdout) if done.returncode == 0 else done.stderr)
 
 
 def to_google(answer) -> bool:
@@ -318,12 +320,47 @@ def found(got: dict) -> None:
 
 def reapplied(tenant, manifest: dict, pin: str) -> None:
     print("\nre-applied: that tenant, with its data, given the manifest as it is now")
-    was, was_hash = ledger(tenant), pin_hash(tenant)
+    was = ledger(tenant)
+    rows = was["rows"]
     ck("before: the seed's rows are there (the reviewer's account, channels and messages, leads, tasks) "
        "and the reviewer has a PIN",
-       was["accounts"].get("accounts", 0) >= 1 and was["threads"].get("messages", 0) > 0
-       and was["leads"].get("leads", 0) >= 8 and was["tasks"].get("tasks", 0) >= 8
-       and len(was_hash) == 1 and bool(was_hash[0][0]), was)
+       rows["accounts"].get("accounts", 0) >= 1 and rows["threads"].get("messages", 0) > 0
+       and rows["leads"].get("leads", 0) >= 8 and rows["tasks"].get("tasks", 0) >= 8
+       and was["reviewer"]["pin_set"] is True and was["reviewer"]["role"] == "member"
+       and len(was["reviewer"]["pin_fingerprint"]) == 16, was)
+    dbs = [tenant.root / rel for rel in ledger_mod.DATABASES.values()]
+    beside = lambda: sorted(f.name for d in {p.parent for p in dbs} for f in d.iterdir()  # noqa: E731
+                            if f.name.startswith(tuple(p.name for p in dbs)))
+    stand_in = tenant.root.parent / "reviewer-pin.txt"
+    stand_in.write_text(pin + "\n")
+    stand_in.chmod(0o600)
+    rc, printed = ledger_script(tenant, stand_in)
+    text = json.dumps(printed)
+    ck("demo_tenant_ledger.py, run the way a person runs it, prints the same, says the PIN file is there, "
+       "and prints neither the PIN nor its stored hash",
+       rc == 0 and {k: printed[k] for k in ("rows", "reviewer")} == was
+       and printed["pin_file"]["exists"] is True and printed["pin_file"]["mode"] == "-rw-------"
+       and pin not in text and stored_hash(tenant) not in text and len(stored_hash(tenant)) > 20, printed)
+    # The app's databases are in WAL mode. A plain read-only open of one with
+    # no -shm creates a -shm and a -wal owned by the reader; on a host that is
+    # root, and the app could not write them afterwards.
+    for path in dbs:   # what the app's last clean close does: fold the -wal in and remove both
+        con = sqlite3.connect(path)
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.close()
+    rc, quiet = ledger_script(tenant, stand_in)
+    ck("with the app stopped (no -wal, no -shm) it reads the same and creates no file beside a database",
+       rc == 0 and {k: quiet[k] for k in ("rows", "reviewer")} == was and beside() == sorted(p.name for p in dbs),
+       beside())
+    plain = sqlite3.connect(f"file:{dbs[0]}?mode=ro", uri=True)
+    plain.execute("SELECT COUNT(*) FROM accounts").fetchone()
+    plain.close()
+    ck("a plain read-only open does create them (the check above can fail)",
+       f"{dbs[0].name}-shm" in beside(), beside())
+    sqlite3.connect(dbs[0]).close()   # a writer's clean close removes them again
+    rc = subprocess.run([sys.executable, str(HERE / "demo_tenant_ledger.py"), "--root", str(tenant.root / "hermes")],
+                        capture_output=True, text=True).returncode
+    ck("pointed at a directory that is not a tenant's, it refuses", rc == 2, rc)
     tenant.reapply(manifest, keep_private=CANARY != "wipe")
     env = tenant.env["app"]
     ck("the unit is rendered again with both settings",
@@ -337,16 +374,19 @@ def reapplied(tenant, manifest: dict, pin: str) -> None:
     ck("the PIN minted before still signs the reviewer in, in a browser and on a phone",
        got.get("pin_web") == [200, "reviewer", "member"] and got.get("pin_phone") == [200, "reviewer", True],
        (got.get("pin_web"), got.get("pin_phone")))
-    ck("the reviewer's stored PIN hash is the one from before", pin_hash(tenant) == was_hash)
     now = ledger(tenant)
+    ck("the reviewer's stored PIN is the one from before (same fingerprint, same role, not disabled)",
+       now["reviewer"] == was["reviewer"], (was["reviewer"], now["reviewer"]))
     grew = {"app_devices"}   # the phone sign-in this script just made
-    rest = lambda led: {db: {t: c for t, c in rows.items() if t not in grew} for db, rows in led.items()}  # noqa: E731
+    rest = lambda led: {db: {t: c for t, c in tables.items() if t not in grew}  # noqa: E731
+                        for db, tables in led["rows"].items()}
     ck("every table has the rows it had (read from the files by this script; only this script's own "
-       "phone sign-in was added)", rest(now) == rest(was) and now != {},
-       {db: {t: (was[db].get(t), c) for t, c in rows.items() if was[db].get(t) != c} for db, rows in now.items()})
+       "phone sign-in was added)", rest(now) == rest(was) and all(rest(now).values()),
+       {db: {t: (rows[db].get(t), c) for t, c in tables.items() if rows[db].get(t) != c}
+        for db, tables in now["rows"].items()})
     rc, out, err, shown = tenant.seed()
     ck("a seed run after it adds nothing and shows no PIN",
-       rc == 0 and shown is None and rest(ledger(tenant)) == rest(now), (rc, err[-400:]))
+       rc == 0 and shown is None and ledger(tenant) == now, (rc, err[-400:]))
 
 
 def real_tenant(tmp: pathlib.Path) -> None:
