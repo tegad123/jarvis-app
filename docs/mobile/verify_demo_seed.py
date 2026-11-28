@@ -21,7 +21,9 @@ Two ways to build the tenant's shared skills modules:
 
 What it checks:
 
-  manifest   the provisioner's own rules accept it (slug, models, sign-in
+  manifest   app_origin_sha is a commit this repository has, with this seed
+             and these people in it;
+             the provisioner's own rules accept it (slug, models, sign-in
              lines, posture); writes are blocked; the units get Apple's
              audience only if the manifest turns Sign in with Apple on; every
              address is reserved and ends in .invalid; its ports are nobody
@@ -331,6 +333,21 @@ def manifest_checks(manifest: dict) -> None:
     ck("a real address is not counted as reserved (the check can fail)",
        not seed.reserved("someone@gmail.com") and not seed.reserved("a@notexample.com")
        and not seed.reserved("a@example.com.evil.io") and seed.reserved("a@sub.example.com"))
+    # The tenant's app tree is cloned at app_origin_sha, and the seed that
+    # runs is that clone's, reading that clone's copy of this manifest.
+    pin = str(manifest.get("app_origin_sha") or "")
+
+    def pinned(path):
+        got = subprocess.run(["git", "-C", str(APP_ROOT), "show", f"{pin}:{path}"], capture_output=True, text=True)
+        return got.stdout if got.returncode == 0 else None
+
+    then_seed, then = pinned("scripts/seed_demo_tenant.py"), yaml.safe_load(pinned("docs/tenants/appreview.yaml") or "{}")
+    ck("app_origin_sha is a full commit id, and this repository has that commit (a shallow clone cannot tell)",
+       bool(re.fullmatch(r"[0-9a-f]{40}", pin)) and then_seed is not None, pin)
+    ck("the seed at that commit is the seed here", then_seed == SEED.read_text())
+    ck("the manifest at that commit has this slug, these people and this address, which that seed reads",
+       all(then.get(k) == manifest[k] for k in ("slug", "people", "assistant_address", "public_origin", "boundary_domains")))
+    ck("that commit has the server side of Sign in with Apple", pinned("app/apple_signin.py") is not None)
     roles = {k: p.get("roles") for k, p in manifest["people"].items()}
     ck("one owner, and the reviewer is neither owner nor admin",
        [k for k, r in roles.items() if "owner" in r] == ["owner"]
