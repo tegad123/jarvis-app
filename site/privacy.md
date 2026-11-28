@@ -82,8 +82,9 @@ A person uses Jarvis only as a member of a team that already has the service. Th
 ### Signing in
 
 - **Google.** The app asks Google for the person's identity only (OpenID: email address and basic profile). The email is matched to a team member. This sign-in grants no mailbox, calendar, or file access; those are the separate scopes described above, which an owner or admin connects.
-- **Sign in with Apple** (iPhone). The app asks Apple for the email address only, not the name. The server receives Apple's identifier for the person and, if the person shares it, their email. A verified email that matches exactly one team member signs that member in and links the Apple Account to them. An address hidden by Apple's private relay is not matched; that person links their Apple Account from Settings after signing in another way. The server keeps Apple's identifier, the email Apple gave, and, where the server has a Sign in with Apple key, an encrypted token from Apple that is used only to tell Apple when the link ends.
-- **PIN.** A PIN issued by the team's owner or admin. The server keeps a salted hash of it, not the PIN.
+- **Sign in with Apple** (iPhone). The app asks Apple for the email address only, not the name. The server receives Apple's identifier for the person and, if the person shares it, their email. A verified email that matches exactly one team member signs that member in and links the Apple Account to them. An address hidden by Apple's private relay is not matched; that person links their Apple Account from Settings after signing in with Google. The server keeps Apple's identifier, the email Apple gave, and, where the server has a Sign in with Apple key, an encrypted token from Apple that is used only to tell Apple when the link ends.
+
+Before a person turns off their sign-in or an owner deletes a team, the app asks them to sign in again, with Google or with Apple, to confirm it is them. That sign-in asks for the same identity information and nothing more. The server keeps a hash of the confirmation, which works once and for five minutes.
 
 For each signed-in phone the server keeps the device's name, platform, when it was last used, and a hash of its refresh token.
 
@@ -109,7 +110,7 @@ A person can save a username and password for a website they want Jarvis to use 
 
 ### On the iPhone
 
-The iPhone app keeps on the phone: the address of the team's server, whether the person agreed to send messages to the language model, the light or dark setting, and, in the iOS Keychain (this device only, not synced), the session that keeps the person signed in. It does not keep the PIN.
+The iPhone app keeps on the phone: the address of the team's server, whether the person agreed to send messages to the language model, the light or dark setting, and, in the iOS Keychain (this device only, not synced), the session that keeps the person signed in.
 
 The iPhone app does not track people across apps or websites, shows no advertising, and contains no analytics or advertising software. It does not ask for location, contacts, the microphone, or the camera. It can add a photo from a conversation to the photo library when the person chooses Save Image.
 
@@ -151,7 +152,7 @@ To stop Google API access, the tenant can disconnect Yamin under Google Account,
 A person can act inside the Jarvis app, in Settings:
 
 - **Unlink Sign in with Apple.** Removes the link between the Apple Account and the team member and, where the server has a Sign in with Apple key, revokes Apple's token. The app says so if Apple could not be told; the person can then remove Jarvis under Settings, Apple Account, Sign in with Apple on the phone.
-- **Turn off your sign-in.** Turns off that person's sign-in at once, which ends access from their devices, removes their PIN, any Apple link, and the server's copy of their own Google connection, and records a deletion request. It does not delete the account record or the tasks, leads, and messages the person shared with the team, because those are the team's records. The request stays pending until it is handled; email support@yamin.io to ask about one.
+- **Turn off your sign-in.** Turns off that person's sign-in at once, which ends access from their devices, removes any Apple link and the server's copy of their own Google connection, and records a deletion request. It does not delete the account record or the tasks, leads, and messages the person shared with the team, because those are the team's records. The request stays pending until it is handled; email support@yamin.io to ask about one.
 - **Delete this team** (owner only). Deletes what the team's server stores: accounts, leads, tasks, channels and messages, uploaded files, synced iMessages, saved website logins, and the server's copy of Google tokens, and refuses every sign-in afterwards. It does not delete the Gmail mailbox or anything else in the team's Google account, backups, or text already sent to the language-model provider. The app lists anything that could not be deleted.
 
 To delete tenant-side copies another way, or to ask about a deletion request, email support@yamin.io. We delete that tenant's application records when the tenant asks, or when the tenant ends service, except for records we must keep for a limited time to meet a legal obligation such as a billing dispute. Deleting application records does not empty the tenant's Gmail, Calendar, or Sheets. Those remain in the tenant's Google accounts.

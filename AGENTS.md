@@ -61,6 +61,22 @@ emails and texts to real clients. Act accordingly.
   Part A: tega.yamin.io (docs/platform/ingress/PART-A.md, "Tega"), public
   since 2026-10-21 (public_origin in the manifest; Access app "tega", service
   token in /root/onboarding/cf-access-verify-token.txt, KEY=value lines).
+- PIN sign-in is removed on branch cursor/ios-native-web-parity-84f2 (PR #6;
+  not merged, not deployed, as of 2026-11-28). The PIN lines above describe
+  tenants still on app ff895c1. Once a tenant runs that branch: people sign
+  in with Google or Apple only; `/api/login` with a PIN and `/api/app/login`
+  answer 410; `accounts_cli set-pin` does not exist; the owner PIN files are
+  dead; host proofs take `--session-file` (a person's own session cookie)
+  where they took `--pin-file`. Those tenants are `signin: google`, so a PIN
+  already worked only on the host; the upgrade takes that last way in away
+  from a person with no Google sign-in address. Run `accounts_cli list`
+  first (eddie, blake and martin have `.invalid` owner addresses in their
+  manifests; the address that signs in is the one on the account row).
+  Dropping the
+  PIN columns is a separate migration, per tenant, each with a human yes:
+  docs/accounts/PIN_COLUMNS_MIGRATION.md. A `34dev` address passes a
+  tenant's preflight only when the manifest names that exact address under
+  `preflight_person_addresses` (the App Review demo tenant's reviewer).
 - Tenant agent behaviour (tega, eddie, blake, martin on app ff895c1):
   the agent's only tools are the eight in
   scripts/hermes_plugin/jarvis/tools.json (Hermes plugin "jarvis", copied

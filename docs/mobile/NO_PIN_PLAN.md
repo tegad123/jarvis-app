@@ -1,8 +1,23 @@
 # iPhone app without PIN sign-in: findings and plan
 
-Status: investigation only. Nothing in this document is built. No code,
-manifest or live host was changed to write it, and nothing was run against a
-live host.
+Status: **built since, and further than this plan.** This document is the
+investigation as it was written, kept as the record. The decisions taken
+afterwards differ from it in places:
+
+- PIN sign-in is removed everywhere (iPhone app, web and server), not only
+  on the iPhone. `POST /api/login` with a PIN and `POST /api/app/login`
+  answer 410.
+- A fresh Google or Apple sign-in, with the typed phrase and nonce, replaces
+  the PIN on both team deletion and the account deletion request
+  (`app/reauth.py`). The server no longer accepts a PIN anywhere.
+- The demo reviewer signs in with Google as `appreview@34dev.com`.
+- The old PIN columns are dropped by a separate migration that nothing runs
+  (`docs/accounts/PIN_COLUMNS_MIGRATION.md`).
+
+What is current: `ios/APP_STORE.md`. No live host was changed by any of it.
+
+As written then: investigation only. No code, manifest or live host was
+changed to write it, and nothing was run against a live host.
 
 The direction: the iPhone app offers Sign in with Google and Sign in with
 Apple, and no PIN.
