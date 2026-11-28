@@ -485,6 +485,10 @@ def request_deletion(person_key: str, requested_by: str) -> Dict[str, Any]:
         google_connection.clear_person(person_key)
     except Exception:
         log.warning("accounts: could not clear %s's personal Google row", person_key)
+    # Apple expects its tokens revoked when a person closes their sign-in.
+    # forget_person never raises and says whether Apple was actually told.
+    from . import apple_signin  # noqa: PLC0415
+    apple = apple_signin.forget_person(person_key)
     request_id = "adr_" + secrets.token_hex(8)
     now = _now()
     conn.execute(
@@ -503,6 +507,7 @@ def request_deletion(person_key: str, requested_by: str) -> Dict[str, Any]:
         "status": "pending",
         "deleted": False,
         "deactivated": True,
+        "apple": {"unlinked": apple["removed"], "revoked_at_apple": apple["revoked_at_apple"]},
     }
 
 

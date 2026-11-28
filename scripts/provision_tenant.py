@@ -1432,7 +1432,41 @@ def signin_lines(manifest: dict) -> str:
         lines.append(f"Environment=APP_OAUTH_FRONT={front}")
     if signin == "google":
         lines.append("Environment=APP_SIGNIN=google")
+    lines.extend(apple_signin_lines(manifest))
     return "\n".join(lines)
+
+
+def apple_signin_lines(manifest: dict) -> List[str]:
+    """`apple_signin:` (absent = off) lets the phone app sign in with Apple
+    (app/apple_signin.py). `bundle_ids` are the apps whose tokens count.
+    `team_id`, `key_id` and `key_file` name the Sign in with Apple key used to
+    revoke tokens at Apple; all three or none. The key file is a secret a
+    person puts on the host. It is never in a manifest or this repository."""
+    cfg = manifest.get("apple_signin")
+    if cfg in (None, {}, ""):
+        return []
+    if not isinstance(cfg, dict):
+        die("apple_signin must be a mapping with bundle_ids")
+    bundle_ids = cfg.get("bundle_ids") or []
+    if not isinstance(bundle_ids, list) or not bundle_ids:
+        die("apple_signin.bundle_ids must list at least one app bundle ID")
+    for bundle_id in bundle_ids:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{2,154}", str(bundle_id)):
+            die(f"apple_signin.bundle_ids: {bundle_id!r} is not a bundle ID")
+    lines = ["Environment=APP_APPLE_AUDIENCES=" + ",".join(str(b) for b in bundle_ids)]
+    team, key, key_file = (str(cfg.get(k) or "").strip() for k in ("team_id", "key_id", "key_file"))
+    if not (team or key or key_file):
+        log("apple_signin: no key configured; a removed link is NOT revoked at Apple (counted at runtime)")
+        return lines
+    if not (team and key and key_file):
+        die("apple_signin: team_id, key_id and key_file go together (all three, or none)")
+    for label, value in (("team_id", team), ("key_id", key)):
+        if not re.fullmatch(r"[A-Z0-9]{10}", value):
+            die(f"apple_signin.{label} must be Apple's 10-character id")
+    if not re.fullmatch(r"/[A-Za-z0-9._/-]+\.p8", key_file):
+        die("apple_signin.key_file must be an absolute path to the .p8 on the host")
+    return lines + [f"Environment=APP_APPLE_TEAM_ID={team}", f"Environment=APP_APPLE_KEY_ID={key}",
+                    f"Environment=APP_APPLE_KEY_FILE={key_file}"]
 
 
 def validate_manifest(manifest: dict) -> tuple:

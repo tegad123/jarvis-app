@@ -111,6 +111,8 @@ from app import model_proxy as model_proxy_mod  # noqa: E402
 app.include_router(model_proxy_mod.router)
 from app import devices as devices_mod  # noqa: E402
 app.include_router(devices_mod.router)
+from app import apple_signin as apple_mod  # noqa: E402
+app.include_router(apple_mod.router)
 from app import team as team_mod  # noqa: E402
 app.include_router(team_mod.router)
 app.include_router(team_mod.categories_router)
@@ -345,7 +347,8 @@ def auth_methods(request: Request):
     enforces the same rule in /api/login."""
     secret = not (config.google_only_in_public() and auth.from_public(request))
     return {"pin": secret, "passphrase": secret,
-            "google": bool(config.public_origin()) and (config.oauth_mock() or config.oauth_client_path() is not None)}
+            "google": bool(config.public_origin()) and (config.oauth_mock() or config.oauth_client_path() is not None),
+            "apple": apple_mod.enabled()}
 
 
 @app.get("/api/auth/google/start")
@@ -439,17 +442,22 @@ def logout(response: Response):
 
 class DeletionRequestBody(BaseModel):
     confirm: str = Field(..., max_length=80)
-    pin: str = Field(..., min_length=1, max_length=64)
+    pin: Optional[str] = Field(None, min_length=1, max_length=64)
     person_key: Optional[str] = Field(None, max_length=64)
+    apple_identity_token: Optional[str] = Field(None, min_length=20, max_length=apple_mod.MAX_TOKEN_BYTES)
+    apple_nonce: Optional[str] = Field(None, min_length=20, max_length=200)
 
 
 @app.post("/api/account/deletion-request")
-def post_deletion_request(body: DeletionRequestBody, sess: dict = Depends(auth.current_session)):
+def post_deletion_request(body: DeletionRequestBody, request: Request,
+                          sess: dict = Depends(auth.current_session)):
     """Turn off one person's sign-in and record a pending deletion request.
 
-    Re-checks the caller's PIN first. A member may ask only for themselves.
-    An owner or admin may ask for someone else. Shared leads, tasks, and
-    messages are left in place. The response's deleted field is false.
+    Re-checks who is asking first: their PIN, or, for someone who signs in
+    with Apple and has no PIN, a fresh Apple sign-in by the Apple Account
+    linked to them. A member may ask only for themselves. An owner or admin
+    may ask for someone else. Shared leads, tasks, and messages are left in
+    place. The response's deleted field is false.
     """
     auth.require_person(sess)
     if body.confirm != "request-account-deletion":
@@ -459,8 +467,14 @@ def post_deletion_request(body: DeletionRequestBody, sess: dict = Depends(auth.c
                    "It does not delete leads, tasks, or messages.",
         )
     caller = auth.person_of(sess)
-    if not auth.verify_pin(caller, body.pin):
-        raise HTTPException(status_code=401, detail="That PIN is not right.")
+    if body.pin is not None:
+        if not auth.verify_pin(caller, body.pin):
+            raise HTTPException(status_code=401, detail="That PIN is not right.")
+    elif body.apple_identity_token and body.apple_nonce:
+        if not apple_mod.proves(request, caller, body.apple_identity_token, body.apple_nonce):
+            raise HTTPException(status_code=401, detail="That Apple Account is not the one linked to you.")
+    else:
+        raise HTTPException(status_code=422, detail="Enter your PIN, or confirm with Apple.")
     target = body.person_key or caller
     if target != caller and auth.role_of(sess) not in ("owner", "admin"):
         raise HTTPException(status_code=403, detail="You can only turn off your own sign-in.")
@@ -475,6 +489,7 @@ def post_deletion_request(body: DeletionRequestBody, sess: dict = Depends(auth.c
         "deletion": "pending",
         "person_key": rec["person_key"],
         "request_id": rec["request_id"],
+        "apple": rec.get("apple"),
         "detail": "Sign-in is turned off and a deletion request is recorded. "
                   "Leads, tasks, and messages were not deleted.",
     }
@@ -540,10 +555,17 @@ def post_tenant_deletion(body: TeamDeletionBody, request: Request, response: Res
     caller = auth.person_of(sess)
     if not auth.verify_pin(caller, body.pin):
         raise HTTPException(status_code=401, detail="That PIN is not right. Nothing was deleted.")
+    apple_links = apple_mod.take_all_links()
     try:
         result = tenant_delete.erase(caller, body.nonce, body.confirm)
     except tenant_delete.TenantDeleteError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
+    # After the wipe, and without writing a row: see revoke_links_after_wipe.
+    missed = apple_mod.revoke_links_after_wipe(apple_links)
+    if missed:
+        result["still_exists"].append(
+            f"{missed} of {len(apple_links)} Apple sign-in links were not revoked at Apple. Each person "
+            "can remove Jarvis on their iPhone: Settings, their name, Sign in with Apple.")
     auth.clear_cookie(response)
     return result
 
