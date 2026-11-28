@@ -147,8 +147,12 @@ tenant's accounts database. It is created the first time a tenant with
 `docs/tenants/appreview.yaml` is an invented brokerage, "Maple Street Realty
 (Demo)". Every person in it has a reserved `.invalid` address (mail to one is
 never delivered), its writes are blocked, and no Google account is connected,
-so it cannot send anything. Stamping and seeding it is done by a person, on
-the host:
+so it cannot send anything.
+
+**It is live at `https://appreview.yamin.io`**, stamped by ops from `6c5afb6`.
+As stamped then it offered Google and the operator passphrase beside the PIN;
+"Re-applying the manifest" below is how it becomes PIN only. This is how it
+was stamped and seeded, by a person, on the host:
 
 1. Decides the hostname. The phone only talks HTTPS, so the manifest's
    `public_origin` (`https://appreview.yamin.io`) needs its route like any
@@ -184,8 +188,101 @@ only when the reviewer has none, which is what happens after a reviewer
 tries "Turn off your sign-in"; `--new-pin` forces one. After either, update
 the PIN in App Store Connect.
 
-**Reviewer login method: PIN.** No Google account and no Apple Account is
-needed.
+**Reviewer login method: PIN, and the PIN is the only way in.** The team
+address is `https://appreview.yamin.io`; the reviewer chooses "Alex" and
+enters the PIN. No Google account and no Apple Account is needed, and
+neither button is shown.
+
+**A person enters the PIN in App Store Connect.** It is in
+`/root/onboarding/appreview-reviewer-pin.txt` on the host, readable by root
+only. Someone with root reads it there and types it into App Review
+Information → Sign-In Information (and into the notes below). It is not in
+this repo, not in any log, and no script or agent prints it.
+
+### PIN only
+
+The manifest sets two things, and `docs/mobile/verify_demo_signin.py` checks
+both on a tenant stamped the way the provisioner stamps one:
+
+- `google: off`. No "Continue with Google", in the app or on the web, and no
+  Google account can be connected. A two-user tenant is always given the
+  platform's Google client file, so without this line the server offers
+  Google whether or not the tenant's address is one Google knows;
+  `appreview.yamin.io` is not, so the button could only fail, and a Google
+  button with Apple off is what guideline 4.8 is about. With the line, the
+  routes that would send a browser to Google answer with the tenant's own
+  page instead, and the Inbox says there is no mailbox rather than offering
+  to connect one.
+- `operator_access: host`. The operator passphrase is not offered and not
+  accepted from the public address (403, the same answer right or wrong). On
+  the host it works as before: `http://127.0.0.1:8830`.
+
+The iPhone app draws a button only for a way in the server offers
+(`SignInChoices` in JarvisKit). `DemoTenantSignInTests` reads
+`docs/mobile/fixtures/appreview_auth_methods.json`, the answer the server's
+test requires the stamped demo tenant to give, and checks the phone shows the
+people and the PIN field and nothing else. The operator passphrase is never
+on the phone, on any tenant.
+
+### Re-applying the manifest to the live demo tenant
+
+`--upgrade`, not `--reconfigure`: the change needs new app code as well as
+new unit files, and `--reconfigure` replaces neither the code nor
+`app.service`. The upgrade keeps `/opt/appreview/app-private` (the accounts
+database with the reviewer's PIN hash, and the threads database),
+`hermes/state` (leads, tasks, the feed), `jarvis-app/data` (attachments) and
+skill data. It does not touch `/etc/jarvis/appreview-app.env` or
+`/root/onboarding/appreview-reviewer-pin.txt`. Before it stops anything it
+snapshots `/opt/appreview` and the unit files to
+`/root/backups/appreview/upgrade-<time>/`, and if the app or gateway is not
+healthy within 120 seconds it restores that snapshot and restarts the old
+version by itself. There is no schema change between `6c5afb6` and this
+commit, so the upgrade's schema check passes.
+
+As root on the host, in a checkout of this branch at the commit the PR names
+(the unit templates and the provisioner come from the checkout; the app tree
+is cloned at the manifest's `app_origin_sha`):
+
+```bash
+# 1. Before: what is there. Read-only; prints no PIN.
+/opt/jarvis/venv/bin/python docs/mobile/demo_tenant_ledger.py > /root/appreview-before.json
+curl -s https://appreview.yamin.io/api/auth/methods; echo
+#    expected now: {"pin":true,"passphrase":true,"google":true,"apple":false}
+
+# 2. Re-apply.
+/opt/jarvis/venv/bin/python scripts/provision_tenant.py --manifest docs/tenants/appreview.yaml --upgrade
+#    ends with "upgraded appreview to app <sha>, skills <sha>; app and gateway healthy; snapshot kept in ..."
+
+# 3. After.
+/opt/jarvis/venv/bin/python docs/mobile/demo_tenant_ledger.py > /root/appreview-after.json
+diff /root/appreview-before.json /root/appreview-after.json && echo "nothing lost, same PIN"
+curl -s https://appreview.yamin.io/api/auth/methods; echo
+#    expected: {"pin":true,"passphrase":false,"google":false,"apple":false}
+curl -s http://127.0.0.1:8830/api/auth/methods; echo
+#    expected, on the host only: {"pin":true,"passphrase":true,"google":false,"apple":false}
+curl -s -o /dev/null -w '%{http_code}\n' https://appreview.yamin.io/api/auth/google/start
+#    expected: 404 (before: a redirect to accounts.google.com)
+systemctl show appreview-app.service -p Environment | tr ' ' '\n' | grep -E '^(APP_GOOGLE|APP_OPERATOR_ACCESS|JARVIS_TENANT_HOME)='
+#    expected: APP_GOOGLE=off, APP_OPERATOR_ACCESS=host, JARVIS_TENANT_HOME=/opt/appreview
+journalctl -u appreview-app.service --since '-10min' | grep tenant_delete
+#    expected: no output (before: "could not read paths during reconcile" at every start)
+```
+
+Then a person signs in on a phone as Alex with the PIN from the root-only
+file, to see it with their own eyes.
+
+Do not run the seed again for this. If it is run, it adds nothing and keeps
+the PIN, but **never with `--new-pin`**: that replaces the PIN, and the one in
+App Store Connect stops working. A difference in step 3's `diff` is either a
+row someone added in between (a phone sign-in adds one to `app_devices`) or
+something lost; `pin_fingerprint` must be the same on both sides. To go back:
+the snapshot directory the upgrade printed has `opt.tar` and `units.tar`.
+
+None of this was run against the host from here. What was run is
+`docs/mobile/verify_demo_signin.py`: a tenant stamped and seeded as ops found
+it, then given the manifest as it is now the way the upgrade re-renders the
+units and re-applies ownership. The code swap, snapshot and restart are the
+host's part.
 
 **The demo addresses must stay `.invalid`.** A tenant's units run a start-up
 check (`scripts/templates/preflight.sh`) that refuses to start a blocked or
@@ -196,12 +293,14 @@ into a temp directory and runs that check as the app and gateway units do,
 before and after the seed.
 
 **Sign in with Apple is off on the demo tenant** (the manifest has no
-`apple_signin` block), so a reviewer sees the PIN sign-in only. It can be
-turned on without the `.p8` key: the block with `bundle_ids` alone is enough
-to sign in and to link from Settings; the key only adds revocation at Apple.
-Decide which before submitting, because the reviewer notes below have a
-paragraph for each case. If the reviewer should be able to see the Apple
-button, turn it on.
+`apple_signin` block), so a reviewer sees the PIN sign-in only, and the
+reviewer notes below say so. The app has Sign in with Apple and shows it on a
+team whose server offers it; with Google off on this tenant there is no
+third-party sign-in on its screen for 4.8 to ask Apple beside. If the
+reviewer should be able to try the Apple button, it can be turned on without
+the `.p8` key (the block with `bundle_ids` alone is enough to sign in and to
+link from Settings; the key only adds revocation at Apple), and the notes
+then need the paragraph under "If Sign in with Apple is turned on" instead.
 
 For Ask to answer, the demo tenant needs what every tenant needs: its
 gateway running and the platform's model key. Send one message as the
@@ -216,15 +315,19 @@ clone of the skills repository that has the commit the manifest pins):
 LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_seed.py
 LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_seed.py --skills <skills clone>
 LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_preflight.py --skills <skills clone>
+LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_signin.py --skills <skills clone>
 ```
 
-Run all three after any change to the manifest or the seed, before stamping.
+Run all four after any change to the manifest or the seed, before stamping
+or upgrading.
 
 ### Reviewer notes template
 
 Paste into App Review Information → Notes, and put the address and PIN in
-the sign-in fields. Replace the three bracketed values and keep one of the
-two Sign in with Apple paragraphs.
+the sign-in fields. Two bracketed values are left for a person: the PIN,
+copied from `/root/onboarding/appreview-reviewer-pin.txt` on the host, and
+the contact. This text is for the tenant as the manifest has it: PIN only,
+Sign in with Apple off.
 
 ```text
 Jarvis for Teams is the iPhone app for teams that already use the Jarvis
@@ -233,24 +336,20 @@ no public sign-up: a team's owner adds its members, and each team has its
 own server address. We have set up a demo team with sample data for review.
 
 HOW TO SIGN IN
-1. Open the app. On the first screen enter this address and tap Continue:
-   [https://appreview.yamin.io]
-2. Tap "Sign in with PIN", choose "Alex", and enter this PIN (letters and
-   digits, the dashes are added for you):
+1. Open the app. On the first screen enter the team address and tap Continue:
+   https://appreview.yamin.io
+2. The sign-in screen lists the team's people. Choose "Alex" and enter this
+   PIN (letters and digits; the dashes are added for you), then tap Continue:
    [PIN]
-No Google or Apple account is needed.
+The PIN is the only sign-in on the demo team. No Google or Apple account is
+needed, and no Google or Apple button is shown.
 
 SIGN IN WITH APPLE
-[Keep one of these two paragraphs.]
-[Demo tenant with apple_signin on:] "Continue with Apple" signs in an
-existing team member. To try it: sign in with the PIN, open Settings → Sign
-in with Apple and link your Apple Account, sign out, then use Continue with
-Apple. An Apple Account that is not linked to a team member is refused with
-a message, because people cannot add themselves to a team.
-[Demo tenant as the manifest is now, apple_signin off:] The sign-in screen
-shows the methods the team's server offers. A team that offers Google also
-offers Sign in with Apple. The demo team offers neither, only a PIN, so no
-Apple or Google button appears.
+The sign-in screen shows the methods the team's server offers. A team whose
+server offers Google also offers Sign in with Apple, and the app shows both.
+The demo team's server offers neither: Sign in with Apple is switched off on
+it and it has no Google sign-in, so the PIN is the only method there and the
+app shows no third-party sign-in button.
 
 WHAT TO LOOK AT
 - Home: the demo team's channels and "Ask Jarvis".
@@ -265,13 +364,28 @@ Settings → "Your sign-in" turns off the signed-in person's access at once,
 removes their PIN and Apple link, and files a deletion request. Records
 shared with the team (tasks, leads, messages) belong to the team, so they
 are removed by the team's owner: Settings → "Delete this team" (owner only)
-deletes the whole team's data. The demo login is a team member, not the
-owner. If you use "Your sign-in", the demo PIN stops working; contact us at
-[contact email or phone] and we will issue a new one.
+deletes the team's messages, leads, tasks, files and every member's sign-in,
+and closes the team. The demo login is a team member, not the owner, so
+"Delete this team" is not shown to it. If you use "Your sign-in", the demo
+PIN stops working; contact us at [contact email or phone] and we will issue
+a new one.
 
 NOT IN THIS APP
-Connecting a Google mailbox or a Mac for iMessage is optional, is done by a
-team on its own accounts, and is switched off for the demo login.
+Connecting a Google mailbox or a Mac for iMessage is optional and is done by
+a team on its own accounts. The demo team has neither.
+```
+
+**If Sign in with Apple is turned on** for the demo tenant (an `apple_signin`
+block in the manifest, then an upgrade), replace the SIGN IN WITH APPLE
+paragraph with:
+
+```text
+SIGN IN WITH APPLE
+"Continue with Apple" signs in an existing team member. To try it: sign in
+with the PIN, open Settings → Sign in with Apple and link your Apple Account,
+sign out, then use Continue with Apple. An Apple Account that is not linked
+to a team member is refused with a message, because people cannot add
+themselves to a team.
 ```
 
 ## What still needs a person
@@ -294,8 +408,9 @@ team on its own accounts, and is switched off for the demo login.
 7. **Republish yamin.io** so the privacy page has the new sections.
 8. **The Sign in with Apple key** (`.p8`) on the host, and `apple_signin` in
    the manifest of every tenant the app is used with.
-9. **Provision and seed the demo tenant** (above), on a host a person
-   chooses, and put its address and PIN in App Store Connect.
+9. **Re-apply the demo manifest** to the live demo tenant (above), then put
+   `https://appreview.yamin.io` and the PIN from the root-only file in App
+   Store Connect. A person types the PIN.
 10. **Deploy this branch's server code** to the tenants the app will reach.
     An older server has no `/api/app/apple`; the app then shows no Apple
     button there, which fails 4.8 wherever Google is offered.
@@ -311,6 +426,25 @@ team on its own accounts, and is switched off for the demo login.
 - **Team deletion needs the owner's PIN.** An owner who only ever signed in
   with Google or Apple has no PIN to type and cannot delete the team from
   the phone.
+- **"Delete this team" was refused on every provisioned tenant** until this
+  branch: each start logged `tenant_delete: could not read paths during
+  reconcile`. The deletion only allowed databases under `HERMES_HOME`, and a
+  two-user tenant keeps two of its four under `app-private`. Fixed in
+  `app/tenant_delete.py`; `docs/accounts/verify_tenant_delete_two_user.py`
+  runs it as the app unit on a tenant stamped the way the provisioner stamps
+  one. A tenant needs an upgrade to this code and these unit files to get it.
+- **What "Delete this team" leaves on a provisioned tenant**, and says it
+  leaves, before the owner confirms and in the result: the team's settings
+  files on the host (people's names and email addresses; the app's unit
+  cannot write them) and the rows of the platform tables in Postgres (the
+  app's database role cannot delete). A person with root finishes with
+  `provision_tenant.py --teardown <slug> --yes`. Until then the tenant's
+  units keep running with sign-in off.
+- **The demo login cannot show "Delete this team".** Alex is a member. Only
+  the owner (Morgan) sees it, and the seed gives Morgan no PIN. If App Review
+  asks to see team deletion work, someone has to mint an owner PIN for the
+  demo tenant, and using it deletes the demo team: it has to be torn down,
+  stamped and seeded again, with a new reviewer PIN.
 - **The word "Jarvis"** (above). The store name is settled; 5.2.1 is the open part.
 - **Business app with no public sign-up.** The reason the demo tenant
   exists; the notes say so up front.
@@ -326,7 +460,14 @@ ios/reference/typecheck/check.sh                             # the app's sources
 LT_PYTHONPATH=<deps> python3 docs/mobile/verify_apple_signin.py   # the server's Apple sign-in, against a stand-in Apple
 LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_seed.py      # the demo tenant and its seed
 LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_preflight.py --skills <skills clone>   # the tenant start-up check on the demo manifest
+LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_signin.py --skills <skills clone>      # the demo tenant offers the PIN only; re-applying keeps its data and PIN
+LT_PYTHONPATH=<deps> python3 docs/accounts/verify_tenant_delete_two_user.py --skills <skills clone>   # team deletion on the two-user layout
+node docs/frontend/verify_signin_methods.mjs --node-modules frontend/node_modules               # the web sign-in screen draws only what is offered
 ```
+
+The last three stamp a two-user tenant in a temp directory. Two of them also
+run the app as the unit's own user under the unit's mounts, which needs root
+or passwordless sudo; without it those parts fail rather than skip.
 
 None of these is an Xcode build, a run against Apple, or a run on a
 provisioned tenant.
