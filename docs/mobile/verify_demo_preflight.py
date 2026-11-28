@@ -116,7 +116,7 @@ class Stamped:
         self.manifest, self.slug = manifest, manifest["slug"]
         self.box = vds.Box(root, manifest)
         there, here = f"/opt/{self.slug}", str(root)
-        mapping = pt.common_map(manifest, pt.posture_rules(manifest), "PENDING", "")
+        mapping = pt.common_map(manifest, pt.posture_rules(manifest), "PENDING", "", self.box.shipped)
         self.mapping = {k: str(v).replace(there, here) for k, v in mapping.items()}
         self.script = root / f"{self.slug}_preflight.sh"
         self.script.write_text(pt.fill(pt.read_template("preflight.sh"), self.mapping))

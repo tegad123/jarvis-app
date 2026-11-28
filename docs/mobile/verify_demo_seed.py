@@ -222,6 +222,7 @@ class Box:
         pt.log = lambda *a, **k: None
         loadout = pt.load_loadout(skills, self.manifest.get("skill_loadout") or "base")
         shipped = pt.prune_to_loadout(skills, loadout, self.manifest.get("skill_loadout_optional") or [])
+        self.shipped = shipped
         out, sys.stdout = sys.stdout, open(os.devnull, "w")
         try:
             # self.root stands where /opt/<slug> is on a host.
