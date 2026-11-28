@@ -32,10 +32,10 @@ Four runs:
                 operator session cannot link
               - the refresh token is stored encrypted, not in the clear
               - unlinking revokes at Apple and removes the row
-              - closing the sign-in with a fresh Apple sign-in instead of a
-                PIN: another person's Apple Account is refused, the right
-                one turns the sign-in off, revokes at Apple, and ends the
-                phone's token
+              - closing the sign-in with a fresh Apple sign-in: another
+                person's Apple Account is refused, a PIN is refused (410),
+                the right one turns the sign-in off, revokes at Apple, and
+                ends the phone's token
               - Apple's keys unreadable: 503 with nothing cached, and the
                 cached keys keep working, counted
   off         APP_APPLE_AUDIENCES unset: methods says apple false, every
@@ -43,8 +43,11 @@ Four runs:
   nokey       No Apple key: sign-in still works, nothing is stored to
               revoke, unlinking says Apple was not told, and both are
               counted.
-  teamdelete  Deleting the team revokes every link at Apple and leaves no
-              row behind (the closure marker survives reconcile).
+  teamdelete  The owner deletes the team with a fresh Apple sign-in: another
+              person's Apple Account, a forged token and a PIN are each
+              refused and delete nothing. The deletion revokes every link at
+              Apple and leaves no row behind (the closure marker survives
+              reconcile).
 
 Canaries, each of which must turn checks red:
 
@@ -71,8 +74,10 @@ vlt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vlt)
 
 CHILD = r'''
-import base64, hashlib, hmac, json, os, secrets, sqlite3, time
+import base64, hashlib, hmac, json, os, secrets, sqlite3, sys, time
 from pathlib import Path
+sys.path.insert(0, os.environ["VERIFY_DOCS"])
+import signin_mock
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
@@ -229,10 +234,10 @@ def signin(sub, email, code=True, token=None, use_nonce=None, **over):
 def refused(label, want, r, before):
     ck(label, r.status_code == want and (links(), phones()) == before, [r.status_code, r.text[:120]])
 
-for key, email in (("dana", "dana@demo.example"), ("omar", "omar@demo.example"), ("priya", "priya@demo.example")):
-    accounts.set_pin(key)
+for key, email in (("dana", "dana@demo.example"), ("omar", "omar@demo.example"), ("priya", "priya@demo.example"),
+                   ("maya", "maya@demo.example")):
+    accounts.add(key)
     accounts.set_email(key, email)
-maya_pin = accounts.set_pin("maya")
 
 if MODE == "off":
     print("── Apple sign-in is off unless configured")
@@ -268,18 +273,45 @@ elif MODE == "teamdelete":
     b = signin("sub-priya", "priya@demo.example")
     ck("two people are linked with stored tokens",
        [row[0] for row in links()] == ["omar", "priya"] and all(row[3] for row in links()), links())
+    d = signin("sub-dana", "dana@demo.example")
+    ck("the owner signs in with Apple", d.status_code == 200 and d.json().get("role") == "owner", d.text[:160])
     held = sorted(REFRESH)
-    dana_pin = accounts.set_pin("dana")
-    c.post("/api/login", json={"person_key": "dana", "pin": dana_pin})
-    hdr = {"X-Jarvis-Confirm": "delete-tenant"}
-    ch = c.post("/api/account/tenant-deletion/challenge", headers=hdr).json()
-    done = c.post("/api/account/tenant-deletion", headers=hdr,
-                  json={"confirm": ch["phrase"], "pin": dana_pin, "nonce": ch["nonce"]})
-    ck("the team is deleted", done.status_code == 200 and done.json().get("deleted_local") is True, done.text[:200])
-    ck("both refresh tokens were revoked at Apple", sorted(REVOKED) == held and len(held) == 2, [REVOKED, held])
+    hdr = {"X-Jarvis-Confirm": "delete-tenant", **bearer(d.json())}
+    rows = lambda: (len(links()), q("SELECT count(*) FROM accounts")[0][0], tenant_delete.closed())
+
+    def delete(**proof):
+        ch = c.post("/api/account/tenant-deletion/challenge", headers=hdr).json()
+        return c.post("/api/account/tenant-deletion", headers=hdr,
+                      json={"confirm": ch["phrase"], "nonce": ch["nonce"], **proof})
+
+    was = rows()
+    ck("with no fresh sign-in the deletion is refused (422) and deletes nothing",
+       delete().status_code == 422 and rows() == was and was[0] == 3 and was[2] is False, rows())
+    ck("with a PIN in its place it is refused (410) and deletes nothing",
+       delete(pin="aaaa-bbbb-cccc").status_code == 410 and rows() == was, rows())
+    n = nonce()
+    r = delete(apple_identity_token=id_token("sub-omar", "omar@demo.example", n), apple_nonce=n)
+    ck("omar's Apple Account cannot delete the owner's team (401); nothing is deleted",
+       r.status_code == 401 and rows() == was, [r.status_code, rows()])
+    n = nonce()
+    r = delete(apple_identity_token=id_token("sub-dana", "dana@demo.example", n, key=OTHER_KEY), apple_nonce=n)
+    ck("a forged token for the owner's Apple Account cannot either", r.status_code == 401 and rows() == was,
+       [r.status_code, rows()])
+    n = nonce()
+    r = delete(apple_identity_token=id_token("sub-dana", "dana@demo.example", n), apple_nonce="m" * 43)
+    ck("nor the owner's token with a nonce it was not made for", r.status_code == 401 and rows() == was,
+       [r.status_code, rows()])
+    n = nonce()
+    done = delete(apple_identity_token=id_token("sub-dana", "dana@demo.example", n), apple_nonce=n)
+    ck("the owner's own fresh Apple sign-in deletes the team, and the answer says what confirmed it",
+       done.status_code == 200 and done.json().get("deleted_local") is True
+       and done.json().get("confirmed_with") == {"by": "apple", "sign_in_time_checked": True}, done.text[:300])
+    ck("all three refresh tokens were revoked at Apple", sorted(REVOKED) == held and len(held) == 3, [REVOKED, held])
     ck("the answer does not claim an Apple link is left", "Apple sign-in links" not in json.dumps(done.json()))
     tenant_delete.reconcile()
     ck("no row was written after the wipe: the closure marker survives reconcile", tenant_delete.closed() is True)
+    left = {k: v.get("value") for k, v in (threads.all_counters() or {}).items() if k.startswith("apple_")}
+    ck("revoking after the wipe wrote no counter into the emptied database", left == {}, left)
     ck("Apple sign-in is refused afterwards", c.post("/api/app/apple/nonce").status_code == 401)
 
 else:
@@ -356,8 +388,9 @@ else:
     priya = r.json()
 
     print("── 5. linking from a signed-in session")
-    m = c.post("/api/app/login", json={"person_key": "maya", "pin": maya_pin, "device_name": "Maya", "platform": "ios"}).json()
-    ck("maya, who has no email, is not linked", c.get("/api/apple/link", headers=bearer(m)).json().get("linked") is False)
+    m = signin_mock.phone_signin(TestClient(main.app), "maya@demo.example", device_name="Maya", phone=c)
+    ck("maya, signed in with Google, is not linked",
+       m.get("person_key") == "maya" and c.get("/api/apple/link", headers=bearer(m)).json().get("linked") is False)
     n = nonce()
     r = c.post("/api/apple/link", headers=bearer(m), json={
         "identity_token": id_token("sub-maya", "zz77@privaterelay.appleid.com", n, private=True), "nonce": n,
@@ -390,10 +423,12 @@ else:
     refused("that Apple Account no longer signs in", 403, signin("sub-maya", "zz77@privaterelay.appleid.com", private=True), before)
     ck("a second unlink finds nothing", c.request("DELETE", "/api/apple/link", headers=bearer(m)).status_code == 404)
 
-    print("── 7. closing the sign-in with Apple instead of a PIN")
+    print("── 7. closing the sign-in with a fresh Apple sign-in")
     confirm = {"confirm": "request-account-deletion"}
     r = c.post("/api/account/deletion-request", headers=bearer(omar), json=confirm)
-    ck("neither a PIN nor Apple: refused, omar still enabled", r.status_code == 422 and accounts.get("omar")["disabled"] == 0)
+    ck("neither Google nor Apple: refused, omar still enabled", r.status_code == 422 and accounts.get("omar")["disabled"] == 0)
+    r = c.post("/api/account/deletion-request", headers=bearer(omar), json={**confirm, "pin": "aaaa-bbbb-cccc"})
+    ck("a PIN: refused (410), omar still enabled", r.status_code == 410 and accounts.get("omar")["disabled"] == 0, r.status_code)
     n = nonce()
     r = c.post("/api/account/deletion-request", headers=bearer(omar), json={
         **confirm, "apple_identity_token": id_token("sub-dana", "dana@demo.example", n), "apple_nonce": n})
@@ -501,6 +536,9 @@ def run(mode: str, canary: str) -> dict:
             "APP_TENANT_SLUG": "apl",
             "APP_LOGIN_MAX_FAILURES": "1000",
             "APP_GOOGLE_TOKEN_KEY": Fernet.generate_key().decode(),
+            # Google is the app's own stand-in for it: one person signs in that way before linking Apple.
+            "APP_GOOGLE_OAUTH_MOCK": "1", "APP_PUBLIC_ORIGIN": "http://testserver",
+            "VERIFY_DOCS": str(APP_ROOT / "docs"),
             "APPLE_MODE": mode,
             "CANARY": canary,
             "TEST_P8": str(p8),

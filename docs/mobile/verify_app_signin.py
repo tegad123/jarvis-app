@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Phone app sign-in (app/devices.py) and web/app parity.
 
-Sandbox only: the real app in-process (FastAPI TestClient) on a scratch copy
-of the verify fixture's accounts, with Google mocked. Never opens a tenant's
-stores and sends nothing.
+The real app in-process (FastAPI TestClient) on temp SQLite files, the
+lead-tracker stubs for the skills, and the app's own mock of Google. Never
+opens a tenant's stores, needs no fixture, and sends nothing.
 
-  - a PIN signs a phone in, and its token is the same person and role as the
-    web cookie for that person;
+  - Google signs a phone in (/app/start, a one-time code, /api/app/exchange),
+    and its token is the same person and role as the web cookie for that
+    person;
+  - the old PIN sign-in for phones, POST /api/app/login, answers 410 with
+    words for the person, whatever it is sent and from either side; it makes
+    no phone row and is counted;
   - a bearer that is not an app token falls through to the cookie (the
     gateway's API key keeps working), and alone is refused;
   - a task written with the phone token is read back with the web cookie,
@@ -23,20 +27,23 @@ stores and sends nothing.
     and the app's address gets a one-time code; a wrong verifier spends the
     code, the right verifier then fails, and a fresh code with the right
     verifier signs in; a foreign redirect and an operator session are refused;
-  - PIN sign-in on a phone is refused from the public side when the tenant is
-    Google-only;
   - counters and app_devices rows, before and after.
 
 --canary-no-revoke makes signing out do nothing: the sign-out checks must go red.
+--canary-pin-door puts a PIN sign-in back behind /api/app/login: the 410 checks
+must go red.
 
-    python3 docs/mobile/verify_app_signin.py
+    LT_PYTHONPATH=/path/to/site-packages python3 docs/mobile/verify_app_signin.py
     python3 docs/mobile/verify_app_signin.py --canary-no-revoke
+    python3 docs/mobile/verify_app_signin.py --canary-pin-door
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import hashlib
+import importlib.util
+import json
 import os
 import secrets
 import shutil
@@ -47,6 +54,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+APP_ROOT = Path(__file__).resolve().parents[2]
 PASS = FAIL = 0
 
 
@@ -66,23 +74,38 @@ def pkce() -> tuple[str, str]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--canary-no-revoke", action="store_true")
+    ap.add_argument("--canary-pin-door", action="store_true")
     a = ap.parse_args()
 
-    fixture = Path(os.environ.get("VERIFY_FIXTURE_ROOT", "/opt/jarvis-verify-fixture"))
-    skills = fixture / "skills" / "openclaw-imports"
-    src = fixture / "hermes" / "state" / "jarvis_accounts.db"
-    if not src.is_file():
-        sys.exit(f"REFUSING: no fixture accounts at {src}")
+    spec = importlib.util.spec_from_file_location(
+        "verify_lead_tracker", APP_ROOT / "docs" / "leads" / "verify_lead_tracker.py")
+    vlt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vlt)
     box = Path(tempfile.mkdtemp(prefix="app-signin-"))
+    shared = box / "skills" / "_shared"
+    shared.mkdir(parents=True)
+    for name, src in vlt.SHARED.items():
+        (shared / name).write_text(src)
+    # The tasks store asks the registry who is on the team, in the shape the
+    # real identity.py answers: {person_key: first email}.
+    with open(shared / "identity.py", "a") as f:
+        f.write("\ndef roster(): return {k: p['email'][0] for k, p in _people().items() if p.get('email')}\n")
     (box / "hermes" / "state").mkdir(parents=True)
-    s, d = sqlite3.connect(f"file:{src}?mode=ro", uri=True), sqlite3.connect(str(box / "accounts.db"))
-    s.backup(d)
-    s.close()
-    d.close()
+    (box / "identity.json").write_text(json.dumps({"people": {
+        "dana": {"name": "Dana Owner", "display_name": "Dana", "roles": ["owner"], "email": ["dana@example.com"]},
+        "omar": {"name": "Omar Agent", "display_name": "Omar", "roles": ["member"], "email": ["omar@example.com"]},
+    }}))
+    (box / "runtime.json").write_text(json.dumps(
+        {"client": {"timezone": "America/Chicago", "slug": "verifyco"}, "skills": {"leads": {"source": "store"}}}))
+    for k in [k for k in os.environ if k.startswith(("JARVIS_", "APP_", "HERMES_"))]:
+        os.environ.pop(k)
     os.environ.update({
         "HERMES_HOME": str(box / "hermes"),
-        "JARVIS_SKILLS_ROOT": str(skills),
-        "JARVIS_IDENTITY_CONFIG": str(skills / "_shared" / "identity.json"),
+        "JARVIS_SKILLS_ROOT": str(box / "skills"),
+        "LT_RUNTIME": str(box / "runtime.json"),
+        "LT_IDENTITY": str(box / "identity.json"),
+        "JARVIS_LEADS_DB": str(box / "leads.db"),
+        "JARVIS_TEAM_FILE": str(box / "hermes" / "state" / "team.json"),
         "JARVIS_ACCOUNTS_DB": str(box / "accounts.db"),
         "JARVIS_THREADS_DB": str(box / "threads.db"),
         "JARVIS_TASKS_DB": str(box / "tasks.db"),
@@ -95,58 +118,87 @@ def main() -> int:
         "APP_PUBLIC_ORIGIN": "http://testserver",
         "APP_GOOGLE_OAUTH_MOCK": "1",
         "APP_TENANT_SLUG": "verifyco",
-        "APP_SIGNIN": "pin",
         "APP_LOGIN_MAX_FAILURES": "1000",
         "JARVIS_SWITCH_SENTINEL": "off",
     })
-    for k in ("JARVIS_PG_DSN", "APP_OAUTH_FRONT", "JARVIS_APP_BROKER_URL"):
-        os.environ.pop(k, None)
-    sys.path.insert(0, os.environ.get("VERIFY_APP_ROOT") or str(Path(__file__).resolve().parents[2]))
+    sys.path[:0] = [p for p in (os.environ.get("LT_PYTHONPATH", ""), str(APP_ROOT), str(APP_ROOT / "docs")) if p]
     from fastapi.testclient import TestClient
     from app import accounts, devices, tasks_store, threads
     import app.main as main
+    import signin_mock
 
     for name, p in (("accounts", accounts.DB_PATH), ("threads", threads.DB_PATH), ("tasks", tasks_store.DB_PATH)):
         if not str(Path(p).resolve()).startswith(str(box.resolve())):
             sys.exit(f"REFUSING: {name} store resolved outside the box: {p}")
     if a.canary_no_revoke:
         devices.revoke = lambda device_id, by: True
-    print(f"sandbox {box}" + ("  [CANARY: sign-out does nothing]" if a.canary_no_revoke else ""))
+    print(f"sandbox {box}" + ("  [CANARY: sign-out does nothing]" if a.canary_no_revoke else "")
+          + ("  [CANARY: /api/app/login signs a phone in]" if a.canary_pin_door else ""))
 
-    pins = {k: accounts.set_pin(k) for k in ("dana", "omar")}
+    emails = {"dana": "dana@example.com", "omar": "omar@example.com"}
+    for key, role in (("dana", "owner"), ("omar", "member")):
+        accounts.add(key, role)
+        accounts.set_email(key, emails[key])
+    if a.canary_pin_door:
+        # What the route was: a person key in, tokens out. Put in front of the real one.
+        def pin_door_open(body: dict):
+            return devices.create_device(str(body.get("person_key") or "dana"), "canary", "ios", "PIN")
+        main.app.post("/api/app/login")(pin_door_open)
+        main.app.router.routes.insert(0, main.app.router.routes.pop())
     ctr = lambda n: int(((threads.all_counters() or {}).get(n) or {}).get("value") or 0)
-    names = ("app_device_signed_in", "app_device_signed_out", "app_refreshed", "app_refresh_refused",
+    names = ("app_login_pin_refused_removed", "app_device_signed_in", "app_device_signed_out", "app_refreshed", "app_refresh_refused",
              "app_refresh_account_off", "app_token_device_revoked", "app_code_refused",
              "app_code_verifier_refused", "app_start_code_sent")
     c0 = {n: ctr(n) for n in names}
-    rows = lambda: sqlite3.connect(str(box / "accounts.db")).execute(
-        "SELECT count(*), sum(revoked_at IS NOT NULL) FROM app_devices").fetchone()
+    def rows() -> tuple:
+        """(phones, phones signed out). The table is made by the first phone."""
+        con = sqlite3.connect(str(box / "accounts.db"))
+        try:
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_devices'").fetchone():
+                return (0, 0)
+            return con.execute("SELECT count(*), sum(revoked_at IS NOT NULL) FROM app_devices").fetchone()
+        finally:
+            con.close()
     web = TestClient(main.app)
     phone = TestClient(main.app)
 
     def web_login(key: str) -> TestClient:
         cl = TestClient(main.app)
-        r = cl.post("/api/login", json={"person_key": key, "pin": pins[key]})
-        assert r.status_code == 200, r.text
+        signin_mock.google_signin(cl, emails[key])
+        assert signin_mock.signed_in(cl) == key, key
         return cl
 
     def app_login(key: str, name: str = "Test iPhone") -> dict:
-        r = phone.post("/api/app/login", json={"person_key": key, "pin": pins[key], "device_name": name,
-                                                "platform": "ios"})
-        return r.json() if r.status_code == 200 else {"_status": r.status_code}
+        return signin_mock.phone_signin(TestClient(main.app), emails[key], device_name=name, phone=phone)
+
+    def pin_door(body: dict, public: bool) -> tuple:
+        """What POST /api/app/login answers, and the phone rows and counter it left."""
+        was = (rows()[0], ctr("app_login_pin_refused_removed"))
+        r = phone.post("/api/app/login", json=body, headers={"x-forwarded-for": "198.51.100.7"} if public else {})
+        detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else None
+        return r.status_code, detail, rows()[0] - was[0], ctr("app_login_pin_refused_removed") - was[1]
 
     bearer = lambda t: {"Authorization": f"Bearer {t['access_token']}"}
 
-    print("── 1. a PIN signs a phone in; the token is the same person as the web cookie")
+    print("── 1. Google signs a phone in; the token is the same person as the web cookie")
+    before = rows()[0]
     t = app_login("dana")
-    check("POST /api/app/login answers tokens", "access_token" in t and t.get("access_token", "").startswith("ja1."))
+    check("the one-time code is exchanged for tokens, and one phone row is written",
+          t.get("access_token", "").startswith("ja1.") and rows()[0] == before + 1)
     r_app = phone.get("/api/session", headers=bearer(t)).json()
     web = web_login("dana")
     r_web = web.get("/api/session").json()
     check(f"phone and web sessions name the same person and role ({r_app.get('person_key')}/{r_app.get('role')})",
           (r_app.get("person_key"), r_app.get("role")) == (r_web.get("person_key"), r_web.get("role")) == ("dana", "owner"))
-    r = phone.post("/api/app/login", json={"person_key": "dana", "pin": "zzzz-zzzz-zzzz", "platform": "ios"})
-    check(f"a wrong PIN on the phone is refused like the web ({r.status_code})", r.status_code == 401)
+    gone = "PIN sign-in was removed. Update the Jarvis app, then sign in with Google or Apple."
+    for label, body, public in (
+            ("a person and a PIN, from the public side", {"person_key": "dana", "pin": "zzzz-zzzz-zzzz", "platform": "ios"}, True),
+            ("the same on loopback", {"person_key": "dana", "pin": "zzzz-zzzz-zzzz", "platform": "ios"}, False),
+            ("a person and no PIN", {"person_key": "dana", "device_name": "x"}, True),
+            ("an empty body", {}, True)):
+        got = pin_door(body, public)
+        check(f"POST /api/app/login with {label}: 410, said in words, no phone row, counted once ({got[0]})",
+              got == (410, gone, 0, 1))
 
     print("── 2. a bearer that is not an app token falls through to the cookie")
     r = web.get("/api/session", headers={"Authorization": "Bearer not-an-app-token"})
@@ -283,22 +335,24 @@ def main() -> int:
     r = web.get("/", follow_redirects=False)
     check(f"the web app itself still loads ({r.status_code})", r.status_code == 200)
 
-    print("── 11. Google-only tenants refuse a phone PIN from the public side")
+    print("── 11. a Google-only tenant answers the old PIN sign-in the same way")
     os.environ["APP_SIGNIN"] = "google"
-    r = phone.post("/api/app/login", json={"person_key": "dana", "pin": pins["dana"], "platform": "ios"},
-                   headers={"x-forwarded-for": "198.51.100.7"})
-    check(f"refused from the public side ({r.status_code})", r.status_code == 403)
-    r = phone.post("/api/app/login", json={"person_key": "dana", "pin": pins["dana"], "platform": "ios"})
-    check(f"loopback still signs in (presence twin, {r.status_code})", r.status_code == 200)
-    os.environ["APP_SIGNIN"] = "pin"
+    got = pin_door({"person_key": "dana", "pin": "zzzz-zzzz-zzzz", "platform": "ios"}, True)
+    check(f"410 from the public side, no phone row, counted ({got[0]})", got == (410, gone, 0, 1))
+    got = pin_door({"person_key": "dana", "pin": "zzzz-zzzz-zzzz", "platform": "ios"}, False)
+    check(f"410 on loopback too, no phone row, counted ({got[0]})", got == (410, gone, 0, 1))
+    os.environ.pop("APP_SIGNIN")
+    t6 = app_login("dana", "Dana's next phone")
+    check("and Google still signs a phone in afterwards (the refusal is not the whole route being down)",
+          phone.get("/api/session", headers=bearer(t6)).status_code == 200)
 
     print("── 12. ledger")
     c1 = {n: ctr(n) for n in names}
     delta = {n: c1[n] - c0[n] for n in names}
     print(f"   counters: {delta}")
-    want = {"app_device_signed_in": 7, "app_device_signed_out": 3, "app_refreshed": 2, "app_refresh_refused": 2,
+    want = {"app_login_pin_refused_removed": 6, "app_device_signed_in": 7, "app_device_signed_out": 3, "app_refreshed": 2, "app_refresh_refused": 2,
             "app_refresh_account_off": 1, "app_token_device_revoked": 2, "app_code_refused": 2,
-            "app_code_verifier_refused": 1, "app_start_code_sent": 2}
+            "app_code_verifier_refused": 1, "app_start_code_sent": 8}
     check("each counter moved by exactly what this run did", delta == want)
     total, revoked = rows()
     print(f"   app_devices: {total} rows, {revoked or 0} signed out")
