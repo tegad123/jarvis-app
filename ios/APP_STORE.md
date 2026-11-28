@@ -1,4 +1,4 @@
-# Jarvis for iPhone: App Store submission
+# Jarvis for Teams (iPhone): App Store submission
 
 What the code already settles, what App Store Connect needs from it, and
 what a person still has to do. The app record, listing, privacy labels and
@@ -11,8 +11,11 @@ the submission itself are done in App Store Connect, not here.
 | Seller | 34 DEV, LLC |
 | Apple team ID | `HN5S652G6D` |
 | Bundle ID | `com.34dev.jarvis` (explicit App ID, Sign in with Apple enabled as primary) |
+| App Store name | Jarvis for Teams |
 | Name on the home screen | Jarvis (`INFOPLIST_KEY_CFBundleDisplayName`) |
-| Version / build | 1.0.0 / 1 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
+| App Store Connect Apple ID | `6840402671` |
+| SKU | `JARVIS-IOS-001` |
+| Version / build | 1.0 / 1 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
 | Devices | iPhone only, portrait, iOS 17.0 or later |
 | Signing | Automatic. No certificate, key or profile is in the repo, and none may be added. |
 | Capabilities | Sign in with Apple. Nothing else: no In-App Purchase code, no push, no background modes, no associated domains. |
@@ -22,16 +25,22 @@ line, `DEVELOPMENT_TEAM`. The bundle ID is the line under it. The project
 file does not repeat either, and a test fails if it ever does
 (`reference/typecheck/Tests/AppStoreReadinessTests.swift`).
 
+The App Store Connect record exists, with the values above. The project
+says `1.0`, written the way the record writes it, so the uploaded build lands
+under that version.
+
 **Each upload needs a new build number.** Raise `CURRENT_PROJECT_VERSION`
 (both configurations) before every archive after the first.
 
 ### The name
 
-"Jarvis" alone is very likely taken or refused on the App Store: names must
-be unique across the store, and several apps already use it. The home-screen
-name can stay "Jarvis" whatever the store name is. Suggested store names, in
-order: **Jarvis for Teams**, **Jarvis by 34 DEV**, **Jarvis: Team Assistant**.
-"Jarvis" is also a Marvel character's name; if App Review raises it
+"Jarvis" was taken on the App Store, so the store name is **Jarvis for
+Teams**. That is the full product name: use it in the listing, the reviewer
+notes and the privacy policy. The name under the icon stays **Jarvis**
+(`CFBundleDisplayName`), and the screens inside the app say "Jarvis", as the
+web app does.
+
+"Jarvis" is also a Marvel character's name. If App Review raises it
 (guideline 5.2.1), the fallback is a store and home-screen name without the
 word. Changing the home-screen name is one build setting.
 
@@ -192,10 +201,10 @@ Paste into App Review Information → Notes, and put the address and PIN in
 the sign-in fields. Replace the three bracketed values.
 
 ```text
-Jarvis is the iPhone app for teams that already use the Jarvis service
-(https://yamin.io). There is no public sign-up: a team's owner adds its
-members, and each team has its own server address. We have set up a demo
-team with sample data for review.
+Jarvis for Teams is the iPhone app for teams that already use the Jarvis
+service (https://yamin.io). The name under the icon is "Jarvis". There is
+no public sign-up: a team's owner adds its members, and each team has its
+own server address. We have set up a demo team with sample data for review.
 
 HOW TO SIGN IN
 1. Open the app. On the first screen enter this address and tap Continue:
@@ -271,7 +280,7 @@ team on its own accounts, and is switched off for the demo login.
 - **Team deletion needs the owner's PIN.** An owner who only ever signed in
   with Google or Apple has no PIN to type and cannot delete the team from
   the phone.
-- **The name** (above).
+- **The word "Jarvis"** (above). The store name is settled; 5.2.1 is the open part.
 - **Business app with no public sign-up.** The reason the demo tenant
   exists; the notes say so up front.
 - **The first screen asks for a server address.** A reviewer with no notes

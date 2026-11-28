@@ -105,10 +105,11 @@ final class AppStoreReadinessTests: XCTestCase {
         let versions = settings(pbx, "MARKETING_VERSION")
         XCTAssertEqual(versions.count, 2)
         XCTAssertEqual(Set(versions).count, 1, "Debug and Release disagree on the version")
-        let parts = versions[0].split(separator: ".")
-        XCTAssertEqual(parts.count, 3)
+        // Written the way the App Store Connect record writes it: 1.0.
+        let parts = versions[0].split(separator: ".", omittingEmptySubsequences: false)
+        XCTAssertEqual(parts.count, 2)
         XCTAssertTrue(parts.allSatisfy { Int($0) != nil })
-        XCTAssertGreaterThanOrEqual(Int(parts[0]) ?? 0, 1, "the App Store version starts at 1.0.0")
+        XCTAssertGreaterThanOrEqual(Int(parts[0]) ?? 0, 1, "the App Store version starts at 1.0")
         let builds = settings(pbx, "CURRENT_PROJECT_VERSION")
         XCTAssertEqual(builds.count, 2)
         XCTAssertTrue(builds.allSatisfy { (Int($0) ?? 0) >= 1 })
@@ -230,6 +231,12 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(notes.contains("| Apple team ID | `\(team)` |"))
         XCTAssertTrue(notes.contains("| Bundle ID | `\(bundle)` "))
         XCTAssertTrue(notes.contains("| Version / build | \(version) / "))
+        // Two names: the store's, and the one under the icon.
+        let display = try XCTUnwrap(settings(pbx, "INFOPLIST_KEY_CFBundleDisplayName").first)
+        XCTAssertEqual(display, "Jarvis")
+        XCTAssertTrue(notes.contains("| App Store name | Jarvis for Teams |"))
+        XCTAssertTrue(notes.contains("| Name on the home screen | \(display) "))
+        XCTAssertTrue(notes.contains("\nJarvis for Teams is the iPhone app"), "the reviewer notes open with the store name")
         XCTAssertTrue(notes.contains("ios/JarvisApp/Config/Signing.xcconfig"))
         // The address the app opens is the one the notes give App Store Connect.
         let models = try String(
