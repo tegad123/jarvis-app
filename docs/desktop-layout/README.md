@@ -15,20 +15,15 @@ is the one that shipped; the 768–1023 `md` rail is unchanged too.
   apart, 24px section gaps, hover lift (`.hover-lift` + `shadow-glass`).
   Timeline: a fixed 32px gutter, spine on its centre line, dot centred on the
   headline (`--dot-top`, index.css), spine running dot-to-dot.
-- **Login** — card 640px / 48px inset; profiles as a 2×2 tile grid with hover
-  lift; tester tile shows the short role ("qa contractor") with the full
-  registry title as a tooltip; PIN field mono + centred + reveal toggle;
-  Continue disabled until a profile is picked AND the PIN is complete
-  (xxxx-xxxx-xxxx — `accounts.make_pin` guarantees the shape; the operator
-  passphrase is free-form and stays unformatted); PIN autofocuses on tile
-  select (desktop only); arrow keys move focus across the grid, Enter selects,
-  Enter in the PIN submits; "Operator access" bottom-centre; a faint corner
-  asterisk on the ground.
-- **All sizes (intentional)** — the picker containment bug: the `<ul>` column
-  was `auto`-sized by the widest title, so rows spilled past the card (and at
-  390 the selected card was shoved off-screen). Column is now
-  `minmax(0,1fr)` with `min-w-0` down to the text. Also at all sizes but
-  invisible until typed: PIN auto-dashing and complete-PIN gating.
+- **Sign-in** — one centred column, 360px at most: the heading, one sentence,
+  "Continue with Google" at touch height, and "Operator access" as a quiet
+  link under it, bottom-centre. Nobody is listed and nothing is typed to sign
+  in as a person; that happens on Google's page. "Operator access" swaps the
+  Google button for one passphrase field (masked, free-form, with a reveal
+  toggle); Continue is disabled until something is typed; "Back to sign in"
+  returns. Every step is reachable by Tab and Enter.
+- **All sizes** — the sign-in screen and its operator form never scroll
+  sideways (checked at 390, 1024 and 1440).
 - `prefers-reduced-motion` collapses every transition (index.css, base layer).
 - No new colour values: the token audit in `verify.mjs` checks every hex in
   `src/` against `tailwind.config.cjs` (+ the pre-existing chip tints).
@@ -38,14 +33,21 @@ is the one that shipped; the 768–1023 `md` rail is unchanged too.
   — skipped rather than half-shipped. Follow-up.
 
 ## Proof
-- `shoot.mjs <base> <tag>` — login / login-selected / feed at 390 and 1440.
-- `verify.mjs <base>` — 79 checks: containment at 390/1024/1440, keyboard-only
-  login, rail/container/hero/gutter/density/dot/spine geometry at
+- `shoot.mjs <base> <tag>` — login / login-operator / feed at 390 and 1440.
+- `verify.mjs <base>` — the sign-in screen and its operator form at
+  390/1024/1440, keyboard-only sign-in (Tab and Enter to the operator form and
+  back, then Enter on "Continue with Google"),
+  rail/container/hero/gutter/density/dot/spine geometry at
   1024/1280/1440/1920, no horizontal scroll at each (light + dark), hover
   lift, chevron rotation, dark toggle, md band unchanged at 900, token audit.
 - `compare390.mjs <old> <new>` — the pre-change bundle (reconstructed from
   this session's persisted file dumps, built to scratch, served through a
   proxy onto testco's API) vs the new bundle, shot in the same minute: feed,
   feed-with-details, feed-dark **pixel-identical**; shell geometry fingerprint
-  identical; login differs only by the containment fix (`sbs-390-*.png`).
+  identical; the sign-in screen and its operator form are diffed for
+  information.
+- Each script signs dana in through the app's Google mock
+  (`docs/signin_mock.mjs`), so every `<base>` is a sandbox started by
+  `docs/tasks/tasks_sandbox.sh` (mock on); the address comes from that
+  sandbox's `accounts.db`.
 - `node_modules` here is a symlink to hermes-agent's (playwright, pngjs).

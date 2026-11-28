@@ -10,6 +10,10 @@ Each refusal has a presence twin, so a check can't pass on a gate that refuses
 everyone. The canaries at the end break the team file, the config and the env
 on purpose and assert the code says so.
 
+dana, priya and omar sign in through the sandbox's Google mock
+(docs/signin_mock.py), by the address on their account in the box's
+accounts.db; the operator signs in with VERIFY_OPERATOR_PASSPHRASE.
+
 Usage:
   docs/tasks/tasks_sandbox.sh start        (VERIFY_SKILLS_ROOT=/root/jarvis-skills-platform)
   python3 docs/team/verify_team.py [--base http://127.0.0.1:8711] [-v]
@@ -26,10 +30,12 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import signin_mock as sm  # noqa: E402
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.environ.get("TASKS_BASE", "http://127.0.0.1:8711"))
 ap.add_argument("--box", default=os.environ.get("TASKS_SANDBOX", "/tmp/claude-0/-root/tasks-sandbox"))
-ap.add_argument("--pins", default="/opt/jarvis-verify-fixture/SEEDED_PINS.json")
 ap.add_argument("-v", "--verbose", action="store_true")
 args = ap.parse_args()
 
@@ -45,9 +51,6 @@ FIXTURE_IDENTITY = "/opt/jarvis-verify-fixture/skills/openclaw-imports/_shared/i
 PY = os.environ.get("VERIFY_PYTHON", "/opt/jarvis/venv/bin/python")
 JARS = pathlib.Path(tempfile.mkdtemp(prefix="team-jars-"))
 RUN = secrets.token_hex(3)
-
-PINS = json.loads(pathlib.Path(args.pins).read_text())
-PINS = {k: (v.get("pin") if isinstance(v, dict) else v) for k, v in PINS.items()}
 
 ok = []
 
@@ -88,11 +91,17 @@ def location(heads):
 
 def login(who):
     jar = str(JARS / f"{who}.jar")
-    body = {"passphrase": os.environ["VERIFY_OPERATOR_PASSPHRASE"]} if who == "operator" \
-        else {"person_key": who, "pin": PINS[who]}
-    code, d = call("/api/login", "POST", body, jar)
-    if not d.get("ok"):
-        sys.exit(f"login {who} failed: HTTP {code}")
+    if who == "operator":
+        code, d = call("/api/login", "POST", {"passphrase": os.environ["VERIFY_OPERATOR_PASSPHRASE"]}, jar)
+        if not d.get("ok"):
+            sys.exit(f"login {who} failed: HTTP {code}")
+        return jar
+    try:
+        signed = sm.curl_signin(BASE, jar, sm.email_of(who, db=str(ACCOUNTS)))
+    except sm.SignInError as exc:
+        sys.exit(f"sign-in as {who} failed: {exc}")
+    if not signed:
+        sys.exit(f"sign-in as {who} failed (is the sandbox's Google mock on, and has {who} a sign-in address?)")
     return jar
 
 
@@ -159,9 +168,10 @@ AK = (d.get("person") or {}).get("person_key", "")
 
 rows = {r["person_key"]: r for r in q(ACCOUNTS, "SELECT * FROM accounts WHERE person_key IN (?,?)", MK, AK)}
 ck("ledger: two new team_people rows", len(q(ACCOUNTS, "SELECT * FROM team_people")) == people0 + 2)
-ck("ledger: accounts rows carry the email and role, no PIN",
+ck("ledger: accounts rows carry the email and role, and no secret",
    rows.get(MK, {}).get("email") == M_EMAIL and rows.get(MK, {}).get("role") == "member"
-   and rows.get(AK, {}).get("role") == "admin" and not rows.get(MK, {}).get("pin_hash"))
+   and rows.get(AK, {}).get("role") == "admin"
+   and not [k for r in (rows.get(MK, {}), rows.get(AK, {})) for k, v in r.items() if "pin" in k and v])
 tf = json.loads(TEAM_FILE.read_text())
 ck("team file lists both, admin as internal+admin, member as internal",
    tf["people"].get(MK, {}).get("roles") == ["internal"]

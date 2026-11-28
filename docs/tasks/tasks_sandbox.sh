@@ -120,6 +120,18 @@ open(sys.argv[3], 'w').write(json.dumps(cfg, indent=2) + '\n')
     echo "sandbox did not come up; log:"; tail -20 "$SB/app.log"; exit 1
   fi
 
+  # People sign in with Google, by the address on their account, and the
+  # suites sign in through the mock (docs/signin_mock.py). The app has already
+  # copied the registry's addresses; anyone still without one gets
+  # <key>@testco.example.com here, in the sandbox's copy only.
+  python3 -c "
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+n = con.execute(\"UPDATE accounts SET email = lower(person_key) || '@testco.example.com' WHERE email IS NULL\").rowcount
+con.commit()
+print(f'sandbox: {n} people without a sign-in address were given <key>@testco.example.com (sandbox copy only)')
+" "$SB/accounts.db"
+
   # Prove it stayed inside. A sandbox that quietly writes to the live feed
   # looks exactly like one that does not, until someone counts.
   LIVE_FEED_AFTER=$(grep -c . "$TESTCO_HOME/state/activity_feed.jsonl" 2>/dev/null || echo 0)

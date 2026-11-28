@@ -32,8 +32,8 @@ const DIRECT = 'http://127.0.0.1:8711'
 const SB = process.env.TASKS_SANDBOX || '/tmp/claude-0/-root/tasks-sandbox'
 const FRONT_DB = '/tmp/front-verify/front.db'
 const RESOLVE = ['verify', 'join', 'nope'].flatMap((h) => ['--resolve', `${h}.front.test:${PORT}:127.0.0.1`])
-const PINS = JSON.parse(readFileSync('/opt/jarvis-verify-fixture/SEEDED_PINS.json', 'utf8'))
-const pinOf = (who) => (typeof PINS[who] === 'object' ? PINS[who].pin : PINS[who])
+const PASS = readFileSync('/tmp/vpg-operator.pass', 'utf8').trim()
+const PIN_REMOVED = 'PIN sign-in was removed. Sign in with Google or Apple.'
 const DANA_EMAIL = 'dana@testco.example.com'
 
 const results = []
@@ -123,19 +123,23 @@ try {
   const pub = json(curl(`${ACCT}/api/auth/methods`))
   const loc = json(curl(`${DIRECT}/api/auth/methods`))
   ck('public: Google only', pub && pub.pin === false && pub.passphrase === false && pub.google === true, JSON.stringify(pub))
-  ck('   twin, loopback: PIN and passphrase too', loc && loc.pin === true && loc.passphrase === true, JSON.stringify(loc))
+  ck('   twin, loopback: the operator passphrase too, and no PIN there either', loc && loc.pin === false && loc.passphrase === true && loc.google === true, JSON.stringify(loc))
   n0 = counter('signin_secret_refused_public')
-  r = curl(`${ACCT}/api/login`, { method: 'POST', body: { person_key: 'dana', pin: pinOf('dana') } })
-  ck('a right PIN from the public side is refused', r.status === 403 && (json(r) || {}).detail === 'Sign in with Google on this address.', `HTTP ${r.status}`)
+  r = curl(`${ACCT}/api/login`, { method: 'POST', body: { passphrase: PASS } })
+  ck('the right operator passphrase from the public side is refused', r.status === 403 && (json(r) || {}).detail === 'Sign in with Google on this address.', `HTTP ${r.status}`)
   ck('   counted', counter('signin_secret_refused_public') === n0 + 1)
-  r = curl(`${ACCT}/api/login`, { method: 'POST', body: { passphrase: readFileSync('/tmp/vpg-operator.pass', 'utf8').trim() } })
-  ck('the operator passphrase too', r.status === 403, `HTTP ${r.status}`)
-  r = curl(`${ACCT}/api/login`, { method: 'POST', headers: { 'X-Forwarded-For': '' }, body: { person_key: 'dana', pin: pinOf('dana') } })
+  r = curl(`${ACCT}/api/login`, { method: 'POST', headers: { 'X-Forwarded-For': '' }, body: { passphrase: PASS } })
   ck('   (an empty X-Forwarded-For from outside does not make it local)', r.status === 403, `HTTP ${r.status}`)
-  r = curl(`${DIRECT}/api/login`, { method: 'POST', body: { person_key: 'dana', pin: pinOf('dana') } })
-  ck('   twin: the same PIN on loopback signs in', r.status === 200, `HTTP ${r.status}`)
-  ck('the public sign-in screen lists nobody', JSON.stringify(json(curl(`${ACCT}/api/people`))) === '{"people":[]}')
-  ck('   twin: loopback lists the team', ((json(curl(`${DIRECT}/api/people`)) || {}).people || []).length >= 3)
+  r = curl(`${DIRECT}/api/login`, { method: 'POST', body: { passphrase: PASS } })
+  ck('   twin: the same passphrase on loopback signs the operator in', r.status === 200 && (json(r) || {}).role === 'operator', `HTTP ${r.status}`)
+  n0 = counter('signin_pin_refused_removed')
+  const pinTries = [curl(`${ACCT}/api/login`, { method: 'POST', body: { person_key: 'dana', pin: '0000-0000-0000' } }), curl(`${DIRECT}/api/login`, { method: 'POST', body: { person_key: 'dana', pin: '0000-0000-0000' } })]
+  ck('a PIN is refused as removed on both sides (410)', pinTries.every((x) => x.status === 410 && (json(x) || {}).detail === PIN_REMOVED), pinTries.map((x) => x.status).join(','))
+  ck('   counted, once each', counter('signin_pin_refused_removed') === n0 + 2)
+  const lists = [curl(`${ACCT}/api/people`), curl(`${DIRECT}/api/people`)]
+  ck('there is no list of people to pick from on either side (/api/people is a JSON 404)', lists.every((x) => x.status === 404 && json(x) !== null), lists.map((x) => x.status).join(','))
+  r = curl(`${ACCT}/api/team/directory`)
+  ck('   and the roster needs a session (401 without one)', r.status === 401, `HTTP ${r.status}`)
 
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await ctx.newPage()
@@ -143,8 +147,13 @@ try {
   page.on('request', (q) => seen.push(q.url()))
   await page.goto(ACCT, { waitUntil: 'networkidle' })
   ck('the sign-in screen offers Google', (await page.getByRole('button', { name: 'Continue with Google' }).count()) === 1)
-  ck('   and no PIN or operator access', (await page.getByRole('button', { name: /Sign in with PIN|Operator access/ }).count()) === 0)
+  ck('   and no PIN or operator access', (await page.getByRole('button', { name: /PIN|Operator access/ }).count()) === 0)
   await page.screenshot({ path: join(HERE, 'shots', 'account-signin.png') })
+  const local = await ctx.newPage()
+  await local.goto(DIRECT, { waitUntil: 'networkidle' })
+  ck('   twin: on loopback the same screen has Operator access', (await local.getByRole('button', { name: 'Operator access', exact: true }).count()) === 1)
+  ck('   and still no PIN', (await local.getByRole('button', { name: 'Continue with Google' }).count()) === 1 && (await local.getByRole('button', { name: /PIN/ }).count()) === 0)
+  await local.close()
 
   n0 = frontCounter('front_callback_forwarded')
   await page.getByRole('button', { name: 'Continue with Google' }).click()
@@ -158,6 +167,8 @@ try {
   const sess = await apiJson(page, '/api/session')
   const sbody = sess.body || {}
   ck('signed in as dana, owner, through the front door', sbody.person_key === 'dana' && sbody.role === 'owner', `HTTP ${sess.status}`)
+  const roster = await apiJson(page, '/api/team/directory')
+  ck('   twin: signed in, the roster answers and lists dana', roster.status === 200 && JSON.stringify(roster.body).includes('"dana"'), `HTTP ${roster.status}`)
   r = curl(`${ACCT}/api/session`)
   ck('   and a stranger with no cookie, right after, is not (the front door keeps no cookies)', r.status === 401, `HTTP ${r.status}`)
 

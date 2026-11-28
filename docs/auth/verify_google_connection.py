@@ -33,12 +33,14 @@ Reconnect (HTTP): with 0 rows /api/health sheets is fail, source=not_connected,
 reconnect_required, detail carries the reconnect message, and the counter
 moves; after connect source=tenant_connection and the counter does not move.
 
-Absence: dana PIN 200; wrong PIN 401 same message; operator person_key=null;
-GET /api/people has no emails.
+Sign-in, checked before and after the connection work: dana signs in through
+the Google mock (docs/signin_mock.py) as owner; a PIN sent to /api/login is
+410, signs nobody in and moves signin_pin_refused_removed by one; operator
+person_key=null; GET /api/people is 404 and the signed-in roster has no emails.
 
 The operator passphrase comes from VERIFY_OPERATOR_PASSPHRASE; this script
-never reads an env file. Never :8700. Never prints pins, passphrases, env
-values, keys, or cipher bytes.
+never reads an env file. Never :8700. Never prints passphrases, env values,
+keys, or cipher bytes.
 """
 import json
 import os
@@ -50,6 +52,9 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import signin_mock as sm  # noqa: E402
 
 BASE = os.environ.get("AUTH_BASE", "http://127.0.0.1:8711").rstrip("/")
 if BASE.endswith(":8700"):
@@ -69,10 +74,10 @@ SKILLS_ROOT = (os.environ.get("JARVIS_SKILLS_ROOT") or os.environ.get("VERIFY_SK
 RECONNECT = "Reconnect Google from Settings"
 NOT_CONNECTED_LOG = "google_creds: refused, no tenant connection (reconnect Google)"
 COUNTER_NOT_CONNECTED = "google_creds_not_connected"
-PINS_PATH = pathlib.Path("/opt/jarvis-verify-fixture/SEEDED_PINS.json")
 SCR = pathlib.Path("/tmp/verify-google-connection")
 SCR.mkdir(parents=True, exist_ok=True)
-GENERIC = "That PIN is not right."
+PIN_REMOVED = "PIN sign-in was removed. Sign in with Google or Apple."
+COUNTER_PIN_REFUSED = "signin_pin_refused_removed"
 IDENTITY = pathlib.Path(os.environ.get(
     "JARVIS_IDENTITY_CONFIG",
     "/opt/jarvis-verify-fixture/skills/openclaw-imports/_shared/identity.json",
@@ -95,13 +100,6 @@ ok = []
 def ck(name, cond, extra=""):
     ok.append(bool(cond))
     print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" — {extra}" if extra else ""))
-
-
-def pins():
-    raw = json.loads(PINS_PATH.read_text())
-    if raw and isinstance(next(iter(raw.values())), dict):
-        return {k: v.get("pin") for k, v in raw.items()}
-    return raw
 
 
 def passphrase():
@@ -423,22 +421,39 @@ def mock_connect_flow(jar, email, grant="full"):
     return code, cb, heads, loc, authz
 
 
-def absence(label):
-    print(f"\n── absence ({label}) ─────────────────────────────────")
-    PINS = pins()
-    jar_pin = str(SCR / "dana-pin.jar")
-    pathlib.Path(jar_pin).unlink(missing_ok=True)
-    code, d, _ = curl("/api/login", jar_pin, "POST",
-                      {"person_key": "dana", "pin": PINS["dana"]})
-    ck("dana PIN login still 200, role=owner",
-       code == 200 and d.get("role") == "owner" and d.get("person_key") == "dana",
+def signin(who, jar):
+    """A fresh curl jar holding `who`'s session, got through the Google mock."""
+    pathlib.Path(jar).unlink(missing_ok=True)
+    try:
+        return sm.curl_signin_as(BASE, jar, who)
+    except sm.SignInError as exc:
+        print(f"  sign-in as {who} refused: {exc}")
+        return False
+
+
+def signin_surface(label):
+    print(f"\n── sign-in ({label}) ─────────────────────────────────")
+    jar_dana = str(SCR / "dana.jar")
+    signed = signin("dana", jar_dana)
+    code, d, _ = curl("/api/session", jar_dana)
+    ck("dana signs in through the Google mock, role=owner",
+       signed and code == 200 and isinstance(d, dict)
+       and d.get("role") == "owner" and d.get("person_key") == "dana",
        f"HTTP {code}")
 
-    code, d, _ = curl("/api/login", str(SCR / "bad-pin.jar"), "POST",
+    refused0 = counter(COUNTER_PIN_REFUSED)
+    jar_refused = str(SCR / "pin-refused.jar")
+    pathlib.Path(jar_refused).unlink(missing_ok=True)
+    code, d, _ = curl("/api/login", jar_refused, "POST",
                       {"person_key": "dana", "pin": "zzzz-zzzz-zzzz"})
-    ck("wrong PIN still 401 with the generic message",
-       code == 401 and isinstance(d, dict) and d.get("detail") == GENERIC,
+    ck("a PIN sent to /api/login is 410 with the removal sentence",
+       code == 410 and isinstance(d, dict) and d.get("detail") == PIN_REMOVED,
        f"HTTP {code} {d}")
+    code, _, _ = curl("/api/session", jar_refused)
+    ck("the PIN request signed nobody in (/api/session is 401)", code == 401, f"HTTP {code}")
+    refused1 = counter(COUNTER_PIN_REFUSED)
+    ck(f"{COUNTER_PIN_REFUSED} moved by one for that request",
+       refused1 == refused0 + 1, f"{refused0}→{refused1}")
 
     jar_op = str(SCR / "op.jar")
     pathlib.Path(jar_op).unlink(missing_ok=True)
@@ -448,11 +463,15 @@ def absence(label):
        f"HTTP {code}")
 
     code, d, _ = curl("/api/people")
+    ck("GET /api/people is a JSON 404",
+       code == 404 and isinstance(d, dict) and bool(d.get("detail")), f"HTTP {code}")
+    code, d, _ = curl("/api/team/directory", jar_dana)
     people = (d or {}).get("people") if isinstance(d, dict) else None
     blob = json.dumps(d) if not isinstance(d, str) else d
-    ck("GET /api/people has no @ (no emails)",
-       code == 200 and "@" not in blob, blob[:120])
-    return PINS, jar_pin, jar_op
+    ck("the signed-in roster lists dana and has no @ (no emails)",
+       code == 200 and bool(people) and "dana" in [p.get("person_key") for p in people]
+       and "@" not in blob, blob[:120])
+    return jar_dana, jar_op
 
 
 print("\n── class: connect email is Gmail profile, not id_token ──")
@@ -522,7 +541,7 @@ ck("connected path did not bump google_creds_not_connected",
    f"{r.get('counter_before')}→{r.get('counter_after_credentials')}")
 
 
-PINS, jar_pin, jar_op = absence("PIN and operator still exist")
+jar_dana, jar_op = signin_surface("before the connection work")
 
 print("\n── ledger: google_connection table ──────────────────────")
 tables, n0, public0 = snap_connection()
@@ -530,7 +549,7 @@ ck("google_connection table exists",
    "google_connection" in tables, "present" if "google_connection" in tables else "missing")
 
 # Leave any leftover row from a prior run at 0.
-code, _, _ = curl("/api/google/assistant/disconnect", jar_pin, "POST")
+code, _, _ = curl("/api/google/assistant/disconnect", jar_dana, "POST")
 tables, n_clean, _ = snap_connection()
 print(f"  ledger after cleanup disconnect: rows={n_clean} (was {n0})")
 ck("cleanup leaves google_connection empty",
@@ -538,7 +557,7 @@ ck("cleanup leaves google_connection empty",
 
 print("\n── reconnect: tenant with no stored credentials ─────────")
 c0 = counter(COUNTER_NOT_CONNECTED)
-code, health, _ = curl("/api/health", jar_pin)
+code, health, _ = curl("/api/health", jar_dana)
 c1 = counter(COUNTER_NOT_CONNECTED)
 sh = sheets_check(health)
 ck("/api/health is 503 fail and sheets source=not_connected with 0 rows",
@@ -555,7 +574,7 @@ ck("google_creds_not_connected moved on the refused health read",
    c1 >= c0 + 1, f"{c0}→{c1}")
 
 print("\n── presence: connect start role gates ───────────────────")
-code, _, heads = curl("/api/google/assistant/connect/start", jar_pin)
+code, _, heads = curl("/api/google/assistant/connect/start", jar_dana)
 loc = location(heads)
 ck("connect start as dana (owner) is 302",
    code == 302, f"HTTP {code}")
@@ -566,12 +585,10 @@ ck("connect start Location is the local mock with purpose=connect",
    loc)
 
 jar_omar = str(SCR / "omar.jar")
-pathlib.Path(jar_omar).unlink(missing_ok=True)
-code, _, _ = curl("/api/login", jar_omar, "POST",
-                  {"person_key": "omar", "pin": PINS["omar"]})
+omar_in = signin("omar", jar_omar)
 code, d, _ = curl("/api/google/assistant/connect/start", jar_omar)
-ck("connect start as omar (member) is 403",
-   code == 403, f"HTTP {code}")
+ck("connect start as omar (member, signed in) is 403",
+   omar_in and code == 403, f"signed_in={omar_in} HTTP {code}")
 
 code, d, _ = curl("/api/google/assistant/connect/start", jar_op)
 ck("connect start as operator is 403",
@@ -583,9 +600,7 @@ ck("connect start logged-out is 401",
 
 print("\n── class: mock token JSON has no id_token; profile still works ──")
 jar_tok = str(SCR / "token-canary.jar")
-pathlib.Path(jar_tok).unlink(missing_ok=True)
-code, _, _ = curl("/api/login", jar_tok, "POST",
-                  {"person_key": "dana", "pin": PINS["dana"]})
+ck("dana signs in for the token canary", signin("dana", jar_tok))
 code, cb, _, _, _ = mock_connect_flow(jar_tok, MAILBOX, grant="full")
 ck("token-canary mock authorize redirects to callback",
    code == 302 and cb and "/oauth/callback" in cb, f"HTTP {code}")
@@ -607,9 +622,7 @@ ck("connect mock token still returns access_token for users.getProfile",
 print("\n── presence: partial 4-of-5 grant writes nothing ────────")
 _, n_before_partial, _ = snap_connection()
 jar_partial = str(SCR / "partial.jar")
-pathlib.Path(jar_partial).unlink(missing_ok=True)
-code, _, _ = curl("/api/login", jar_partial, "POST",
-                  {"person_key": "dana", "pin": PINS["dana"]})
+ck("dana signs in for the partial grant", signin("dana", jar_partial))
 code, cb, heads, loc, _ = mock_connect_flow(jar_partial, MAILBOX, grant="partial")
 ck("partial mock authorize redirects to callback",
    code == 302 and cb and "/oauth/callback" in cb, f"HTTP {code}")
@@ -625,9 +638,7 @@ ck("partial 4-of-5 grant leaves google_connection row count unchanged at 0",
 
 print("\n── presence: connect callback without staff cookie ──────")
 jar_nostaff_src = str(SCR / "nostaff-src.jar")
-pathlib.Path(jar_nostaff_src).unlink(missing_ok=True)
-code, _, _ = curl("/api/login", jar_nostaff_src, "POST",
-                  {"person_key": "dana", "pin": PINS["dana"]})
+ck("dana signs in for the no-staff-cookie canary", signin("dana", jar_nostaff_src))
 code, cb, _, _, _ = mock_connect_flow(jar_nostaff_src, MAILBOX, grant="full")
 jar_nostaff = str(SCR / "nostaff.jar")
 jar_without_session(jar_nostaff_src, jar_nostaff)
@@ -647,9 +658,7 @@ log_path = pathlib.Path(APP_LOG) if APP_LOG else None
 log_start = log_path.stat().st_size if log_path and log_path.exists() else 0
 _, n_before_mm, _ = snap_connection()
 jar_mm = str(SCR / "mismatch.jar")
-pathlib.Path(jar_mm).unlink(missing_ok=True)
-code, _, _ = curl("/api/login", jar_mm, "POST",
-                  {"person_key": "dana", "pin": PINS["dana"]})
+ck("dana signs in for the mismatch canary", signin("dana", jar_mm))
 code, cb_mm, _, _, _ = mock_connect_flow(jar_mm, WRONG_MAILBOX, grant="full")
 ck("mismatch mock authorize redirects to callback",
    code == 302 and cb_mm and "/oauth/callback" in cb_mm, f"HTTP {code}")
@@ -685,9 +694,7 @@ ck("mismatch log line names the wrong and expected address",
 print("\n── presence: owner mock-connect 0→1 ─────────────────────")
 _, n_before, _ = snap_connection()
 jar_g = str(SCR / "dana-connect.jar")
-pathlib.Path(jar_g).unlink(missing_ok=True)
-code, _, _ = curl("/api/login", jar_g, "POST",
-                  {"person_key": "dana", "pin": PINS["dana"]})
+ck("dana signs in for the owner connect", signin("dana", jar_g))
 code, cb, _, loc, _ = mock_connect_flow(jar_g, MAILBOX, grant="full")
 ck("full mock authorize redirects to callback",
    code == 302 and cb and "/oauth/callback" in cb, f"HTTP {code}")
@@ -780,7 +787,7 @@ ck("status after disconnect is disconnected",
    and st.get("google_email") is None,
    f"HTTP {code} status={st.get('status') if isinstance(st, dict) else None}")
 
-absence("PIN and operator rerun")
+signin_surface("after the connection work")
 
 print(f"\n{sum(ok)}/{len(ok)} passed")
 sys.exit(0 if all(ok) else 1)

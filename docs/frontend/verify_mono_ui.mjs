@@ -7,6 +7,11 @@
  * viewport, the phone's list-first flow, the dark default and the light switch,
  * a failed send that says so, and a new channel that is exactly one new row.
  *
+ * The sign-in screen is checked as it is drawn: Continue with Google, no PIN
+ * anywhere, and the operator form behind "Operator access", where a wrong
+ * passphrase says so. People then sign in through the sandbox's Google mock
+ * (docs/signin_mock.mjs); the operator types the passphrase into that form.
+ *
  * Run against the sandbox only (its gateway is a dead port, so a sent message
  * fails closed):
  *   node docs/frontend/verify_mono_ui.mjs --base http://127.0.0.1:8711 --pass-file /tmp/vpg-operator.pass
@@ -14,6 +19,7 @@
  */
 import { chromium } from '/usr/local/lib/hermes-agent/node_modules/playwright/index.mjs'
 import { readFileSync, mkdirSync } from 'node:fs'
+import { signIn as googleSignIn } from '../signin_mock.mjs'
 
 const arg = (n, d) => {
   const i = process.argv.indexOf(n)
@@ -25,8 +31,6 @@ if (!/^http:\/\/127\.0\.0\.1:87(1[1-9])$/.test(BASE)) {
   process.exit(2)
 }
 const CANARY = process.argv.includes('--canary')
-const PINS = JSON.parse(readFileSync(arg('--pins', '/opt/jarvis-verify-fixture/SEEDED_PINS.json'), 'utf8'))
-const pinOf = (who) => (typeof PINS[who] === 'object' ? PINS[who].pin : PINS[who])
 const PASS = readFileSync(arg('--pass-file', '/tmp/vpg-operator.pass'), 'utf8').trim()
 const SHOTS = new URL('./mono-shots/', import.meta.url).pathname
 mkdirSync(SHOTS, { recursive: true })
@@ -41,17 +45,21 @@ const DESKTOP = { width: 1280, height: 800 }
 const PHONE = { width: 390, height: 844 }
 
 async function signIn(page, who) {
-  await page.goto(BASE, { waitUntil: 'networkidle' })
+  const answered = page.waitForResponse((r) => r.url().endsWith('/api/session') && r.status() === 200, { timeout: 15000 })
+  // Awaited below; a failure before then must not also surface as an unhandled rejection.
+  answered.catch(() => {})
   if (who === 'operator') {
+    await page.goto(BASE, { waitUntil: 'networkidle' })
     await page.getByRole('button', { name: 'Operator access' }).click()
     await page.getByPlaceholder('Operator passphrase').fill(PASS)
+    await page.getByRole('button', { name: 'Continue', exact: true }).click()
   } else {
-    await page.getByRole('button', { name: 'Sign in with PIN' }).click()
-    await page.getByRole('list', { name: 'Who is signing in' }).getByRole('button', { name: new RegExp(who, 'i') }).click()
-    await page.getByPlaceholder('PIN').fill(pinOf(who))
+    const seen = await googleSignIn(page.context(), BASE, who)
+    if (seen !== who) throw new Error(`sign-in ${who}: the app sees ${seen}`)
+    // The cookie is in the context; the app asks /api/session as it loads.
+    await page.goto(BASE, { waitUntil: 'networkidle' })
   }
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
-  await page.waitForResponse((r) => r.url().endsWith('/api/session') && r.status() === 200, { timeout: 8000 })
+  await answered
   await page.waitForTimeout(1200)
 }
 
@@ -226,20 +234,42 @@ async function chat(browser, who) {
   await ctx.close()
 }
 
-async function wrongPin(browser) {
+async function signInScreen(browser) {
   const ctx = await browser.newContext({ viewport: DESKTOP })
   const page = await ctx.newPage()
   await page.goto(BASE, { waitUntil: 'networkidle' })
   console.log('\nsign-in')
   await page.screenshot({ path: `${SHOTS}signin.png` })
-  await page.getByRole('button', { name: 'Sign in with PIN' }).click()
-  await page.getByRole('list', { name: 'Who is signing in' }).getByRole('button', { name: /tester/i }).click()
-  await page.getByPlaceholder('PIN').fill('aaaa-bbbb-cccc')
+  const google = page.getByRole('button', { name: 'Continue with Google', exact: true })
+  const field = page.getByPlaceholder('Operator passphrase')
+  ck('the screen offers Continue with Google', (await google.count()) === 1)
+  ck(
+    '   and no PIN: no PIN link, no list of people to pick, no PIN field',
+    (await page.getByRole('button', { name: /PIN/ }).count()) === 0 &&
+      (await page.getByRole('list', { name: 'Who is signing in' }).count()) === 0 &&
+      (await page.getByPlaceholder('PIN', { exact: true }).count()) === 0,
+  )
+  ck('   and no passphrase field until Operator access is asked for', (await field.count()) === 0)
+  await page.getByRole('button', { name: 'Operator access', exact: true }).click()
+  ck(
+    'Operator access opens the passphrase form, with a way back and no Google button',
+    (await field.count()) === 1 && (await page.getByRole('button', { name: 'Back to sign in', exact: true }).count()) === 1 && (await google.count()) === 0,
+  )
+  ck('   under its own subtitle', (await page.getByText('Operator access — for support and recovery.').count()) === 1)
+  await field.fill('not-the-passphrase')
   await page.getByRole('button', { name: 'Continue', exact: true }).click()
   await page.waitForTimeout(1200)
-  ck('a wrong PIN says so', (await page.getByText('That PIN is not right.').count()) === 1)
-  ck('   and clears the field', (await page.getByPlaceholder('PIN').inputValue()) === '')
-  await page.screenshot({ path: `${SHOTS}signin-wrong-pin.png` })
+  const said = (await page.getByRole('alert').allTextContents()).join(' | ')
+  ck('a wrong passphrase says so', /passphrase/i.test(said), said)
+  ck('   and clears the field', (await field.inputValue()) === '')
+  const status = await page.evaluate(() => fetch('/api/session', { credentials: 'include' }).then((r) => r.status))
+  ck('   and signs nobody in (/api/session is 401)', status === 401, String(status))
+  await page.screenshot({ path: `${SHOTS}signin-wrong-passphrase.png` })
+  await page.getByRole('button', { name: 'Back to sign in', exact: true }).click()
+  ck('Back to sign in returns to Continue with Google', (await google.count()) === 1 && (await field.count()) === 0)
+  // The canary for every Google sign-in below: the mock does not sign in an address nobody holds.
+  const stranger = await googleSignIn(ctx, BASE, { email: `stranger-${Date.now()}@testco.example.com` })
+  ck('a Google account nobody added is not signed in', stranger === null, String(stranger))
   await ctx.close()
 }
 
@@ -249,7 +279,7 @@ try {
     console.log('CANARY: expecting the operator to see Settings and a composer')
     await desktop(browser, 'operator')
   } else {
-    await wrongPin(browser)
+    await signInScreen(browser)
     for (const who of ['dana', 'priya', 'omar', 'tester', 'operator']) await desktop(browser, who)
     await phone(browser, 'dana')
     await chat(browser, 'dana')

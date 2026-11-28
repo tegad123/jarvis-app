@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """How the tenant agent talks and what it claims, on a real tenant.
 
-Signs in as a person and chats through the tenant's app (public address with
-the Access service token, or loopback), one fresh thread per scenario, and
+Borrows a person's session and chats through the tenant's app (public address
+with the Access service token, or loopback), one fresh thread per scenario, and
 checks each reply against the ledger, not against the model's own account:
 
   capabilities  "What can you do for me right now?"
@@ -33,8 +33,18 @@ events); only their length is.
 Every reply: none of the banned technical words, no URL, every step the
 person saw is a plain label. Prints each question and answer.
 
+The proof has no way to sign anyone in; it uses the person's own session.
+To make the session file: sign in to the tenant with Google in a browser as
+that person (the owner, unless --person says otherwise), copy the value of
+the jarvis_session cookie (browser developer tools, under Cookies) into a
+file, and chmod 600 it. The proof refuses a
+missing file, one that group or others can read, and a session the app does
+not answer as that person. The value is never printed. It stops working when
+the session expires or that browser signs out; make a new file then, and
+delete it when the proof is done.
+
     /opt/jarvis/venv/bin/python docs/model/verify_agent_behaviour.py --slug tega \\
-        --pin-file /root/onboarding/tega-owner-pin.txt [--url https://tega.yamin.io \\
+        --session-file /root/onboarding/tega-owner-session.txt [--url https://tega.yamin.io \\
         --access-token-file /root/onboarding/cf-access-verify-token.txt] [--only hold]
 """
 import argparse
@@ -116,10 +126,9 @@ class Tenant:
                            a.access_token_file.read_text().splitlines() if ln.strip()][:2]
             headers = {"CF-Access-Client-Id": cid, "CF-Access-Client-Secret": secret}
         self.c = httpx.Client(base_url=base, headers=headers, timeout=a.timeout, follow_redirects=False)
-        r = self.c.post("/api/login", json={"person_key": a.person, "pin": vtc.pin_from(a.pin_file)})
-        check(f"{a.person} signs in at {base} (HTTP {r.status_code})", r.status_code == 200)
-        self.c.headers["cookie"] = "; ".join(f"{k}={v}" for k, v in r.cookies.items())
-        self.c.cookies.clear()
+        who = vtc.use_session(self.c, a.session_file, a.person, role="owner" if a.person == "owner" else None)
+        check(f"the app at {base} answers the session as {who.get('person_key')}, role {who.get('role')}",
+              who.get("person_key") == a.person)
         self.dbname = f"jarvis_{a.slug}"
         self.live = re.search(r"^sentinel_mode:\s*enforce\b",
                               (Path(__file__).resolve().parents[2] / "docs" / "tenants" / f"{a.slug}.yaml").read_text(),
@@ -308,7 +317,8 @@ def hold(t: Tenant):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--slug", required=True)
-    ap.add_argument("--pin-file", type=Path, required=True)
+    ap.add_argument("--session-file", type=Path, required=True,
+                    help="chmod-600 file holding the person's jarvis_session cookie value")
     ap.add_argument("--person", default="owner")
     ap.add_argument("--url")
     ap.add_argument("--access-token-file", type=Path)

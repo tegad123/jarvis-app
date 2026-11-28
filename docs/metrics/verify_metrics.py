@@ -10,7 +10,9 @@ value when a row can be read instead.
 
 Runs inside the docs/tasks/env.py box: every store, the feed and sweeps.db
 live under BOX; the live tenant and testco's real state are never touched.
-The role check hits the verify sandbox (docs/tasks/tasks_sandbox.sh) on :8711.
+The role check hits the verify sandbox (docs/tasks/tasks_sandbox.sh) on :8711;
+people sign in there through its Google mock (docs/signin_mock.py), the
+operator with VERIFY_OPERATOR_PASSPHRASE.
 
 Run:  /opt/jarvis/venv/bin/python docs/metrics/verify_metrics.py [-v] [--no-live]
 """
@@ -28,6 +30,13 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tasks"))
 import env  # noqa: E402
+# docs/ holds folders named like modules (metrics, leads, tasks, sweeps), and
+# this suite imports app and skill code in-process: docs/ comes off the path
+# again so none of them can answer an import.
+_DOCS = str(pathlib.Path(__file__).resolve().parents[1])
+sys.path.insert(0, _DOCS)
+import signin_mock as sm  # noqa: E402
+sys.path.remove(_DOCS)
 
 env.apply()
 os.environ["HERMES_HOME"] = str(env.BOX)          # sweeps.db and the outbox live under the home
@@ -359,9 +368,6 @@ ck("gate in-process: owner 200 · admin 200 · operator 200 · member 403",
     (("owner", "dana"), ("admin", "priya"), ("operator", None), ("member", "omar"))] == [200, 200, 200, 403])
 
 if LIVE:
-    PINS = json.loads(pathlib.Path("/opt/jarvis-verify-fixture/SEEDED_PINS.json").read_text())
-    if isinstance(next(iter(PINS.values())), dict):
-        PINS = {k: v.get("pin") for k, v in PINS.items()}
     passphrase = os.environ.get("VERIFY_OPERATOR_PASSPHRASE", "")
     ck("live: VERIFY_OPERATOR_PASSPHRASE is set (value never printed)", bool(passphrase))
     jars = pathlib.Path(tempfile.mkdtemp(prefix="metrics-jars-"))
@@ -375,9 +381,14 @@ if LIVE:
         return int(code or 0), data
     def login(who):
         jar = str(jars / f"{who}.jar")
-        body = {"passphrase": passphrase} if who == "operator" else {"person_key": who, "pin": PINS[who]}
-        code, d = call("/api/login", "POST", body, jar)
-        return jar if d.get("ok") else None
+        if who == "operator":
+            code, d = call("/api/login", "POST", {"passphrase": passphrase}, jar)
+            return jar if d.get("ok") else None
+        try:
+            return jar if sm.curl_signin_as(BASE, jar, who) else None
+        except sm.SignInError as exc:
+            print(f"  sign-in as {who} refused: {exc}")
+            return None
     code, _ = call("/api/health/summary")
     ck("live: unauthenticated → 401", code == 401, str(code))
     expect = {"dana": 200, "priya": 200, "omar": 403, "operator": 200}

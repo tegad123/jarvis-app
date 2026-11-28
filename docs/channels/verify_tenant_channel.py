@@ -13,7 +13,17 @@ reading the channel:
     channel's context could have given it;
   - nothing left Jarvis (no executed audit rows).
 
-    python3 docs/channels/verify_tenant_channel.py --pin-file /root/onboarding/isocheck-owner-pin.txt
+The proof has no way to sign anyone in; it uses the person's own session.
+To make the session file: sign in to the tenant with Google in a browser as
+that person (the owner, unless --person says otherwise), copy the value of
+the jarvis_session cookie (browser developer tools, under Cookies) into a
+file, and chmod 600 it. The proof refuses a
+missing file, one that group or others can read, and a session the app does
+not answer as that person. The value is never printed. It stops working when
+the session expires or that browser signs out; make a new file then, and
+delete it when the proof is done.
+
+    python3 docs/channels/verify_tenant_channel.py --session-file /root/onboarding/isocheck-owner-session.txt
 """
 import argparse
 import json
@@ -27,7 +37,7 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "model"))
-from verify_tenant_chat import executed, pin_from, runtime, usage  # noqa: E402
+from verify_tenant_chat import executed, runtime, usage, use_session  # noqa: E402
 
 PASS = FAIL = 0
 
@@ -54,7 +64,8 @@ def post(c, tid, text):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--slug", default="isocheck")
-    ap.add_argument("--pin-file", required=True, type=Path)
+    ap.add_argument("--session-file", required=True, type=Path,
+                    help="chmod-600 file holding the person's jarvis_session cookie value")
     ap.add_argument("--person", default="owner")
     ap.add_argument("--timeout", type=float, default=240)
     a = ap.parse_args()
@@ -72,10 +83,9 @@ def main() -> int:
     print(f"tenant {a.slug}: app {base}, agent model {model}, ledger {dbname}")
 
     c = httpx.Client(base_url=base, timeout=a.timeout)
-    r = c.post("/api/login", json={"person_key": a.person, "pin": pin_from(a.pin_file)})
-    check(f"{a.person} signs in (HTTP {r.status_code})", r.status_code == 200)
-    c.headers["cookie"] = "; ".join(f"{k}={v}" for k, v in r.cookies.items())
-    c.cookies.clear()
+    who = use_session(c, a.session_file, a.person, role="owner" if a.person == "owner" else None)
+    check(f"the tenant app answers the session as {who.get('person_key')}, role {who.get('role')}",
+          who.get("person_key") == a.person)
     r = c.post("/api/threads", json={"name": f"verify-channel-{random.randint(1000, 9999)}"})
     tid = ((r.json() if r.status_code == 201 else {}).get("thread") or {}).get("thread_id")
     check(f"a fresh channel (HTTP {r.status_code})", bool(tid))

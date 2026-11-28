@@ -22,11 +22,17 @@ decides to run the task-manager skill. Asserted on outcomes, never wording:
     exactly as it began (real tenants keep only real tasks). --keep-task is
     the canary for that check.
 
-The owner PIN is read from a root-only file (accounts_cli set-pin output) and
-never printed.
+The proof borrows the owner's own session; it has no way to sign anyone in.
+To make the session file: sign in to the tenant with Google in a browser as
+the owner, copy the value of the jarvis_session cookie (browser developer
+tools, under Cookies) into a file, and chmod 600 it. The proof refuses a
+missing file, one that group or others can read, and a session the app does
+not answer as that person. The value is never printed. It stops working when
+the session expires or that browser signs out; make a new file then, and
+delete it when the proof is done.
 
     python3 docs/model/verify_tenant_chat.py --slug isocheck \
-        --pin-file /root/onboarding/isocheck-owner-pin.txt [--tasks-db PATH] [--pg-db NAME]
+        --session-file /root/onboarding/isocheck-owner-session.txt [--tasks-db PATH] [--pg-db NAME]
 
 --url sends the chat through a public address (e.g. https://tega.yamin.io)
 instead of the loopback port; --access-token-file holds a Cloudflare Access
@@ -48,6 +54,7 @@ import os
 import random
 import re
 import sqlite3
+import stat
 import sys
 import time
 from pathlib import Path
@@ -70,12 +77,57 @@ def runtime(slug: str) -> dict:
     return json.loads(Path(f"/opt/{slug}/skills/openclaw-imports/_shared/runtime.json").read_text())
 
 
-def pin_from(path: Path) -> str:
-    text = path.read_text()
-    m = re.search(r"PIN FOR \S+ .*?\n\s*\n\s+(\S+)\s*\n", text, re.S)
-    if not m:
-        sys.exit(f"no PIN found in {path} (expected accounts_cli set-pin output)")
-    return m.group(1)
+COOKIE_NAME = "jarvis_session"
+
+
+def session_cookie_from(path: Path) -> str:
+    """The jarvis_session cookie value kept in a private file.
+
+    Refuses a missing file, one that is not a plain file, one another user
+    owns, and one that group or others can open. The value is returned, never
+    printed."""
+    try:
+        st = path.stat()
+    except OSError:
+        sys.exit(f"REFUSING: no session file at {path}")
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(f"REFUSING: {path} is not a plain file")
+    if st.st_uid != os.geteuid():
+        sys.exit(f"REFUSING: {path} belongs to another user")
+    if st.st_mode & 0o077:
+        sys.exit(f"REFUSING: {path} is open to group or others (mode {oct(st.st_mode & 0o777)}); chmod 600 it")
+    value = path.read_text().strip()
+    if value.startswith(COOKIE_NAME + "="):
+        value = value[len(COOKIE_NAME) + 1:]
+    value = value.strip().strip('"')
+    if not value or ";" in value or any(ch.isspace() for ch in value):
+        sys.exit(f"REFUSING: {path} does not hold exactly one cookie value")
+    return value
+
+
+def use_session(c: httpx.Client, path: Path, person: str, role: str | None = None) -> dict:
+    """Put the file's session on the client and ask the app whose it is.
+
+    Refuses unless GET /api/session answers 200 as `person` (and with `role`,
+    when one is given). Returns the app's answer."""
+    c.headers["cookie"] = f"{COOKIE_NAME}={session_cookie_from(path)}"
+    c.cookies.clear()
+    r = c.get("/api/session")
+    c.cookies.clear()
+    if r.status_code != 200:
+        sys.exit(f"REFUSING: the app does not accept the session in {path} (HTTP {r.status_code}). It has "
+                 "expired or was signed out: sign in with Google again and save the new cookie value.")
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        sys.exit(f"REFUSING: GET /api/session did not answer with the app's JSON (HTTP {r.status_code})")
+    if body.get("person_key") != person:
+        sys.exit(f"REFUSING: the session in {path} is {body.get('person_key')!r}, not {person!r}")
+    if role and body.get("role") != role:
+        sys.exit(f"REFUSING: the session in {path} has role {body.get('role')!r}; this proof needs {role!r}")
+    return body
 
 
 def chat_rows(db: Path) -> list[dict]:
@@ -116,7 +168,8 @@ def executed(dbname: str) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--slug", required=True)
-    ap.add_argument("--pin-file", required=True, type=Path)
+    ap.add_argument("--session-file", required=True, type=Path,
+                    help="chmod-600 file holding the person's jarvis_session cookie value")
     ap.add_argument("--person", default="owner")
     ap.add_argument("--tasks-db", type=Path, default=None)
     ap.add_argument("--keep-task", action="store_true", help="canary: leave the proof's task behind")
@@ -177,10 +230,9 @@ def main() -> int:
             and r.json().get("service") == "jarvis-app"
         check(f"the public address reaches the tenant app's API, not an Access login or the web page "
               f"(HTTP {r.status_code}, {r.headers.get('content-type', '')})", is_app)
-    r = c.post("/api/login", json={"person_key": a.person, "pin": pin_from(a.pin_file)})
-    check(f"owner signs in to the tenant app (HTTP {r.status_code})", r.status_code == 200)
-    c.headers["cookie"] = "; ".join(f"{k}={v}" for k, v in r.cookies.items())
-    c.cookies.clear()
+    who = use_session(c, a.session_file, a.person, role="owner" if a.person == "owner" else None)
+    check(f"the tenant app answers the session as {who.get('person_key')}, role {who.get('role')}",
+          who.get("person_key") == a.person)
     r = c.post("/api/threads", json={"name": f"verify-chat-{os.urandom(3).hex()}"})
     tid = ((r.json() if r.status_code == 201 else {}).get("thread") or {}).get("thread_id")
     check(f"a fresh thread to talk in (HTTP {r.status_code})", bool(tid))

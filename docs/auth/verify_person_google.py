@@ -28,7 +28,10 @@ under test here):
 --canary breaks the person filter in the child (everyone gets dana's grant):
 omar's read must then FAIL.
 
-Never :8700. Never prints PINs or tokens.
+People sign in through the sandbox's Google mock (docs/signin_mock.py), by
+the address on their account in the sandbox's accounts database.
+
+Never :8700. Never prints tokens.
 """
 import json
 import os
@@ -38,13 +41,14 @@ import subprocess
 import sys
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import signin_mock as sm  # noqa: E402
+
 BASE = os.environ.get("AUTH_BASE", "http://127.0.0.1:8711").rstrip("/")
 if BASE.endswith(":8700") or BASE.endswith(":8710"):
     sys.exit("REFUSING: live or testco port")
 SB = pathlib.Path(os.environ.get("TASKS_SANDBOX", "/tmp/claude-0/-root/tasks-sandbox"))
 ACCOUNTS = pathlib.Path(os.environ.get("JARVIS_ACCOUNTS_DB", str(SB / "accounts.db")))
-PINS = json.loads(pathlib.Path("/opt/jarvis-verify-fixture/SEEDED_PINS.json").read_text())
-PINS = {k: (v.get("pin") if isinstance(v, dict) else v) for k, v in PINS.items()}
 APP_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCR = pathlib.Path("/tmp/verify-person-google")
 SCR.mkdir(parents=True, exist_ok=True)
@@ -109,8 +113,14 @@ def rows():
 def login(who):
     jar = str(SCR / f"{who}.jar")
     pathlib.Path(jar).unlink(missing_ok=True)
-    code, d, _ = curl("/api/login", jar, "POST", {"person_key": who, "pin": PINS[who]})
-    ck(f"{who} signs in (HTTP {code}, role {d.get('role') if isinstance(d, dict) else None})", code == 200)
+    try:
+        sm.curl_signin(BASE, jar, sm.email_of(who, db=str(ACCOUNTS)))
+    except sm.SignInError as exc:
+        print(f"  sign-in as {who} refused: {exc}")
+    code, d, _ = curl("/api/session", jar)
+    d = d if isinstance(d, dict) else {}
+    ck(f"{who} signs in with Google (HTTP {code}, role {d.get('role')})",
+       code == 200 and d.get("person_key") == who)
     return jar
 
 

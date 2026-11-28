@@ -11,6 +11,10 @@ Every rule is driven over HTTP and read back from the ledger: threads.db
 (messages, thread_reads, channel_settings, counters). Each refusal has a
 presence twin, and the context trim has a canary that makes it fire.
 
+People sign in through the sandbox's Google mock (docs/signin_mock.py), by
+the address on their account in this sandbox's accounts.db; the operator
+signs in with VERIFY_OPERATOR_PASSPHRASE.
+
 Usage:
   python3 docs/channels/verify_channels.py [-v]
   (VERIFY_APP_ROOT / VERIFY_SKILLS_ROOT as for the gate; never live)
@@ -31,10 +35,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import signin_mock as sm  # noqa: E402
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", type=int, default=int(os.environ.get("CHANNELS_PORT", "8713")))
 ap.add_argument("--box", default=os.environ.get("CHANNELS_SANDBOX", "/tmp/claude-0/-root/channels-sandbox"))
-ap.add_argument("--pins", default="/opt/jarvis-verify-fixture/SEEDED_PINS.json")
 ap.add_argument("--keep", action="store_true", help="leave the sandbox running afterwards")
 ap.add_argument("-v", "--verbose", action="store_true")
 args = ap.parse_args()
@@ -47,10 +53,9 @@ if str(APP).startswith("/root/jarvis-app"):
 BASE = f"http://127.0.0.1:{args.port}"
 BOX = pathlib.Path(args.box)
 THREADS = BOX / "threads.db"
+ACCOUNTS = BOX / "accounts.db"
 RUN = secrets.token_hex(3)
 PY = os.environ.get("VERIFY_PYTHON", "/opt/jarvis/venv/bin/python")
-PINS = json.loads(pathlib.Path(args.pins).read_text())
-PINS = {k: (v.get("pin") if isinstance(v, dict) else v) for k, v in PINS.items()}
 
 ok, skipped = [], []
 
@@ -155,11 +160,18 @@ def counter(name):
 
 def login(who):
     c = httpx.Client(base_url=BASE, timeout=30)
-    body = {"passphrase": os.environ["VERIFY_OPERATOR_PASSPHRASE"]} if who == "operator" \
-        else {"person_key": who, "pin": PINS[who]}
-    r = c.post("/api/login", json=body)
-    if r.status_code != 200 or not r.json().get("ok"):
-        sys.exit(f"login {who} failed: HTTP {r.status_code}")
+    if who == "operator":
+        r = c.post("/api/login", json={"passphrase": os.environ["VERIFY_OPERATOR_PASSPHRASE"]})
+        if r.status_code != 200 or not r.json().get("ok"):
+            sys.exit(f"login {who} failed: HTTP {r.status_code}")
+        return c
+    try:
+        sm.google_signin(c, sm.email_of(who, db=str(ACCOUNTS)))
+    except sm.SignInError as exc:
+        sys.exit(f"sign-in as {who} failed: {exc}")
+    seen = sm.signed_in(c)
+    if seen != who:
+        sys.exit(f"sign-in as {who} failed: the app sees {seen}")
     return c
 
 
@@ -401,14 +413,20 @@ try:
     email = f"newhire-{RUN}@testco.example.com"
     r = J["dana"].post("/api/team/invite", json={"name": f"Newhire {RUN}", "email": email, "role": "member"})
     if r.status_code != 201:
-        skip("an invited person (no PIN) can be added to a channel", f"invite returned {r.status_code}: {r.text[:120]}")
+        skip("an invited person is in the directory, signs in with Google and can be added",
+             f"invite returned {r.status_code}: {r.text[:120]}")
     else:
         key = r.json()["person"]["person_key"]
         in_dir = key in {p["person_key"] for p in J["omar"].get("/api/team/directory").json()["people"]}
-        in_picker = key in {p["person_key"] for p in httpx.get(f"{BASE}/api/people").json()["people"]}
+        newhire = httpx.Client(base_url=BASE, timeout=30)
+        sm.google_signin(newhire, email)
+        seen = sm.signed_in(newhire)
         code = J["dana"].post(f"/api/threads/{ch}/members", json={"person_key": key}).status_code
-        ck("an invited person (no PIN) is in the directory, not the sign-in picker, and can be added",
-           in_dir and not in_picker and code == 201, f"dir {in_dir} picker {in_picker} add {code}")
+        ck("an invited person is in the directory, signs in with Google by the invited address, and can be added",
+           in_dir and seen == key and code == 201, f"dir {in_dir} signed in as {seen} add {code}")
+    gone = httpx.get(f"{BASE}/api/people").status_code
+    ck("the roster is for people signed in: /api/people is 404, the directory is 401 without a session",
+       gone == 404 and httpx.get(f"{BASE}/api/team/directory").status_code == 401, f"/api/people {gone}")
 
     print("\n── 12. the direct line is unchanged ──────────────────────────────")
     direct = next(t for t in J["omar"].get("/api/threads").json()["threads"] if t["is_direct"])["thread_id"]

@@ -100,16 +100,25 @@ except the data module `seed/fixture_cast.py`.
 
 ## 4. Authenticate
 
-`POST /api/login` (`app/main.py`, `app/auth.py`), cookie jar, no `Authorization` header.
+Cookie jar, no `Authorization` header. There is no PIN: `POST /api/login`
+with `person_key` or `pin` answers 410, and so does `POST /api/app/login`.
 
-| Path | Body |
-|------|------|
-| Person | `{"person_key": "<key>", "pin": "<pin>"}` — pins in `/opt/jarvis-verify-fixture/SEEDED_PINS.json` |
-| Operator | `{"passphrase": "<secret>"}` — `APP_PASSPHRASE` from the fixture `.env` (or `VERIFY_OPERATOR_PASSPHRASE`, which the sandbox passes through) |
+| Who | How |
+|-----|-----|
+| Person | Google, through the app's own mock of it. The sandbox runs with `APP_GOOGLE_OAUTH_MOCK=1`; `docs/signin_mock.py` walks the round trip: `google_signin(client, email)` in Python, `python3 docs/signin_mock.py cookie http://127.0.0.1:8711 <person_key>` from a shell, `docs/signin_mock.mjs` in Playwright. The person's address is read from the sandbox accounts database (`email_of`). |
+| Operator | `POST /api/login` with `{"passphrase": "<secret>"}` — `APP_PASSPHRASE` from the fixture `.env` (or `VERIFY_OPERATOR_PASSPHRASE`, which the sandbox passes through) |
+
+The mock exists only where `APP_GOOGLE_OAUTH_MOCK=1` is set. A stamped
+tenant's start-up check refuses that setting, so none of this can sign anyone
+in to a real tenant. A host proof that needs a person's session on a real
+tenant takes `--session-file` (a chmod-600 file with that person's
+`jarvis_session` cookie, from their own Google sign-in in a browser).
 
 People: **dana** (owner), **priya** (admin), **omar** (member), **tester**
 (member). Named operator **bao** is in `APP_OPERATOR_PASSPHRASES`. Never print
-a pin or passphrase, even throwaway ones; read key names only.
+a passphrase or a session cookie, even throwaway ones; read key names only.
+`/opt/jarvis-verify-fixture/SEEDED_PINS.json` is left over from PIN sign-in
+and nothing reads it.
 
 ## 5. Feature map
 

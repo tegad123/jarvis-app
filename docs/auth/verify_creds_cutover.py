@@ -15,9 +15,11 @@ HTTP AUTH_BASE (default :8711, the verify sandbox; mock tokens, no real Google):
   - rerun verify_google_connection.py from this checkout; exit 0 and N/N
 
 JARVIS_SKILLS_ROOT / JARVIS_IDENTITY_CONFIG / JARVIS_THREADS_DB select the tree
-and ledger under test; the app is this checkout. The operator passphrase comes
-from VERIFY_OPERATOR_PASSPHRASE; no env file is read. Never :8700. Never prints
-pins, keys, cipher, or token bytes.
+and ledger under test; the app is this checkout. dana signs in through the
+Google mock (docs/signin_mock.py); her address is read from
+VERIFY_HTTP_ACCOUNTS_DB, else the sandbox's accounts.db. The operator
+passphrase comes from VERIFY_OPERATOR_PASSPHRASE; no env file is read. Never
+:8700. Never prints passphrases, keys, cipher, or token bytes.
 """
 import io
 import json
@@ -70,6 +72,12 @@ os.environ["APP_GOOGLE_OAUTH_MOCK"] = "1"
 
 sys.path.insert(0, str(APP_ROOT))
 sys.path.insert(0, str(SKILLS_SHARED))
+# docs/ holds folders named like modules (auth, broker, leads), and this suite
+# imports app and skill code in-process: docs/ comes off the path again so
+# none of them can answer an import.
+sys.path.insert(0, str(APP_ROOT / "docs"))
+import signin_mock as sm  # noqa: E402
+sys.path.remove(str(APP_ROOT / "docs"))
 
 ok = []
 
@@ -306,18 +314,14 @@ if BASE.endswith(":8700"):
 
 HOME = pathlib.Path("/opt/jarvis-verify-fixture/hermes")
 LIVE_THREADS = pathlib.Path(HTTP_THREADS or HOME / "state" / "jarvis_threads.db")
-PINS_PATH = pathlib.Path("/opt/jarvis-verify-fixture/SEEDED_PINS.json")
+# This process's JARVIS_ACCOUNTS_DB is the boxed scratch database, so the
+# running app's accounts are named separately.
+HTTP_ACCOUNTS = os.environ.get("VERIFY_HTTP_ACCOUNTS_DB") or sm.SANDBOX_ACCOUNTS_DB
 SCR = pathlib.Path("/tmp/verify-creds-cutover")
 SCR.mkdir(parents=True, exist_ok=True)
 MAILBOX = (json.loads(IDN.read_text()).get("assistant_address") or "").strip()
-GENERIC = "That PIN is not right."
-
-
-def pins():
-    raw = json.loads(PINS_PATH.read_text())
-    if raw and isinstance(next(iter(raw.values())), dict):
-        return {k: v.get("pin") for k, v in raw.items()}
-    return raw
+PIN_REMOVED = "PIN sign-in was removed. Sign in with Google or Apple."
+COUNTER_PIN_REFUSED = "signin_pin_refused_removed"
 
 
 def passphrase():
@@ -402,13 +406,17 @@ def mock_connect_flow(jar, email, grant="full"):
 
 
 print(f"\n── HTTP {BASE} mock resolution ─────────────────────────────")
-PINS = pins()
 jar = str(SCR / "dana.jar")
 pathlib.Path(jar).unlink(missing_ok=True)
-code, d, _ = curl("/api/login", jar, "POST",
-                  {"person_key": "dana", "pin": PINS["dana"]})
-ck("dana PIN login for live cutover",
-   code == 200 and d.get("person_key") == "dana" and d.get("role") == "owner",
+try:
+    signed = sm.curl_signin(BASE, jar, sm.email_of("dana", db=HTTP_ACCOUNTS))
+except sm.SignInError as exc:
+    print(f"  sign-in as dana refused: {exc}")
+    signed = False
+code, d, _ = curl("/api/session", jar)
+ck("dana signs in through the Google mock, role=owner",
+   signed and code == 200 and isinstance(d, dict)
+   and d.get("person_key") == "dana" and d.get("role") == "owner",
    f"HTTP {code}")
 
 curl("/api/google/assistant/disconnect", jar, "POST")
@@ -455,17 +463,25 @@ ck("not-connected counter moved after disconnect health",
    c_after >= c_before + 1,
    f"{c_before}→{c_after}")
 
-print("\n── absence: PIN and operator (live) ───────────────────────")
-code, d, _ = curl("/api/login", str(SCR / "dana-pin.jar"), "POST",
-                  {"person_key": "dana", "pin": PINS["dana"]})
-ck("dana PIN login still 200, role=owner",
-   code == 200 and d.get("role") == "owner" and d.get("person_key") == "dana",
+print("\n── sign-in beside the connection: a PIN is refused, operator stays ──")
+code, d, _ = curl("/api/session", jar)
+ck("dana's Google session is still good after connect and disconnect",
+   code == 200 and isinstance(d, dict)
+   and d.get("role") == "owner" and d.get("person_key") == "dana",
    f"HTTP {code}")
-code, d, _ = curl("/api/login", str(SCR / "bad-pin.jar"), "POST",
+refused0 = live_counter(COUNTER_PIN_REFUSED)
+jar_refused = str(SCR / "pin-refused.jar")
+pathlib.Path(jar_refused).unlink(missing_ok=True)
+code, d, _ = curl("/api/login", jar_refused, "POST",
                   {"person_key": "dana", "pin": "zzzz-zzzz-zzzz"})
-ck("wrong PIN still 401 with the generic message",
-   code == 401 and isinstance(d, dict) and d.get("detail") == GENERIC,
+ck("a PIN sent to /api/login is 410 with the removal sentence",
+   code == 410 and isinstance(d, dict) and d.get("detail") == PIN_REMOVED,
    f"HTTP {code}")
+code, _, _ = curl("/api/session", jar_refused)
+ck("the PIN request signed nobody in (/api/session is 401)", code == 401, f"HTTP {code}")
+refused1 = live_counter(COUNTER_PIN_REFUSED)
+ck(f"{COUNTER_PIN_REFUSED} moved by one for that request",
+   refused1 == refused0 + 1, f"{refused0}→{refused1}")
 jar_op = str(SCR / "op.jar")
 pathlib.Path(jar_op).unlink(missing_ok=True)
 code, d, _ = curl("/api/login", jar_op, "POST", {"passphrase": passphrase()})

@@ -10,6 +10,10 @@ what actually happened.
 THE UI IS NEVER INVOLVED. Every 403 below is a crafted request — no button was
 hidden, because a hidden button is a courtesy and this suite tests the control.
 
+People sign in through the sandbox's Google mock (docs/signin_mock.py), by the
+address on their account in the sandbox's accounts database; the operator
+signs in with VERIFY_OPERATOR_PASSPHRASE.
+
 Usage:
   docs/tasks/tasks_sandbox.sh start
   python3 docs/tasks/verify_tasks_api.py [--base http://127.0.0.1:8711] [-v]
@@ -30,7 +34,9 @@ ap.add_argument("--tasks-db", default=os.environ.get(
     "TASKS_DB", "/tmp/claude-0/-root/tasks-sandbox/tasks.db"))
 ap.add_argument("--feed", default=os.environ.get(
     "TASKS_FEED", "/tmp/claude-0/-root/tasks-sandbox/feed.jsonl"))
-ap.add_argument("--pins", default="/opt/jarvis-verify-fixture/SEEDED_PINS.json")
+ap.add_argument("--accounts-db", default=None,
+                help="the sandbox's accounts database (default: VERIFY_HTTP_ACCOUNTS_DB, "
+                     "JARVIS_ACCOUNTS_DB, then the tasks sandbox's)")
 ap.add_argument("-v", "--verbose", action="store_true")
 args = ap.parse_args()
 
@@ -42,7 +48,7 @@ JARDIR = pathlib.Path("/tmp/tasks-jars"); JARDIR.mkdir(exist_ok=True)
 # The live tenant is never a target. A suite that writes tasks needs a
 # disposable one, and :8700 is the customer's.
 if BASE.endswith(":8700"):
-    sys.exit("REFUSING: :8700 is the live tenant. Point this at the sandbox or testco.")
+    sys.exit("REFUSING: :8700 is the live tenant. Point this at the sandbox.")
 
 sys.path.insert(0, os.path.join(os.environ.get("VERIFY_SKILLS_ROOT")
                                 or "/opt/jarvis-verify-fixture/skills/openclaw-imports", "_shared"))
@@ -50,9 +56,12 @@ os.environ.setdefault("JARVIS_IDENTITY_CONFIG",
                       "/opt/jarvis-verify-fixture/skills/openclaw-imports/_shared/identity.json")
 import identity  # noqa: E402
 
-PINS = json.loads(pathlib.Path(args.pins).read_text())
-if isinstance(next(iter(PINS.values())), dict):
-    PINS = {k: v.get("pin") for k, v in PINS.items()}
+# docs/ holds folders named like modules (tasks, leads, team): it comes off the
+# path again so none of them can answer an import.
+_DOCS = str(pathlib.Path(__file__).resolve().parents[1])
+sys.path.insert(0, _DOCS)
+import signin_mock as sm  # noqa: E402
+sys.path.remove(_DOCS)
 
 
 def passphrase() -> str:
@@ -89,10 +98,17 @@ def call(path, method="GET", body=None, jar=None):
 def login(who):
     jar = str(JARDIR / f"{who}.jar")
     pathlib.Path(jar).unlink(missing_ok=True)
-    body = {"passphrase": passphrase()} if who == "operator" else {"person_key": who, "pin": PINS[who]}
-    code, d = call("/api/login", "POST", body, jar)
-    if not d.get("ok"):
-        sys.exit(f"login {who} failed: HTTP {code} {d}")
+    if who == "operator":
+        code, d = call("/api/login", "POST", {"passphrase": passphrase()}, jar)
+        if not d.get("ok"):
+            sys.exit(f"login {who} failed: HTTP {code} {d}")
+        return jar
+    try:
+        signed = sm.curl_signin(BASE, jar, sm.email_of(who, db=args.accounts_db))
+    except sm.SignInError as exc:
+        sys.exit(f"sign-in as {who} failed: {exc}")
+    if not signed:
+        sys.exit(f"sign-in as {who} failed (is the sandbox's Google mock on, and has {who} a sign-in address?)")
     return jar
 
 

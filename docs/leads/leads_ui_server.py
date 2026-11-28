@@ -4,9 +4,10 @@ bundle, on loopback, against a box of its own.
 
 Same stand-in _shared modules and four-person team as verify_lead_tracker.py
 (dana owner, priya admin, omar and maya members). Sentinel is off, so no send
-path can fire. Each person gets a PIN, written to <box>/pins.json (mode 600)
-for the browser check to sign in with; nothing prints them. The follow-up
-clock is pinned to LT_TODAY so "due today" doesn't depend on when it runs.
+path can fire. Each person gets an account and the address <key>@example.com,
+and Google is the app's own mock, so the browser check signs in the way a
+person does (docs/signin_mock.mjs). The follow-up clock is pinned to LT_TODAY
+so "due today" doesn't depend on when it runs.
 
 Seeded: omar — Sarah Lee (Hot, due today), Olly Overdue (due 3 days ago),
 Wes Later (due in 5 days); maya — Mo Maya (due today).
@@ -54,6 +55,7 @@ os.environ.update({
     "JARVIS_ACTIVITY_FEED": str(box / "feed.jsonl"), "JARVIS_TEAM_FILE": str(box / "hermes" / "state" / "team.json"),
     "JARVIS_SWITCH_SENTINEL": "off", "HERMES_API_URL": "http://127.0.0.1:9",
     "APP_SESSION_SECRET": secrets.token_urlsafe(32), "APP_COOKIE_SECURE": "0",
+    "APP_GOOGLE_OAUTH_MOCK": "1", "APP_PUBLIC_ORIGIN": f"http://127.0.0.1:{port}",
 })
 sys.path.insert(0, str(APP_ROOT))
 
@@ -64,11 +66,9 @@ from app import accounts, leads_store  # noqa: E402
 
 leads_store.today_local = lambda: today
 
-pins = {k: accounts.set_pin(k, r) for k, r in (("dana", "owner"), ("priya", "admin"), ("omar", "member"),
-                                               ("maya", "member"))}
-pin_file = box / "pins.json"
-pin_file.write_text(json.dumps(pins))
-os.chmod(pin_file, 0o600)
+for k, r in (("dana", "owner"), ("priya", "admin"), ("omar", "member"), ("maya", "member")):
+    accounts.add(k, r)
+    accounts.set_email(k, f"{k}@example.com")
 
 if not leads_store.find_by_name("Sarah Lee"):
     def seed(name, owner, due, **f):

@@ -12,16 +12,19 @@
  *     answering Dana" while the stub is slow, then both see the reply;
  *   - a member's channel row has no Rename/Archive menu, the owner's has;
  *   - Settings → Channels is there for the owner, not for a member.
+ * Both sign in through the sandbox's Google mock (docs/signin_mock.mjs), by
+ * the address on their account in this sandbox's accounts.db.
  * Screenshots go to --shots (default: a temp dir).
  *
  *   node docs/channels/verify_channels_ui.mjs [--shots DIR]
  */
 import { createServer } from 'node:http'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { signIn } from '../signin_mock.mjs'
 
 // The same Playwright the repo's other browser checks use (docs/front/verify_front.mjs).
 import { chromium } from '/usr/local/lib/hermes-agent/node_modules/playwright/index.mjs'
@@ -34,8 +37,7 @@ mkdirSync(shots, { recursive: true })
 const PORT = 8714
 const BASE = `http://127.0.0.1:${PORT}`
 const BOX = '/tmp/claude-0/-root/channels-ui'
-const PINS = Object.fromEntries(Object.entries(JSON.parse(readFileSync('/opt/jarvis-verify-fixture/SEEDED_PINS.json', 'utf8')))
-  .map(([k, v]) => [k, typeof v === 'object' ? v.pin : v]))
+const ACCOUNTS = join(BOX, 'accounts.db')
 const RUN = Math.random().toString(16).slice(2, 8)
 
 let pass = 0, total = 0
@@ -70,8 +72,8 @@ console.log(`channels UI — ${BASE}, stub gateway :${STUB}, shots ${shots}\n`)
 const browser = await chromium.launch()
 async function person(who) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
-  const r = await ctx.request.post(`${BASE}/api/login`, { data: { person_key: who, pin: PINS[who] } })
-  if (!r.ok()) throw new Error(`login ${who}: ${r.status()}`)
+  const signedIn = await signIn(ctx, BASE, who, { db: ACCOUNTS })
+  if (signedIn !== who) throw new Error(`sign-in ${who}: the app sees ${signedIn}`)
   const page = await ctx.newPage()
   await page.goto(BASE)
   return { ctx, page, api: ctx.request }

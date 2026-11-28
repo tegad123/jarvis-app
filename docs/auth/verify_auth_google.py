@@ -3,12 +3,16 @@
 
 Presence: start redirects + state cookie; forged state 401/400 no session;
 replay rejected; mock login as dana@testco.example.com is dana/owner;
-require_bodies parity vs PIN; disabled-dana mock login 401 generic then re-enable.
+the Google session reads message bodies and the operator session is refused
+them; disabled-dana mock login goes back to sign-in with no session, then
+re-enable.
 
-Absence: dana PIN 200; wrong PIN 401 same message; operator person_key=null;
-GET /api/people has no emails.
+Beside Google: operator passphrase is person_key=null; a PIN sent to
+/api/login is 410, signs nobody in and is counted once; /api/auth/methods
+says pin false and google true; GET /api/people is 404 while the signed-in
+roster (/api/team/directory) lists dana with no email, role or disabled field.
 
-Never :8700. Never prints pins, passphrases, or env values.
+Never :8700. Never prints passphrases or env values.
 """
 import json
 import os
@@ -27,10 +31,9 @@ if BASE.endswith(":8700"):
 SB = pathlib.Path(os.environ.get("TASKS_SANDBOX", "/tmp/claude-0/-root/tasks-sandbox"))
 HOME = SB / "hermes"
 ACCOUNTS = SB / "accounts.db"
-PINS_PATH = pathlib.Path("/opt/jarvis-verify-fixture/SEEDED_PINS.json")
 SCR = pathlib.Path("/tmp/verify-auth-google")
 SCR.mkdir(parents=True, exist_ok=True)
-GENERIC = "That PIN is not right."
+PIN_REMOVED = "PIN sign-in was removed. Sign in with Google or Apple."
 DANA_EMAIL = "dana@testco.example.com"
 
 ok = []
@@ -39,13 +42,6 @@ ok = []
 def ck(name, cond, extra=""):
     ok.append(bool(cond))
     print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" — {extra}" if extra else ""))
-
-
-def pins():
-    raw = json.loads(PINS_PATH.read_text())
-    if raw and isinstance(next(iter(raw.values())), dict):
-        return {k: v.get("pin") for k, v in raw.items()}
-    return raw
 
 
 def passphrase():
@@ -135,22 +131,7 @@ print(f"  columns={cols}")
 ck("email column is present on testco accounts", "email" in cols, str(cols))
 ck("at least one account has an email after backfill", n_email >= 1, str(n_email))
 
-print("\n── absence (PIN and operator still exist) ──────────────────")
-PINS = pins()
-jar_pin = str(SCR / "dana-pin.jar")
-pathlib.Path(jar_pin).unlink(missing_ok=True)
-code, d, _ = curl("/api/login", jar_pin, "POST",
-                  {"person_key": "dana", "pin": PINS["dana"]})
-ck("dana PIN login still 200, role=owner",
-   code == 200 and d.get("role") == "owner" and d.get("person_key") == "dana",
-   f"HTTP {code}")
-
-code, d, _ = curl("/api/login", str(SCR / "bad-pin.jar"), "POST",
-                  {"person_key": "dana", "pin": "zzzz-zzzz-zzzz"})
-ck("wrong PIN still 401 with the generic message",
-   code == 401 and isinstance(d, dict) and d.get("detail") == GENERIC,
-   f"HTTP {code} {d}")
-
+print("\n── beside Google (operator stays; a PIN signs nobody in) ───")
 jar_op = str(SCR / "op.jar")
 pathlib.Path(jar_op).unlink(missing_ok=True)
 code, d, _ = curl("/api/login", jar_op, "POST", {"passphrase": passphrase()})
@@ -158,15 +139,52 @@ ck("operator passphrase still person_key=null, role=operator",
    code == 200 and d.get("person_key") is None and d.get("role") == "operator",
    f"HTTP {code}")
 
+
+def counter(name):
+    """The counter's value as the operator session reads it, or None."""
+    code, d, _ = curl("/api/counters", jar_op)
+    if code != 200 or not isinstance(d, dict):
+        return None
+    return int(((d.get("counters") or {}).get(name) or {}).get("value") or 0)
+
+
+refused_before = counter("signin_pin_refused_removed")
+jar_pin = str(SCR / "dana-pin.jar")
+pathlib.Path(jar_pin).unlink(missing_ok=True)
+code, d, heads = curl("/api/login", jar_pin, "POST",
+                      {"person_key": "dana", "pin": "zzzz-zzzz-zzzz"})
+ck("a PIN sent to /api/login is 410 with the removal sentence",
+   code == 410 and isinstance(d, dict) and d.get("detail") == PIN_REMOVED,
+   f"HTTP {code} {d}")
+ck("the PIN request issues no session cookie",
+   not cookie_set(heads, "jarvis_session"))
+code, d, _ = curl("/api/session", jar_pin)
+ck("the PIN request signed nobody in (/api/session is 401)", code == 401, f"HTTP {code}")
+refused_after = counter("signin_pin_refused_removed")
+ck("signin_pin_refused_removed counted that one request",
+   refused_before is not None and refused_after == refused_before + 1,
+   f"{refused_before} -> {refused_after}")
+
+code, d, _ = curl("/api/auth/methods")
+ck("/api/auth/methods says pin false and google true",
+   code == 200 and isinstance(d, dict) and d.get("pin") is False and d.get("google") is True,
+   f"HTTP {code} {d}")
+
 code, d, _ = curl("/api/people")
+ck("GET /api/people is a JSON 404",
+   code == 404 and isinstance(d, dict) and bool(d.get("detail")), f"HTTP {code}")
+code, d, _ = curl("/api/team/directory", jar_op)
 people = (d or {}).get("people") if isinstance(d, dict) else None
 blob = json.dumps(d) if not isinstance(d, str) else d
-ck("GET /api/people has no @ (no emails)",
-   code == 200 and "@" not in blob, blob[:120])
-ck("GET /api/people has no role or disabled fields",
-   code == 200 and people is not None
+ck("the signed-in roster lists dana and has no @ (no emails)",
+   code == 200 and bool(people) and "dana" in [p.get("person_key") for p in people]
+   and "@" not in blob, blob[:120])
+ck("the signed-in roster has no role, disabled or email fields",
+   code == 200 and bool(people)
    and all("role" not in p and "disabled" not in p and "email" not in p for p in people),
    str(people[:1] if people else people))
+code, d, _ = curl("/api/team/directory")
+ck("the roster needs a session (401 without one)", code == 401, f"HTTP {code}")
 
 print("\n── presence: start redirects + state cookie ───────────────")
 jar_start = str(SCR / "start.jar")
@@ -265,14 +283,15 @@ ck("mock login as dana@testco.example.com is person_key=dana role=owner",
    code == 200 and sess.get("person_key") == "dana" and sess.get("role") == "owner",
    f"HTTP {code} {sess}")
 
-print("\n── presence: require_bodies parity vs PIN ─────────────────")
+print("\n── presence: require_bodies (Google person vs operator) ───")
 code_g, hist_g, _ = curl("/api/chat/history?thread_id=direct", jar_g)
-code_p, hist_p, _ = curl("/api/chat/history?thread_id=direct", jar_pin)
-ck("Google session and PIN session both reach require_bodies (200)",
-   code_g == 200 and code_p == 200, f"g={code_g} pin={code_p}")
-ck("require_bodies response is identical to the dana PIN session",
-   hist_g == hist_p,
-   "identical" if hist_g == hist_p else "bodies differed")
+ck("the Google session passes require_bodies (200 with a message list)",
+   code_g == 200 and isinstance(hist_g, dict) and isinstance(hist_g.get("messages"), list),
+   f"HTTP {code_g}")
+code_o, hist_o, _ = curl("/api/chat/history?thread_id=direct", jar_op)
+ck("the operator session is refused the same bodies (403, no messages)",
+   code_o == 403 and isinstance(hist_o, dict) and "messages" not in hist_o,
+   f"HTTP {code_o}")
 
 print("\n── presence: replay rejected ──────────────────────────────")
 jar_replay = str(SCR / "replay.jar")
@@ -282,7 +301,7 @@ ck("replaying the callback URL is 401/400", code in (400, 401), f"HTTP {code} {d
 ck("replay issues no session cookie",
    not cookie_set(heads, "jarvis_session"))
 
-print("\n── presence: disabled-dana mock login 401, then re-enable ─")
+print("\n── presence: disabled-dana mock login refused, then re-enable ─")
 os.environ.setdefault("HERMES_HOME", str(HOME))
 os.environ.setdefault("JARVIS_ACCOUNTS_DB", str(ACCOUNTS))
 os.environ.setdefault("JARVIS_SKILLS_ROOT",

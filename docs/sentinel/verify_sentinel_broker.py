@@ -7,6 +7,11 @@ Two sandboxes behind the fake Google from docs/broker/verify_broker.py:
   E (8714): enforce, writes on, .example boundary
   S (8715): shadow, writes ALSO on, so only shadow mode can be what stops a send
 
+Both are started by docs/tasks/tasks_sandbox.sh, so each has the Google mock
+on and an address on every account. dana signs in through that mock
+(docs/signin_mock.py) by the address in the sandbox's own accounts.db; the
+operator signs in with VERIFY_OPERATOR_PASSPHRASE.
+
     VERIFY_OPERATOR_PASSPHRASE=... /opt/jarvis/venv/bin/python docs/sentinel/verify_sentinel_broker.py
 """
 import http.cookiejar
@@ -28,10 +33,12 @@ sys.path.insert(0, str(HERE.parents[1] / "broker"))
 sys.path.insert(0, str(HERE.parents[2]))
 import verify_broker as vb  # noqa: E402
 from app import sentinel  # noqa: E402
+# docs/ holds folders named like modules (broker, sentinel, leads): it comes
+# off the path again so none of them can answer an import.
+sys.path.insert(0, str(HERE.parents[1]))
+import signin_mock as sm  # noqa: E402
+sys.path.remove(str(HERE.parents[1]))
 
-PINS = json.loads((Path(os.environ.get("VERIFY_FIXTURE_ROOT") or "/opt/jarvis-verify-fixture")
-                   / "SEEDED_PINS.json").read_text())
-PINS = {k: (v.get("pin") if isinstance(v, dict) else v) for k, v in PINS.items()}
 results = []
 
 
@@ -111,19 +118,48 @@ def posts():
     return [x for x in vb.FakeGoogle.seen if x["method"] == "POST"]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _Step:
+    def __init__(self, status_code, headers):
+        self.status_code, self.headers = status_code, headers
+
+
 class Session:
-    def __init__(self, port, who):
+    """`who` is "operator", a person key (signed in through the Google mock of
+    the sandbox whose box is given), or None for no session."""
+
+    def __init__(self, port, who, box=None):
         self.port = port
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        # The same cookie jar, for a sign-in walked one redirect at a time.
+        self.stepper = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPCookieProcessor(jar))
         if who == "operator":
-            body = {"passphrase": os.environ.get("VERIFY_OPERATOR_PASSPHRASE", "")}
+            code, d = self.call("/api/login", {"passphrase": os.environ.get("VERIFY_OPERATOR_PASSPHRASE", "")})
+            if code != 200:
+                sys.exit(f"login {who} failed: HTTP {code} {d}")
         elif who:
-            body = {"person_key": who, "pin": PINS[who]}
-        else:
-            return
-        code, d = self.call("/api/login", body)
-        if code != 200:
-            sys.exit(f"login {who} failed: HTTP {code} {d}")
+            try:
+                sm.google_signin(self, sm.email_of(who, db=str(box / "accounts.db")))
+            except sm.SignInError as exc:
+                sys.exit(f"sign-in as {who} failed: {exc}")
+            code, d = self.call("/api/session")
+            if code != 200 or d.get("person_key") != who:
+                sys.exit(f"sign-in as {who} failed: /api/session answered HTTP {code}")
+
+    def get(self, path, headers=None, follow_redirects=False):
+        """One request of a sign-in, as docs/signin_mock.py asks for it: the
+        answer's status and headers, with no redirect followed."""
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", headers=headers or {})
+        try:
+            with self.stepper.open(req, timeout=60) as r:
+                return _Step(r.status, r.headers)
+        except urllib.error.HTTPError as e:
+            return _Step(e.code, e.headers)
 
     def call(self, path, body=None, headers=None):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
@@ -199,7 +235,7 @@ def main() -> int:
            any(a["outcome"] == "approval_required" and a["approval_id"] == apr.get("id") for a in actions(box)))
 
         print("── E: only the owner's structured answer decides it")
-        dana, op, anon = Session(8714, "dana"), Session(8714, "operator"), Session(8714, None)
+        dana, op, anon = Session(8714, "dana", box), Session(8714, "operator"), Session(8714, None)
         code, q = dana.call("/api/approvals")
         item = next((i for i in q.get("approvals", []) if i["id"] == apr.get("id")), {})
         cbs = item.get("callbacks") or {}
@@ -355,7 +391,7 @@ def main() -> int:
         ck("feed carries no subject, title or body", not any(s in json.dumps(F) for s in
                                                              ("secret-subject", "secret-body", "secret-title")))
         hid = sh[1]["id"] if len(sh) > 1 else 0
-        dana_s, op_s = Session(8715, "dana"), Session(8715, "operator")
+        dana_s, op_s = Session(8715, "dana", box_s), Session(8715, "operator")
         code, h = dana_s.call(f"/api/sentinel/held/{hid}")
         ck("owner opens the held send and sees the full proposal", code == 200 and "raw" in json.dumps(h.get("action_json")),
            f"{code} {str(h)[:200]}")

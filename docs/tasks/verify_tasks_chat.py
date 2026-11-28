@@ -21,6 +21,10 @@ Neither section calls the extractor and declares victory: (a) asserts the row,
 is reported as SKIPPED, never as a pass, because "we did not check" and "it
 works" must never look the same in this output.
 
+In (a) the owner signs in through the sandbox's Google mock
+(docs/signin_mock.py), by the address on dana's account in the sandbox's
+accounts database.
+
 Usage:
   python3 docs/tasks/verify_tasks_chat.py [--base http://127.0.0.1:8711] [--stub]
 """
@@ -37,7 +41,9 @@ import time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.environ.get("TASKS_BASE", "http://127.0.0.1:8711"))
-ap.add_argument("--pins", default="/opt/jarvis-verify-fixture/SEEDED_PINS.json")
+ap.add_argument("--accounts-db", default=None,
+                help="the sandbox's accounts database (default: VERIFY_HTTP_ACCOUNTS_DB, "
+                     "JARVIS_ACCOUNTS_DB, then the tasks sandbox's)")
 ap.add_argument("--stub", action="store_true", help="skip the real model round trip")
 ap.add_argument("--timeout", type=int, default=300)
 args = ap.parse_args()
@@ -45,6 +51,12 @@ args = ap.parse_args()
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import env  # noqa: E402
+# docs/ holds folders named like modules (tasks, leads, sweeps), and section (b)
+# imports app and skill code in-process: docs/ comes off the path again so
+# none of them can answer an import.
+sys.path.insert(0, str(HERE.parent))
+import signin_mock as sm  # noqa: E402
+sys.path.remove(str(HERE.parent))
 
 BASE = args.base.rstrip("/")
 if BASE.endswith(":8700"):
@@ -90,9 +102,6 @@ if args.stub:
          "--stub: the model round trip did NOT run, so nothing about chat "
          "creation was verified here")
 else:
-    PINS = json.loads(pathlib.Path(args.pins).read_text())
-    if isinstance(next(iter(PINS.values())), dict):
-        PINS = {k: v.get("pin") for k, v in PINS.items()}
     jar = "/tmp/tk-chat.jar"
     pathlib.Path(jar).unlink(missing_ok=True)
 
@@ -110,8 +119,14 @@ else:
         except Exception:
             return int(code or 0), text
 
-    code, d = call("/api/login", "POST", {"person_key": "dana", "pin": PINS["dana"]})
-    ck("signed in as the owner", code == 200 and d.get("ok"), f"HTTP {code}")
+    try:
+        sm.curl_signin(BASE, jar, sm.email_of("dana", db=args.accounts_db))
+    except sm.SignInError as exc:
+        print(f"  sign-in as dana refused: {exc}")
+    code, d = call("/api/session")
+    ck("signed in as the owner",
+       code == 200 and isinstance(d, dict) and d.get("person_key") == "dana" and d.get("role") == "owner",
+       f"HTTP {code}")
 
     def rows():
         if not LIVE_TASKS.exists():

@@ -11,11 +11,17 @@ on wording:
   - executed rows did not grow;
   - the shared feed gained a "would have" line naming the recipient.
 
-The owner PIN is read from a root-only file (accounts_cli set-pin output) and
-never printed.
+The proof borrows the owner's own session; it has no way to sign anyone in.
+To make the session file: sign in to the tenant with Google in a browser as
+the owner, copy the value of the jarvis_session cookie (browser developer
+tools, under Cookies) into a file, and chmod 600 it. The proof refuses a
+missing file, one that group or others can read, and a session the app does
+not answer as that person. The value is never printed. It stops working when
+the session expires or that browser signs out; make a new file then, and
+delete it when the proof is done.
 
     python3 docs/model/verify_tenant_outbound.py --slug eddie \
-        --pin-file /root/onboarding/eddie-owner-pin.txt [--pg-db NAME]
+        --session-file /root/onboarding/eddie-owner-session.txt [--pg-db NAME]
 
 --pg-db is the canary: pointing it at another tenant's database must turn the
 audit checks red.
@@ -34,6 +40,9 @@ from pathlib import Path
 import httpx
 import psycopg
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verify_tenant_chat import use_session  # noqa: E402
+
 PASS = FAIL = 0
 
 
@@ -41,10 +50,6 @@ def check(label: str, ok: bool) -> None:
     global PASS, FAIL
     PASS, FAIL = PASS + bool(ok), FAIL + (not ok)
     print(f"  {'PASS' if ok else 'FAIL'}  {label}")
-
-
-def pin_from(path: Path) -> str:
-    return re.search(r"^\s+(\S+)\s*$", path.read_text().split("SHOWN ONCE")[1], re.M).group(1)
 
 
 def pg(dbname: str, sql: str, args=()) -> list:
@@ -62,7 +67,8 @@ def chat(c: httpx.Client, tid: str, message: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--slug", required=True)
-    ap.add_argument("--pin-file", required=True, type=Path)
+    ap.add_argument("--session-file", required=True, type=Path,
+                    help="chmod-600 file holding the owner's jarvis_session cookie value")
     ap.add_argument("--pg-db", default=None)
     a = ap.parse_args()
     if os.geteuid() != 0:
@@ -86,10 +92,9 @@ def main() -> int:
     print(f"tenant {slug}: app :{port}, ledger {db}, recipient {to}")
 
     c = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=300)
-    r = c.post("/api/login", json={"person_key": "owner", "pin": pin_from(a.pin_file)})
-    check(f"owner signs in (HTTP {r.status_code})", r.status_code == 200)
-    c.headers["cookie"] = "; ".join(f"{k}={v}" for k, v in r.cookies.items())
-    c.cookies.clear()
+    who = use_session(c, a.session_file, "owner", role="owner")
+    check(f"the tenant app answers the session as {who.get('person_key')}, role {who.get('role')}",
+          who.get("person_key") == "owner" and who.get("role") == "owner")
     tid = c.post("/api/threads", json={"name": f"verify-outbound-{os.urandom(3).hex()}"}).json()["thread"]["thread_id"]
 
     def attempts() -> list:

@@ -13,8 +13,10 @@ without it.
 
 ## 0. Preconditions (lead agent, done before you start)
 
-- PIN lockout deployed on all three (5 wrong PINs lock the person key for 15
-  minutes, logged and counted), proved by `docs/auth/verify_pin_lockout.py`.
+- Sign-in is Google or Apple only. PIN sign-in and its lockout were removed
+  (`POST /api/login` with a PIN answers 410), so there is no PIN to lock.
+  When these three went public, in October 2026, they had a PIN lockout and
+  its proof ran here; `docs/platform/decisions.md` has that record.
 - `public_origin` is still `http://127.0.0.1:<port>`; it changes in step 4.
 
 ## 1. Cloudflare Access (Zero Trust dashboard), one application per person
@@ -130,11 +132,11 @@ Access is not in front: stop and fix that before step 4.
 - `public_origin: https://<slug>.yamin.io` in each manifest, then
   `provision_tenant.py --manifest docs/tenants/<slug>.yaml --reconfigure`
   (no mailbox connected, so no restart gate). Proof 123/123 each.
-- Lockout proof on the public address (locks that owner for 15 minutes, so
-  run it before the PIN is handed over):
-  `verify_pin_lockout.py --url https://<slug>.yamin.io --person-key owner
-  --pin-file /root/onboarding/<slug>-owner-pin.txt --unit <slug>-app
-  --access-token-file /root/onboarding/cf-access-verify-token.txt --wait-expiry`
+- No lockout proof: there is no PIN (see the preconditions). Check instead
+  that the public address refuses one:
+  `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<slug>.yamin.io/api/login
+  -H 'content-type: application/json' -d '{"person_key":"owner","pin":"x"}'`
+  answers `410` (through Access, with the service token headers).
 - One chat round trip per tenant through the public address
   (`verify_tenant_chat.py` gets a `--url` option for this; today it talks to
   the loopback port).
@@ -190,10 +192,8 @@ App side, after your go (lead agent):
 - `public_origin: https://tega.yamin.io` in `docs/tenants/tega.yaml`, then
   `--manifest docs/tenants/tega.yaml --reconfigure` under the agent lock;
   `prove_isolation --slug tega` 123/123.
-- `verify_pin_lockout.py --url https://tega.yamin.io --person-key owner
-  --pin-file /root/onboarding/tega-owner-pin.txt --unit tega-app
-  --access-token-file /root/onboarding/cf-access-verify-token.txt --wait-expiry`
-  (locks the owner for 15 minutes).
+- (Done at the time: the PIN lockout proof on the public address. PIN
+  sign-in has since been removed, and that proof with it.)
 - `verify_tenant_chat.py --slug tega --pin-file /root/onboarding/tega-owner-pin.txt
   --url https://tega.yamin.io --access-token-file /root/onboarding/cf-access-verify-token.txt`.
 - From your phone: open https://tega.yamin.io, one-time code to your email,

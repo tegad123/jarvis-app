@@ -23,10 +23,11 @@
  * Chrome: LT_CHROME, else Playwright's own. Python packages: LT_PYTHONPATH.
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { signIn } from '../signin_mock.mjs'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 if (repo.startsWith('/root/jarvis-app')) { console.error("REFUSING: this is live's tree"); process.exit(2) }
@@ -64,14 +65,14 @@ for (let i = 0; i < 60 && !up; i++) {
   up = await fetch(`${BASE}/api/ping`).then((r) => r.ok, () => false)
 }
 if (!up) { console.error(`server did not start:\n${serverErr.slice(-2000)}`); server.kill(); process.exit(1) }
-const PINS = JSON.parse(readFileSync(join(BOX, 'pins.json'), 'utf8'))
+const ACCOUNTS = join(BOX, 'accounts.db')
 console.log(`leads UI — ${BASE}, today pinned to ${TODAY}, shots ${shots}\n`)
 
 const browser = await chromium.launch(process.env.LT_CHROME ? { executablePath: process.env.LT_CHROME } : {})
 async function person(who) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } })
-  const r = await ctx.request.post(`${BASE}/api/login`, { data: { person_key: who, pin: PINS[who] } })
-  if (!r.ok()) throw new Error(`login ${who}: ${r.status()}`)
+  const signedIn = await signIn(ctx, BASE, who, { db: ACCOUNTS })
+  if (signedIn !== who) throw new Error(`sign-in ${who}: the app sees ${signedIn}`)
   const page = await ctx.newPage()
   await page.goto(BASE)
   return { page, api: ctx.request }
@@ -192,8 +193,7 @@ try {
 
   console.log('\n── phone width ─────────────────────────────────────────')
   const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
-  const login = await phoneCtx.request.post(`${BASE}/api/login`, { data: { person_key: 'omar', pin: PINS.omar } })
-  check('mobile sign-in', login.ok())
+  check('mobile sign-in', (await signIn(phoneCtx, BASE, 'omar', { db: ACCOUNTS })) === 'omar')
   const phone = await phoneCtx.newPage()
   await phone.goto(BASE)
   await phone.locator('nav').getByRole('button', { name: /^Leads/ }).first().click()

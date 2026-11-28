@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import sys; sys.exit("RETIRED 2026-11-28: PIN sign-in was removed (docs/accounts/PIN_COLUMNS_MIGRATION.md), and this script signs in with seeded PINs. Sign-in is now proven by docs/accounts/verify_reauth.py, docs/mobile/verify_app_signin.py and docs/auth/verify_auth_google.py.")  # noqa: E702
 """The SHEET lead branch, scope-verified against the live service.
 
 Separate file because it is the one check that cannot run in the sandbox: the

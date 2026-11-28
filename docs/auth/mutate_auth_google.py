@@ -2,7 +2,9 @@
 """Companion mutate for slice 3. If this cannot fail the Google path, verify is a false green.
 
 Remap dana's accounts.email; mock Google login as dana@testco.example.com MUST
-fail; PIN login MUST still pass; restore the address after.
+fail (back to sign-in, no session); mock Google login as the remapped address
+MUST sign dana in, which proves the address on the account row is what decides;
+restore the address after.
 
 Against http://127.0.0.1:8711 only. Never :8700.
 """
@@ -21,10 +23,8 @@ if BASE.endswith(":8700"):
 SB = pathlib.Path(os.environ.get("TASKS_SANDBOX", "/tmp/claude-0/-root/tasks-sandbox"))
 HOME = SB / "hermes"
 ACCOUNTS = SB / "accounts.db"
-PINS_PATH = pathlib.Path("/opt/jarvis-verify-fixture/SEEDED_PINS.json")
 SCR = pathlib.Path("/tmp/mutate-auth-google")
 SCR.mkdir(parents=True, exist_ok=True)
-GENERIC = "That PIN is not right."
 REAL = "dana@testco.example.com"
 OTHER = "remap-dana@testco.example.com"
 
@@ -34,13 +34,6 @@ ok = []
 def ck(name, cond, extra=""):
     ok.append(bool(cond))
     print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" — {extra}" if extra else ""))
-
-
-def pins():
-    raw = json.loads(PINS_PATH.read_text())
-    if raw and isinstance(next(iter(raw.values())), dict):
-        return {k: v.get("pin") for k, v in raw.items()}
-    return raw
 
 
 def curl(path, jar=None, method="GET", body=None):
@@ -126,19 +119,22 @@ try:
 
     jar_g = str(SCR / "google.jar")
     code, d, heads = mock_google(REAL, jar_g)
-    google_failed = code in (400, 401) and not cookie_set(heads, "jarvis_session")
+    sess_code, _, _ = curl("/api/session", jar_g)
+    google_failed = (code == 302 and "signin=failed" in location(heads)
+                     and not cookie_set(heads, "jarvis_session") and sess_code == 401)
     ck("mock Google login as the REAL address now fails",
-       google_failed, f"HTTP {code} {d}")
+       google_failed, f"HTTP {code} {location(heads)} session={sess_code}")
     if not google_failed:
         print("  FALSE GREEN: Google path still succeeded after remap — verify is untested")
 
-    PINS = pins()
-    jar_p = str(SCR / "pin.jar")
-    pathlib.Path(jar_p).unlink(missing_ok=True)
-    code, d, _ = curl("/api/login", jar_p, "POST",
-                      {"person_key": "dana", "pin": PINS["dana"]})
-    ck("PIN login still passes after the remap",
-       code == 200 and d.get("person_key") == "dana", f"HTTP {code}")
+    jar_o = str(SCR / "google-remapped.jar")
+    code, d, heads = mock_google(OTHER, jar_o)
+    sess_code, sess, _ = curl("/api/session", jar_o)
+    ck("mock Google login as the remapped address signs dana in",
+       code == 302 and "signin=failed" not in location(heads)
+       and cookie_set(heads, "jarvis_session")
+       and sess_code == 200 and isinstance(sess, dict) and sess.get("person_key") == "dana",
+       f"HTTP {code} session={sess_code}")
 finally:
     accounts.set_email("dana", original or REAL)
     restored = (accounts.get("dana") or {}).get("email") == (original or REAL)

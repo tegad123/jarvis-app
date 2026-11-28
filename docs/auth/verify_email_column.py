@@ -194,19 +194,24 @@ still_null = [r["person_key"] for r in accounts._connect().execute(
 ck("the other of dana/omar remains unset after the skip",
    len(still_null) == 1, str(still_null))
 
-print("\n── PIN login still works (boxed, no HTTP) ─────────────────")
-# Restore identity so dana's pin check is against the real registry.
+print("\n── the address finds the account (boxed, no HTTP) ─────────")
+# Back to the real registry and a clean backfill from it, so each person
+# holds their own address again.
 identity.CONFIG_PATH = IDN
 identity.load(force=True)
-pins = json.loads(Path("/opt/jarvis-verify-fixture/SEEDED_PINS.json").read_text())
-if isinstance(next(iter(pins.values())), dict):
-    pins = {k: v.get("pin") for k, v in pins.items()}
-acct = accounts.verify("dana", pins["dana"])
-ck("dana PIN still verifies after the email column",
-   acct is not None and acct.get("person_key") == "dana")
-ck("wrong PIN still fails", accounts.verify("dana", "zzzz-zzzz-zzzz") is None)
-ck("PIN hash columns still present",
-   bool((acct or {}).get("pin_hash")) and bool((acct or {}).get("pin_salt")))
+con = accounts._connect()
+con.execute("UPDATE accounts SET email=NULL")
+con.commit()
+accounts.backfill_emails_from_identity()
+found = accounts.get_by_email("  Dana@TestCo.Example.com ")
+ck("dana's address finds dana's account, whatever its case or padding",
+   found is not None and found.get("person_key") == "dana",
+   (found or {}).get("person_key") or "nobody")
+ck("an address no account holds finds nobody",
+   accounts.get_by_email("nobody@testco.example.com") is None)
+pin_api = [n for n in ("set_pin", "verify", "make_pin") if hasattr(accounts, n)]
+ck("the address is the only way to an account: the module has no PIN functions",
+   hasattr(accounts, "get_by_email") and pin_api == [], str(pin_api))
 
 print("\n── CLI set-email ──────────────────────────────────────────")
 # Give tester a distinct address (identity already has tester@…).

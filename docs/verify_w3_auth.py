@@ -1,3 +1,4 @@
+import sys; sys.exit("RETIRED 2026-11-28: PIN sign-in was removed (docs/accounts/PIN_COLUMNS_MIGRATION.md), and this script signs in with seeded PINs. Sign-in is now proven by docs/accounts/verify_reauth.py, docs/mobile/verify_app_signin.py and docs/auth/verify_auth_google.py.")  # noqa: E702
 """W3 half 1: per-person auth + roles, enforced by the API."""
 import json, subprocess, sys, pathlib
 PINS = json.loads(pathlib.Path('/tmp/claude-0/-root/84fc1bc9-4f40-4eb5-bd70-60f6beaacf1a/scratchpad/pins.json').read_text())

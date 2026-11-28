@@ -1,20 +1,22 @@
 // Pixel-match the mobile (390) screens: pre-change bundle (OLD) vs the new one (NEW),
 // shot back-to-back so the live feed data and relative timestamps are identical.
+// dana signs in on each through its Google mock (docs/signin_mock.mjs).
 import { chromium } from 'playwright'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { PNG } from 'pngjs'
+import { signIn } from '../signin_mock.mjs'
 const [OLD, NEW] = [process.argv[2], process.argv[3]]
 const OUT = new URL('./shots/', import.meta.url).pathname
-const pins = JSON.parse(readFileSync('/opt/jarvis-verify-fixture/SEEDED_PINS.json','utf8'))
 const ok=[]; const ck=(n,c,x='')=>{console.log(`  ${c?'PASS':'FAIL'}  ${n}${x?' — '+x:''}`);ok.push(c)}
 const b=await chromium.launch()
 async function shoot(base, tag){
   const ctx=await b.newContext({viewport:{width:390,height:844},deviceScaleFactor:1,colorScheme:'light'}); const p=await ctx.newPage()
   await p.goto(base,{waitUntil:'networkidle'}); await p.evaluate(()=>localStorage.clear()); await p.reload({waitUntil:'networkidle'}); await p.waitForTimeout(300)
   await p.screenshot({path:`${OUT}${tag}-390-login.png`,fullPage:true})
-  await p.getByRole('button',{name:/^Dana/}).click(); await p.waitForTimeout(200)
-  await p.screenshot({path:`${OUT}${tag}-390-login-selected.png`,fullPage:true})
-  await p.getByPlaceholder('PIN').fill(pins.dana); await p.getByRole('button',{name:'Continue'}).click()
+  await p.getByRole('button',{name:'Operator access',exact:true}).click(); await p.waitForTimeout(200)
+  await p.screenshot({path:`${OUT}${tag}-390-login-operator.png`,fullPage:true})
+  const seen = await signIn(ctx, base, 'dana'); if (seen !== 'dana') throw new Error(`sign-in dana on ${tag}: the app sees ${seen}`)
+  await p.goto(base,{waitUntil:'networkidle'})
   await p.waitForSelector('ol > li',{timeout:20000}); await p.waitForTimeout(1200)
   await p.screenshot({path:`${OUT}${tag}-390-feed.png`})
   // second screen states: a Details row open, and dark mode
@@ -34,6 +36,6 @@ function diff(a,b_){const A=PNG.sync.read(readFileSync(a)),B=PNG.sync.read(readF
   return {n,pct:100*n/(A.width*A.height),box:n?[minX,minY,maxX,maxY]:null}}
 console.log('\n=== 390: pre-change bundle vs new bundle, same data, same minute ===')
 for (const s of ['feed','feed-details','feed-dark']) { const d=diff(`${OUT}old-390-${s}.png`,`${OUT}new-390-${s}.png`); ck(`390 ${s} pixel-identical`, !d.err && d.n===0, d.err ?? (d.n? `${d.n} px (${d.pct.toFixed(3)}%) box ${d.box}`:'')) }
-for (const s of ['login','login-selected']) { const d=diff(`${OUT}old-390-${s}.png`,`${OUT}new-390-${s}.png`); console.log(`  info  390 ${s}: ${d.err ?? d.n+' px ('+d.pct.toFixed(2)+'%) box '+d.box} — intentional: containment fix`) }
+for (const s of ['login','login-operator']) { const d=diff(`${OUT}old-390-${s}.png`,`${OUT}new-390-${s}.png`); console.log(`  info  390 ${s}: ${d.err ?? d.n+' px ('+d.pct.toFixed(2)+'%) box '+d.box} (informational)`) }
 ck('390 shell geometry identical (header, hero, nav, chips, spine, card box/padding/radius/shadow)', JSON.stringify(gOld)===JSON.stringify(gNew), JSON.stringify(gOld)===JSON.stringify(gNew)?'':`old ${JSON.stringify(gOld)}\n        new ${JSON.stringify(gNew)}`)
 await b.close(); const pass=ok.filter(Boolean).length; console.log(`\n${pass}/${ok.length} PASS`); process.exit(pass===ok.length?0:1)
