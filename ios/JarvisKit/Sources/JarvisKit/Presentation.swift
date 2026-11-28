@@ -664,6 +664,39 @@ public enum SignInWording {
     }
 }
 
+/// What the sign-in screen draws for what a Jarvis offers. The screen reads
+/// this and nothing else, so a way in the server does not offer has no
+/// button. The operator passphrase is never here: the server does not sign
+/// a phone in on it (app/devices.py).
+public struct SignInChoices: Equatable {
+    public var google: Bool
+    public var apple: Bool
+    /// The PIN form: a row per person, then the PIN.
+    public var pin: Bool
+    /// "Sign in with PIN" / "Hide PIN sign-in". Only beside another way in;
+    /// alone, the PIN form is simply open.
+    public var pinLink: Bool
+    public var pinOpenAtStart: Bool
+
+    public init(_ methods: AuthMethods) {
+        google = methods.google
+        apple = methods.apple
+        pin = methods.pin
+        pinLink = methods.pin && (methods.google || methods.apple)
+        pinOpenAtStart = methods.pin && !methods.google && !methods.apple
+    }
+
+    /// The titles of the sign-in controls on the first screen, top to bottom.
+    public var controls: [String] {
+        var out: [String] = []
+        if google { out.append("Continue with Google") }
+        if apple { out.append("Continue with Apple") }
+        if pinLink { out.append("Sign in with PIN") }
+        if pinOpenAtStart { out.append("PIN") }
+        return out
+    }
+}
+
 public enum PinFormat {
     /// A whole PIN is twelve characters in three groups.
     public static let completeLength = 14

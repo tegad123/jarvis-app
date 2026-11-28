@@ -30,6 +30,7 @@ struct SignInScreen: View {
     }
 
     private var complete: Bool { PinFormat.isComplete(pin) }
+    private var choices: SignInChoices { SignInChoices(methods) }
 
     private var subtitle: String {
         if pinOpen { return who == nil ? "Choose who you are." : "Enter your PIN to continue." }
@@ -68,21 +69,21 @@ struct SignInScreen: View {
             .padding(.bottom, JM.Space.s5)
 
             // One primary at a time: once the PIN form is open, its Continue is.
-            if methods.google {
+            if choices.google {
                 JMButton("Continue with Google", kind: pinOpen ? .secondary : .primary, wide: true, tall: true) {
                     Task { await google() }
                 }
                 .disabled(busy)
             }
 
-            if methods.apple {
+            if choices.apple {
                 AppleSignInButton(light: model.light) {
                     Task { await apple() }
                 }
                 .disabled(busy)
             }
 
-            if methods.pin && (methods.google || methods.apple) {
+            if choices.pinLink {
                 link(pinOpen ? "Hide PIN sign-in" : "Sign in with PIN", style: .label, color: .jmAccentText) {
                     pinOpen.toggle()
                     pin = ""
@@ -90,7 +91,7 @@ struct SignInScreen: View {
                 }
             }
 
-            if pinOpen && !people.isEmpty {
+            if pinOpen && choices.pin && !people.isEmpty {
                 VStack(spacing: JM.Space.s2) {
                     ForEach(people) { person in
                         personRow(person)
@@ -101,7 +102,7 @@ struct SignInScreen: View {
                 .accessibilityLabel("Who is signing in")
             }
 
-            if pinOpen {
+            if pinOpen && choices.pin {
                 VStack(spacing: JM.Space.s3) {
                     ZStack(alignment: .trailing) {
                         JMField(
@@ -196,7 +197,7 @@ struct SignInScreen: View {
         let roster = (try? await model.client.people()) ?? []
         methods = offered
         // No other way in: open the PIN form rather than show a lone link.
-        if offered.pin && !offered.google && !offered.apple { pinOpen = true }
+        if SignInChoices(offered).pinOpenAtStart { pinOpen = true }
         // With exactly one person there is nobody to choose between.
         if roster.count == 1 { who = roster[0].personKey }
         if let status = model.status {

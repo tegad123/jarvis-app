@@ -200,9 +200,24 @@ final class AppStoreReadinessTests: XCTestCase {
 
     func testEverySignInButtonIsBehindWhatTheServerOffers() throws {
         let screen = try text("JarvisApp/Screens/SignInScreen.swift").filter { !$0.isWhitespace }
-        XCTAssertTrue(screen.contains("ifmethods.google{JMButton(\"ContinuewithGoogle\""))
-        XCTAssertTrue(screen.contains("ifmethods.apple{AppleSignInButton("))
-        XCTAssertTrue(screen.contains("ifmethods.pin&&(methods.google||methods.apple){link("))
+        XCTAssertTrue(screen.contains("ifchoices.google{JMButton(\"ContinuewithGoogle\""))
+        XCTAssertTrue(screen.contains("ifchoices.apple{AppleSignInButton("))
+        XCTAssertTrue(screen.contains("ifchoices.pinLink{link("))
+        XCTAssertTrue(screen.contains("ifpinOpen&&choices.pin{"))
+        // The screen decides nothing itself: what is offered is read through
+        // SignInChoices (JarvisKit), which DemoTenantSignInTests checks against
+        // the demo tenant's own answer.
+        XCTAssertTrue(screen.contains("privatevarchoices:SignInChoices{SignInChoices(methods)}"))
+        for direct in ["methods.google", "methods.apple", "methods.pin", "methods.passphrase"] {
+            XCTAssertFalse(screen.contains(direct), "\(direct) is read past SignInChoices")
+        }
+        // Each button is drawn once, so the checks above cover every one.
+        for title in ["\"ContinuewithGoogle\"", "AppleSignInButton(", "\"SigninwithPIN\""] {
+            XCTAssertEqual(screen.components(separatedBy: title).count - 1, 1, title)
+        }
+        // No control for the operator passphrase: no secure field but the PIN's.
+        XCTAssertEqual(screen.components(separatedBy: "JMField(").count - 1, 1)
+        XCTAssertTrue(screen.contains("JMField(\"PIN\""))
     }
 
     func testThePrivacyPolicyIsLinkedBeforeAndAfterSignIn() {
