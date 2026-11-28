@@ -79,6 +79,8 @@ if os.environ.get("JARVIS_APP_BROKER_URL"):
 if broker_mod.sentinel_mode() not in ("enforce", broker_mod.SHADOW):
     # A misspelt "shadow" must not quietly run as enforce.
     raise SystemExit("REFUSED: JARVIS_SENTINEL_MODE must be enforce or shadow")
+if config.signin_settings_problem():
+    raise SystemExit(f"REFUSED: {config.signin_settings_problem()}")
 from app import switches as switches_mod  # noqa: E402
 from app import platform_db  # noqa: E402
 
@@ -324,6 +326,9 @@ def login(body: LoginRequest, request: Request, response: Response):
     # ── break-glass operator sign-in ──────────────────────────────────────
     if not body.passphrase:
         raise HTTPException(status_code=422, detail="Choose who you are, then enter your PIN.")
+    if not auth.operator_signin_allowed(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Operator access is not available on this address.")
     try:
         valid = auth.verify_passphrase(body.passphrase)
     except RuntimeError as exc:      # APP_PASSPHRASE not configured
@@ -346,8 +351,8 @@ def auth_methods(request: Request):
     """Which sign-in the login screen offers here. UNAUTHENTICATED; the server
     enforces the same rule in /api/login."""
     secret = not (config.google_only_in_public() and auth.from_public(request))
-    return {"pin": secret, "passphrase": secret,
-            "google": bool(config.public_origin()) and (config.oauth_mock() or config.oauth_client_path() is not None),
+    operator = secret and not (config.operator_host_only() and auth.from_public(request))
+    return {"pin": secret, "passphrase": operator, "google": google_oauth.offered(),
             "apple": apple_mod.enabled()}
 
 

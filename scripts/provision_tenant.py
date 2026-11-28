@@ -1418,10 +1418,23 @@ def render_skill_config(manifest: dict, posture: dict, opt: Path, skills_clone: 
 def signin_lines(manifest: dict) -> str:
     """`signin: google` (absent = pin) makes the public side Google-only.
     `oauth_front: https://join.yamin.io` has Google answer the front door,
-    which hands the browser back here by slug; one redirect URI for all."""
+    which hands the browser back here by slug; one redirect URI for all.
+    `google: off` (absent = on) is a tenant with no Google at all: the sign-in
+    screen does not offer it and nothing can be connected, for an address
+    Google has not been given. `operator_access: host` (absent = public) keeps
+    the operator passphrase to requests made on the host itself."""
     signin = str(manifest.get("signin") or "pin").strip().lower()
     if signin not in ("pin", "google"):
         die("signin must be pin | google (absent = pin)")
+    google = manifest.get("google", "on")
+    google = {True: "on", False: "off"}[google] if isinstance(google, bool) else str(google).strip().lower()
+    if google not in ("on", "off"):
+        die("google must be on | off (absent = on)")
+    if google == "off" and signin == "google":
+        die("google: off with signin: google leaves the public side no way to sign in")
+    operator = str(manifest.get("operator_access") or "public").strip().lower()
+    if operator not in ("public", "host"):
+        die("operator_access must be public | host (absent = public)")
     front = str(manifest.get("oauth_front") or "").strip().rstrip("/")
     if front and not re.fullmatch(r"https://[a-z0-9.-]+", front):
         die("oauth_front must be an https origin with no path, e.g. https://join.yamin.io")
@@ -1432,6 +1445,10 @@ def signin_lines(manifest: dict) -> str:
         lines.append(f"Environment=APP_OAUTH_FRONT={front}")
     if signin == "google":
         lines.append("Environment=APP_SIGNIN=google")
+    if google == "off":
+        lines.append("Environment=APP_GOOGLE=off")
+    if operator == "host":
+        lines.append("Environment=APP_OPERATOR_ACCESS=host")
     lines.extend(apple_signin_lines(manifest))
     return "\n".join(lines)
 

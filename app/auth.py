@@ -72,6 +72,20 @@ def secret_signin_allowed(request: Request) -> bool:
     return False
 
 
+def operator_signin_allowed(request: Request) -> bool:
+    """The operator passphrase. Refused from the public side when the tenant
+    keeps operator access to the host; counted and logged when that happens."""
+    if not (config.operator_host_only() and from_public(request)):
+        return True
+    log.warning("sign-in: an operator passphrase attempt from the public side was refused (host only)")
+    try:
+        from . import threads as threads_mod  # noqa: PLC0415
+        threads_mod.bump_counter("signin_operator_refused_public")
+    except Exception:
+        log.error("sign-in: counter bump failed (signin_operator_refused_public)")
+    return False
+
+
 def _prune(bucket: Deque[float], now: float) -> None:
     while bucket and now - bucket[0] > config.LOGIN_WINDOW_SECONDS:
         bucket.popleft()

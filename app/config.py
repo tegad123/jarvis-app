@@ -181,6 +181,31 @@ def google_only_in_public() -> bool:
     return (get("APP_SIGNIN") or "pin").strip().lower() == "google"
 
 
+def google_off() -> bool:
+    """APP_GOOGLE=off: this tenant has no Google. The sign-in screen does not
+    offer it and the pages that would send a browser to Google refuse, so
+    nobody lands on Google's error page for an address Google was never told
+    about."""
+    return (get("APP_GOOGLE") or "on").strip().lower() == "off"
+
+
+def operator_host_only() -> bool:
+    """APP_OPERATOR_ACCESS=host: the operator passphrase signs in from this
+    host only. From the public side it is neither offered nor accepted."""
+    return (get("APP_OPERATOR_ACCESS") or "public").strip().lower() == "host"
+
+
+def signin_settings_problem() -> Optional[str]:
+    """A misspelt value must not read as the open setting."""
+    if (get("APP_GOOGLE") or "on").strip().lower() not in ("on", "off"):
+        return "APP_GOOGLE must be on or off"
+    if (get("APP_OPERATOR_ACCESS") or "public").strip().lower() not in ("public", "host"):
+        return "APP_OPERATOR_ACCESS must be public or host"
+    if google_off() and google_only_in_public():
+        return "APP_GOOGLE=off with APP_SIGNIN=google leaves the public side no way to sign in"
+    return None
+
+
 def oauth_mock() -> bool:
     """Testco (and boxed tests) use a local fake instead of accounts.google.com."""
     return (get("APP_GOOGLE_OAUTH_MOCK") or "").strip().lower() in ("1", "true", "yes")

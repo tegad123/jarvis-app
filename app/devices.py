@@ -337,6 +337,12 @@ def app_start(request: Request, challenge: Optional[str] = Query(None), redirect
     except HTTPException:
         sess = None
     if sess is None:
+        if config.google_off():
+            # The only way to a session on this page is Google, and this
+            # tenant has none. The app does not open it here: it shows no
+            # Google button when /api/auth/methods offers none.
+            _bump("app_start_google_off_refused")
+            return _page("This Jarvis does not use Google. Sign in with your PIN in the Jarvis app.", 404)
         resp = RedirectResponse("/api/auth/google/start", status_code=302)
         resp.set_cookie(PENDING_COOKIE, _pending_serializer().dumps(want), max_age=PENDING_SECONDS,
                         httponly=True, secure=config.COOKIE_SECURE, samesite="lax", path="/")

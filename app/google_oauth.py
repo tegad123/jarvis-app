@@ -102,6 +102,34 @@ def _missing_origin_page() -> HTMLResponse:
     )
 
 
+def offered() -> bool:
+    """Whether this tenant can sign anyone in, or connect anything, with Google."""
+    return (not config.google_off() and bool(config.public_origin())
+            and (config.oauth_mock() or config.oauth_client_path() is not None))
+
+
+def _google_off_page() -> HTMLResponse:
+    """APP_GOOGLE=off. Said here, on this tenant's own page, before a browser
+    is sent to Google with an address Google does not know."""
+    log.warning("google: a sign-in or connect start was refused; Google is off on this tenant")
+    try:
+        from . import tenant_delete  # noqa: PLC0415
+        # A deleted team's databases stay empty: nothing is counted there.
+        if not tenant_delete.closed():
+            threads_mod.bump_counter("google_off_refused")
+    except Exception:
+        log.error("google: counter bump failed (google_off_refused)")
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Google is not used here</title>"
+        "<body style='font-family:sans-serif;max-width:36em;margin:4em auto'>"
+        "<h1>This Jarvis does not use Google</h1>"
+        "<p>Nobody signs in to this team with Google, and no Google account can be "
+        "connected to it. Sign in with your PIN.</p>"
+        "<p><a href='/'>Back</a></p>",
+        status_code=404,
+    )
+
+
 def _missing_client_page() -> HTMLResponse:
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>Google sign-in unavailable</title>"
@@ -288,6 +316,8 @@ def start_login(request: Request, response: Response):
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Try again shortly.",
         )
+    if config.google_off():
+        return _google_off_page()
     origin = _origin_or_page()
     if not origin:
         return _missing_origin_page()
@@ -325,6 +355,8 @@ def start_connect(request: Request, response: Response, sess: dict, purpose: str
     """PURPOSE_CONNECT: five-scope assistant mailbox (caller required owner/admin).
     PURPOSE_CONNECT_PERSON: the signed-in person's own Google (caller required a person)."""
     scopes = _SCOPES_FOR[purpose]
+    if config.google_off():
+        return _google_off_page()
     origin = _origin_or_page()
     if not origin:
         return _missing_origin_page()
@@ -606,6 +638,8 @@ def callback(request: Request, response: Response):
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Try again shortly.",
         )
+    if config.google_off():
+        return _google_off_page()
     origin = config.public_origin()
     if not origin:
         resp = JSONResponse({"detail": "APP_PUBLIC_ORIGIN is not set."}, status_code=503)

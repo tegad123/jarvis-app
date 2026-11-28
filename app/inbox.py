@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
-from . import google_connection as google_conn
+from . import config, google_connection as google_conn
 
 log = logging.getLogger("app.inbox")
 
@@ -205,6 +205,10 @@ def snapshot() -> Dict[str, Any]:
     if state.get("google_email"):
         mailbox = state["google_email"]
     if status != google_conn.STATUS_CONNECTED:
+        if config.google_off():
+            # No Connect button: the page it opens could only refuse.
+            return _empty("unavailable", mailbox,
+                          "Google is not set up for this team, so Jarvis has no mailbox to show here.")
         if status == google_conn.STATUS_NEEDS_REAUTH:
             notice = "Jarvis's mailbox needs to be connected again before this list can fill."
         else:

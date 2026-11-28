@@ -23,6 +23,10 @@ ports:
   hooks: 18792
 
 public_origin: https://acmerealty.app.yamin.io   # feeds APP_PUBLIC_ORIGIN; not runtime.json
+# Optional, each absent by default (scripts/provision_tenant.py, signin_lines):
+#   signin: google           the public side signs in with Google only
+#   google: off              no Google on this tenant: not offered, nothing to connect
+#   operator_access: host    the operator passphrase works on the host only
 
 sheet_id: ""                          # real; empty allowed until wired
 
