@@ -333,6 +333,47 @@ public final class JarvisClient {
         adopt(try APIDecoding.decode(AppTokens.self, from: data))
     }
 
+    // MARK: Sign in with Apple
+
+    /// A one-time nonce for one Apple sign-in. Ask for a new one each time.
+    public func appleNonce() async throws -> AppleNonce {
+        let data = try await send(method: "POST", path: "/api/app/apple/nonce")
+        struct Box: Decodable { var nonce: String }
+        return AppleNonce(nonce: try APIDecoding.decode(Box.self, from: data).nonce)
+    }
+
+    private static func appleBody(_ credential: AppleCredential, _ nonce: AppleNonce) -> [String: Any] {
+        var body: [String: Any] = ["identity_token": credential.identityToken, "nonce": nonce.nonce]
+        if let code = credential.authorizationCode, !code.isEmpty { body["authorization_code"] = code }
+        return body
+    }
+
+    /// Trades Apple's identity token for this phone's tokens. The server
+    /// checks the token with Apple's keys and decides who it is.
+    public func signInWithApple(_ credential: AppleCredential, nonce: AppleNonce, deviceName: String) async throws {
+        var body = Self.appleBody(credential, nonce)
+        body["device_name"] = deviceName.isEmpty ? "iPhone" : deviceName
+        body["platform"] = "ios"
+        let data = try await send(method: "POST", path: "/api/app/apple", body: try Self.json(body))
+        adopt(try APIDecoding.decode(AppTokens.self, from: data))
+    }
+
+    public func appleLink() async throws -> AppleLink {
+        let data = try await send(method: "GET", path: "/api/apple/link")
+        return try APIDecoding.decode(AppleLink.self, from: data)
+    }
+
+    /// Links this Apple Account to the signed-in person.
+    public func linkApple(_ credential: AppleCredential, nonce: AppleNonce) async throws -> AppleLink {
+        let data = try await send(method: "POST", path: "/api/apple/link", body: try Self.json(Self.appleBody(credential, nonce)))
+        return try APIDecoding.decode(AppleLink.self, from: data)
+    }
+
+    public func unlinkApple() async throws -> AppleUnlink {
+        let data = try await send(method: "DELETE", path: "/api/apple/link")
+        return try APIDecoding.decode(AppleUnlink.self, from: data)
+    }
+
     public func logout() async {
         if tokens != nil {
             _ = try? await send(method: "POST", path: "/api/app/signout", acceptError: true)
@@ -352,10 +393,21 @@ public final class JarvisClient {
     /// Turns off this person's sign-in and records a pending deletion request.
     /// Refuses a body that claims the account was deleted.
     public func requestAccountDeletion(pin: String) async throws -> DeletionReceipt {
-        let body = try Self.json([
+        try await requestAccountDeletion(body: ["confirm": AIDisclosure.confirmPhrase, "pin": pin])
+    }
+
+    /// The same request, confirmed with a fresh Apple sign-in instead of a
+    /// PIN, for a person who signs in with Apple and was never given one.
+    public func requestAccountDeletion(apple credential: AppleCredential, nonce: AppleNonce) async throws -> DeletionReceipt {
+        try await requestAccountDeletion(body: [
             "confirm": AIDisclosure.confirmPhrase,
-            "pin": pin,
+            "apple_identity_token": credential.identityToken,
+            "apple_nonce": nonce.nonce,
         ])
+    }
+
+    private func requestAccountDeletion(body fields: [String: Any]) async throws -> DeletionReceipt {
+        let body = try Self.json(fields)
         let data = try await send(method: "POST", path: "/api/account/deletion-request", body: body)
         let receipt = try APIDecoding.decode(DeletionReceipt.self, from: data)
         if receipt.deleted || receipt.deletion != "pending" || !receipt.deactivated {

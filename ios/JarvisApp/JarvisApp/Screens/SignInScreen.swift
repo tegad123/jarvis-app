@@ -4,14 +4,18 @@ import JarvisKit
 /// Sign-in, as jm/SignIn/SignIn.tsx and screens/Login.tsx draw it: Google
 /// first, PIN sign-in behind a link, a row per person, then the PIN.
 ///
-/// The web's "Operator access" link is not here: the server never signs a
-/// phone in on the operator passphrase (app/devices.py). In its place is the
-/// way back to the address screen, which the web does not need.
+/// Three things differ from the web. "Continue with Apple" is here, under
+/// Google, when the server offers it: the App Store asks for it beside any
+/// other sign-in service. Each button shows only when this Jarvis offers
+/// that way in (GET /api/auth/methods), so nobody taps into a dead end. And
+/// the web's "Operator access" link is not here: the server never signs a
+/// phone in on the operator passphrase (app/devices.py). In its place are
+/// the way back to the address screen and the privacy policy.
 struct SignInScreen: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var people: [PersonChoice]?
-    @State private var googleOnly = false
+    @State private var methods = AuthMethods()
     @State private var pinOpen: Bool
     @State private var who: String?
     @State private var pin = ""
@@ -29,7 +33,7 @@ struct SignInScreen: View {
 
     private var subtitle: String {
         if pinOpen { return who == nil ? "Choose who you are." : "Enter your PIN to continue." }
-        return googleOnly ? "Continue with Google." : "Continue with Google, or sign in with a PIN."
+        return SignInWording.subtitle(methods)
     }
 
     var body: some View {
@@ -64,12 +68,21 @@ struct SignInScreen: View {
             .padding(.bottom, JM.Space.s5)
 
             // One primary at a time: once the PIN form is open, its Continue is.
-            JMButton("Continue with Google", kind: pinOpen ? .secondary : .primary, wide: true, tall: true) {
-                Task { await google() }
+            if methods.google {
+                JMButton("Continue with Google", kind: pinOpen ? .secondary : .primary, wide: true, tall: true) {
+                    Task { await google() }
+                }
+                .disabled(busy)
             }
-            .disabled(busy)
 
-            if !googleOnly {
+            if methods.apple {
+                AppleSignInButton(light: model.light) {
+                    Task { await apple() }
+                }
+                .disabled(busy)
+            }
+
+            if methods.pin && (methods.google || methods.apple) {
                 link(pinOpen ? "Hide PIN sign-in" : "Sign in with PIN", style: .label, color: .jmAccentText) {
                     pinOpen.toggle()
                     pin = ""
@@ -129,6 +142,10 @@ struct SignInScreen: View {
                 Task { await model.forgetOrigin() }
             }
             .padding(.top, JM.Space.s4)
+
+            link("Privacy policy", style: .caption, color: .jmFgSecondary) {
+                Platform.open(AppLinks.privacyPolicy)
+            }
         }
     }
 
@@ -175,9 +192,11 @@ struct SignInScreen: View {
     }
 
     private func load() async {
-        let methods = await model.client.authMethods()
+        let offered = await model.client.authMethods()
         let roster = (try? await model.client.people()) ?? []
-        googleOnly = methods.googleOnly
+        methods = offered
+        // No other way in: open the PIN form rather than show a lone link.
+        if offered.pin && !offered.google && !offered.apple { pinOpen = true }
         // With exactly one person there is nobody to choose between.
         if roster.count == 1 { who = roster[0].personKey }
         if let status = model.status {
@@ -193,6 +212,16 @@ struct SignInScreen: View {
         busy = true
         defer { busy = false }
         if let problem = await model.signInWithGoogle() {
+            error = problem
+        }
+    }
+
+    private func apple() async {
+        if busy { return }
+        error = nil
+        busy = true
+        defer { busy = false }
+        if let problem = await model.signInWithApple() {
             error = problem
         }
     }

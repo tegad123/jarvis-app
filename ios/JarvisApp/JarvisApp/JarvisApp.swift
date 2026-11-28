@@ -148,6 +148,41 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Sign in with Apple (app/apple_signin.py). The server issues a one-time
+    /// nonce, iOS shows Apple's sheet, and the identity token Apple signs is
+    /// traded for this phone's tokens. Who the Apple Account is on this team
+    /// is the server's decision. Returns a sentence when it fails and nil
+    /// when it worked or the person closed the sheet.
+    func signInWithApple() async -> String? {
+        do {
+            let nonce = try await client.appleNonce()
+            let credential = try await Platform.appleSignIn(requestNonce: nonce.requestNonce)
+            try await client.signInWithApple(credential, nonce: nonce, deviceName: Platform.deviceName)
+            session = try await client.session()
+            return nil
+        } catch JarvisError.cancelled {
+            return nil
+        } catch let error as JarvisError {
+            return error.serverMessage ?? "Something went wrong. Try again."
+        } catch is AppleSignInFailed {
+            return Self.appleFailed
+        } catch {
+            return "Could not reach Jarvis."
+        }
+    }
+
+    /// A fresh Apple sign-in for a confirmation or a link, with its nonce.
+    /// Nil when the person closed the sheet.
+    func appleProof() async throws -> (AppleCredential, AppleNonce)? {
+        do {
+            let nonce = try await client.appleNonce()
+            let credential = try await Platform.appleSignIn(requestNonce: nonce.requestNonce)
+            return (credential, nonce)
+        } catch JarvisError.cancelled {
+            return nil
+        }
+    }
+
     /// The sentence to show for a failed call: the server's own when it sent
     /// one, else `fallback`. A 401 signs the person out and returns nil,
     /// because the sign-in screen is the message. (JarvisKit has by then
@@ -187,6 +222,8 @@ final class AppModel: ObservableObject {
         let plain = sentence.isEmpty || sentence.hasPrefix("The server answered")
         return LoadProblem(message: message, detail: plain ? "HTTP \(status)" : sentence)
     }
+
+    static let appleFailed = "Apple sign-in did not finish. Check that this iPhone is signed in to an Apple Account, then try again."
 
     static let googleFailed = "That Google account isn't on this Jarvis. Ask the owner to add your email, or try another account."
 

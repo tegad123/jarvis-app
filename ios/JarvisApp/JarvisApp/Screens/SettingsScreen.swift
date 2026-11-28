@@ -13,6 +13,9 @@ struct SettingsScreen: View {
     @State private var problem: LoadProblem?
     @State private var phase: SettingsWording.GooglePhase = .idle
     @State private var confirm = false
+    /// False on a Jarvis with no Google sign-in set up: Connect would open a
+    /// page that can only say so.
+    @State private var googleOffered = true
 
     private var connected: Bool {
         connection?.status == "connected" || connection?.status == "needs_reauth"
@@ -39,10 +42,12 @@ struct SettingsScreen: View {
 
                 SettingsSection(
                     title: "Your Google account",
-                    description: "Your assistant uses it to check your calendar and email.",
+                    description: connected || googleOffered
+                        ? "Your assistant uses it to check your calendar and email."
+                        : "Your assistant can use it to check your calendar and email. Google is not set up for this team yet.",
                     status: connection != nil || phase != .idle ? SettingsWording.googleStatus(connection, phase: phase).status : nil,
                     rows: googleRows,
-                    showsActions: phase != .disconnecting,
+                    showsActions: phase != .disconnecting && (connected || googleOffered),
                     actions: {
                         if !connected {
                             JMButton("Connect", kind: .primary) {
@@ -83,6 +88,7 @@ struct SettingsScreen: View {
     }
 
     private func load() async {
+        googleOffered = await model.client.authMethods().google
         do {
             let next = try await model.client.googleConnection()
             connection = next

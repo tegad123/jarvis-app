@@ -29,7 +29,8 @@ enum PreviewFixtures {
 {
  "pin": true,
  "passphrase": true,
- "google": true
+ "google": true,
+ "apple": true
 }
 """#,
         "/api/people": #"""
@@ -1060,6 +1061,15 @@ enum PreviewFixtures {
  "google_email": "dana@sample-brokerage.example",
  "connected_at": "@@AGO:28800@@",
  "refreshed_at": "@@AGO:120@@"
+}
+"""#,
+        "/api/apple/link": #"""
+{
+ "enabled": true,
+ "linked": false,
+ "email": null,
+ "linked_at": null,
+ "revocable": false
 }
 """#,
         "/api/browser/status": #"""

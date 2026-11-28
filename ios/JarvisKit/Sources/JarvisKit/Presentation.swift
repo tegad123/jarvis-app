@@ -626,6 +626,44 @@ public enum Wording {
     }
 }
 
+/// Words for the Sign in with Apple card and for closing a sign-in.
+public enum AppleWording {
+    public static let removeOnPhone = "To finish, open Settings on this iPhone, tap your name, Sign in with Apple, Jarvis, then Stop Using Apple Account."
+
+    public static func description(linked: Bool) -> String {
+        linked
+            ? "Your Apple Account signs you in to this Jarvis. Unlinking does not sign this phone out."
+            : "Link your Apple Account to sign in to this Jarvis with it. Hide My Email works here."
+    }
+
+    public static func account(_ email: String?) -> String {
+        guard let email, !email.isEmpty else { return "Apple Account" }
+        return email
+    }
+
+    /// What the sign-in screen shows after a sign-in is turned off: the
+    /// server's sentence, and what is left to do when Apple was not told.
+    public static func closed(_ receipt: DeletionReceipt) -> String {
+        guard let apple = receipt.apple, apple.unlinked, !apple.revokedAtApple else { return receipt.detail }
+        return receipt.detail + " Apple was not told. " + removeOnPhone
+    }
+}
+
+/// The line under "Jarvis" on the sign-in screen: only the ways in that this
+/// Jarvis offers. With Google and a PIN it is the web's sentence.
+public enum SignInWording {
+    public static func subtitle(_ methods: AuthMethods) -> String {
+        var services: [String] = []
+        if methods.google { services.append("Google") }
+        if methods.apple { services.append("Apple") }
+        if services.isEmpty {
+            return methods.pin ? "Sign in with your PIN." : "Sign-in is not set up on this Jarvis."
+        }
+        let first = "Continue with " + services.joined(separator: " or ")
+        return methods.pin ? first + ", or sign in with a PIN." : first + "."
+    }
+}
+
 public enum PinFormat {
     /// A whole PIN is twelve characters in three groups.
     public static let completeLength = 14

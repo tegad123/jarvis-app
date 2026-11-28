@@ -75,6 +75,17 @@ struct ConnectScreen: View {
                     .foregroundStyle(Color.jmFgSecondary)
                     .multilineTextAlignment(.center)
                     .padding(.top, JM.Space.s4)
+
+                Button {
+                    Platform.open(AppLinks.privacyPolicy)
+                } label: {
+                    Text("Privacy policy")
+                        .jmText(.caption)
+                        .foregroundStyle(Color.jmFgSecondary)
+                        .padding(.horizontal, JM.Space.s1)
+                        .padding(.vertical, 2)
+                }
+                .buttonStyle(JMPlainStyle())
             }
             .frame(maxWidth: JM.Size.signIn)
             .padding(.horizontal, JM.Space.s4)

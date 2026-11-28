@@ -6,7 +6,9 @@ import * as fx from './fixtures.mjs'
 /** The answer to a signed-in GET, or null when the stub has none. */
 export function get(path, search, state) {
   if (path === '/api/session') return fx.session(state.role)
-  if (path === '/api/auth/methods') return { pin: true, passphrase: true, google: true }
+  // `apple` is for the phone (app/apple_signin.py); the web front does not read it.
+  if (path === '/api/auth/methods') return { pin: true, passphrase: true, google: true, apple: true }
+  if (path === '/api/apple/link') return { enabled: true, linked: false, email: null, linked_at: null, revocable: false }
   if (path === '/api/people') return { people: fx.PEOPLE }
   if (path === '/api/team/directory') return { people: fx.PEOPLE }
   if (path === '/api/threads') return fx.threads(state.role)
@@ -49,6 +51,7 @@ export function paths(role) {
     '/api/leads',
     ...leads.map((l) => `/api/leads/${l.lead_id}`),
     '/api/google/connection',
+    '/api/apple/link',
     '/api/browser/status',
     '/api/browser/logins',
     '/api/imessage/status',

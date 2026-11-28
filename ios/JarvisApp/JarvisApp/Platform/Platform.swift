@@ -3,7 +3,12 @@ import JarvisKit
 
 // Everything that needs UIKit or another iOS framework lives in this file,
 // so the screens themselves are plain SwiftUI: font registration, the system
-// sign-in sheet, the photo and file pickers, the pasteboard, opening a link.
+// sign-in sheets (web and Apple), the photo and file pickers, the pasteboard,
+// opening a link.
+
+/// The Apple sheet ended without a credential and the person did not cancel
+/// it: no Apple Account on the phone, or iOS could not finish.
+struct AppleSignInFailed: Error {}
 
 /// A photo or document the person picked, ready to upload.
 struct PickedFile {
@@ -71,6 +76,125 @@ enum Platform {
         let flow = WebSignIn()
         return try await flow.run(url: url, callbackScheme: callbackScheme)
     }
+
+    /// Shows the system Sign in with Apple sheet and waits for its answer.
+    /// `requestNonce` is the hash Apple writes into the identity token
+    /// (AppleNonce.requestNonce). Only the email is asked for: the server
+    /// uses it to find the team member, and Jarvis already has their name.
+    /// Throws `JarvisError.cancelled` when the person closes the sheet and
+    /// `AppleSignInFailed` when iOS could not finish.
+    @MainActor static func appleSignIn(requestNonce: String) async throws -> AppleCredential {
+        let flow = AppleSignIn()
+        return try await flow.run(requestNonce: requestNonce)
+    }
+
+    @MainActor fileprivate static func keyWindow() -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        return windows.first { $0.isKeyWindow } ?? windows.first ?? ASPresentationAnchor()
+    }
+}
+
+/// One run of the Sign in with Apple sheet.
+private final class AppleSignIn: NSObject, ASAuthorizationControllerDelegate,
+    ASAuthorizationControllerPresentationContextProviding {
+    private var controller: ASAuthorizationController?
+    private var anchor: ASPresentationAnchor?
+    private var continuation: CheckedContinuation<AppleCredential, Error>?
+    private let lock = NSLock()
+
+    @MainActor func run(requestNonce: String) async throws -> AppleCredential {
+        anchor = Platform.keyWindow()
+        let request = ASAuthorizationAppleIDProvider().createRequest()
+        request.requestedScopes = [.email]
+        request.nonce = requestNonce
+        let controller = ASAuthorizationController(authorizationRequests: [request])
+        controller.delegate = self
+        controller.presentationContextProvider = self
+        self.controller = controller
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AppleCredential, Error>) in
+            self.continuation = continuation
+            controller.performRequests()
+        }
+    }
+
+    func authorizationController(
+        controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization
+    ) {
+        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+              let tokenData = credential.identityToken,
+              let token = String(data: tokenData, encoding: .utf8), !token.isEmpty else {
+            finish(.failure(AppleSignInFailed()))
+            return
+        }
+        let code = credential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) }
+        finish(.success(AppleCredential(identityToken: token, authorizationCode: code)))
+    }
+
+    func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+        if let known = error as? ASAuthorizationError, known.code == .canceled {
+            finish(.failure(JarvisError.cancelled))
+        } else {
+            finish(.failure(AppleSignInFailed()))
+        }
+    }
+
+    private func finish(_ result: Result<AppleCredential, Error>) {
+        lock.lock()
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume(with: result)
+    }
+
+    func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+        // Set in run(), before the sheet starts.
+        anchor!
+    }
+}
+
+/// Apple's own "Continue with Apple" button, as the App Store asks for: the
+/// system control, black on the light theme and white on the dark one, at
+/// the height and shape of the buttons beside it.
+struct AppleSignInButton: View {
+    var light: Bool
+    var action: () -> Void
+
+    var body: some View {
+        AppleIDButton(style: light ? .black : .white, action: action)
+            .frame(maxWidth: .infinity)
+            .frame(height: JM.Size.touch)
+            // The style is fixed when the control is made.
+            .id(light)
+            .accessibilityLabel("Continue with Apple")
+    }
+}
+
+private struct AppleIDButton: UIViewRepresentable {
+    var style: ASAuthorizationAppleIDButton.Style
+    var action: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+
+    func makeUIView(context: Context) -> ASAuthorizationAppleIDButton {
+        let button = ASAuthorizationAppleIDButton(authorizationButtonType: .continue, authorizationButtonStyle: style)
+        // The app's buttons are capsules.
+        button.cornerRadius = JM.Size.touch / 2
+        button.addTarget(context.coordinator, action: #selector(Coordinator.tapped), for: .touchUpInside)
+        return button
+    }
+
+    func updateUIView(_ button: ASAuthorizationAppleIDButton, context: Context) {
+        context.coordinator.action = action
+    }
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+
+        init(action: @escaping () -> Void) { self.action = action }
+
+        @objc func tapped() { action() }
+    }
 }
 
 /// One run of the system sign-in sheet. The window is looked up before the
@@ -82,9 +206,7 @@ private final class WebSignIn: NSObject, ASWebAuthenticationPresentationContextP
     private let lock = NSLock()
 
     @MainActor func run(url: URL, callbackScheme: String) async throws -> URL {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let windows = scenes.flatMap { $0.windows }
-        anchor = windows.first { $0.isKeyWindow } ?? windows.first ?? ASPresentationAnchor()
+        anchor = Platform.keyWindow()
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             self.continuation = continuation
@@ -233,6 +355,18 @@ enum Platform {
     static func preparedPhoto(_ data: Data) -> Data? { nil }
     @MainActor static func webSignIn(url: URL, callbackScheme: String) async throws -> URL {
         throw JarvisError.cancelled
+    }
+    @MainActor static func appleSignIn(requestNonce: String) async throws -> AppleCredential {
+        throw AppleSignInFailed()
+    }
+}
+
+struct AppleSignInButton: View {
+    var light: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button("Continue with Apple", action: action)
     }
 }
 

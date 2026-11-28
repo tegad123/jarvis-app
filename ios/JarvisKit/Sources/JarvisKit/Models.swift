@@ -47,15 +47,97 @@ public struct AuthMethods: Decodable, Equatable {
     public var pin: Bool
     public var passphrase: Bool
     public var google: Bool
+    /// Sign in with Apple (app/apple_signin.py). A server that predates it
+    /// does not send the key, and that reads as off.
+    public var apple: Bool
 
-    public init(pin: Bool = true, passphrase: Bool = true, google: Bool = true) {
+    public init(pin: Bool = true, passphrase: Bool = true, google: Bool = true, apple: Bool = false) {
         self.pin = pin
         self.passphrase = passphrase
         self.google = google
+        self.apple = apple
+    }
+
+    enum CodingKeys: String, CodingKey { case pin, passphrase, google, apple }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        pin = try box.decode(Bool.self, forKey: .pin)
+        passphrase = try box.decode(Bool.self, forKey: .passphrase)
+        google = try box.decode(Bool.self, forKey: .google)
+        apple = try box.decodeIfPresent(Bool.self, forKey: .apple) ?? false
     }
 
     /// The public address of a Google-only tenant: no PIN is offered.
     public var googleOnly: Bool { !pin && !passphrase }
+}
+
+/// Addresses the app links to that are not on the tenant.
+public enum AppLinks {
+    /// The privacy policy (site/privacy.md, published at yamin.io). The same
+    /// address is the one in the App Store listing.
+    public static let privacyPolicy = URL(string: "https://yamin.io/privacy")!
+}
+
+/// One Sign in with Apple attempt. The server issues `nonce`; iOS is given
+/// `requestNonce` (its SHA-256, in hex) and Apple puts that in the identity
+/// token. The server only accepts the token together with the nonce itself,
+/// once, so a copied token is no use to anyone else.
+public struct AppleNonce: Equatable, Sendable {
+    public let nonce: String
+
+    public init(nonce: String) { self.nonce = nonce }
+
+    public var requestNonce: String {
+        SHA256.hash(Array(nonce.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// What iOS hands back from the Apple sheet, as the server wants it.
+public struct AppleCredential: Equatable, Sendable {
+    public var identityToken: String
+    public var authorizationCode: String?
+
+    public init(identityToken: String, authorizationCode: String?) {
+        self.identityToken = identityToken
+        self.authorizationCode = authorizationCode
+    }
+}
+
+/// GET /api/apple/link: whether this person's Apple Account signs them in.
+public struct AppleLink: Decodable, Equatable {
+    public var enabled: Bool
+    public var linked: Bool
+    public var email: String?
+    public var linkedAt: String?
+    /// False when the server holds nothing it could revoke at Apple.
+    public var revocable: Bool
+
+    public init(enabled: Bool = false, linked: Bool = false, email: String? = nil, linkedAt: String? = nil, revocable: Bool = false) {
+        self.enabled = enabled
+        self.linked = linked
+        self.email = email
+        self.linkedAt = linkedAt
+        self.revocable = revocable
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, linked, email, revocable
+        case linkedAt = "linked_at"
+    }
+}
+
+/// DELETE /api/apple/link. `revokedAtApple` false means the server forgot the
+/// link but could not tell Apple; `detail` then says how to finish on the phone.
+public struct AppleUnlink: Decodable, Equatable {
+    public var removed: Bool
+    public var revokedAtApple: Bool
+    public var detail: String?
+
+    enum CodingKeys: String, CodingKey {
+        case removed, detail
+        case revokedAtApple = "revoked_at_apple"
+    }
 }
 
 /// What the phone sign-in path returns (app/devices.py). Kept in memory and,
@@ -815,9 +897,21 @@ public struct DeletionReceipt: Decodable, Equatable {
     public var deletion: String
     public var personKey: String
     public var detail: String
+    /// What happened to the person's Apple link, when the server says.
+    public var apple: AppleClosure?
+
+    public struct AppleClosure: Decodable, Equatable {
+        public var unlinked: Bool
+        public var revokedAtApple: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case unlinked
+            case revokedAtApple = "revoked_at_apple"
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
-        case ok, deleted, deactivated, deletion, detail
+        case ok, deleted, deactivated, deletion, detail, apple
         case personKey = "person_key"
     }
 }
