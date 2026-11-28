@@ -126,10 +126,6 @@ except Exception:
 # guards a single shared passphrase, so unbounded guessing is not acceptable.
 LOGIN_MAX_FAILURES = int(get("APP_LOGIN_MAX_FAILURES", "10"))
 LOGIN_WINDOW_SECONDS = int(get("APP_LOGIN_WINDOW_SECONDS", "300"))
-# Per-person PIN lockout (app/auth.py): this many wrong PINs for one person key
-# lock it for this long.
-LOGIN_LOCK_FAILURES = int(get("APP_LOGIN_LOCK_FAILURES", "5"))
-LOGIN_LOCK_SECONDS = int(get("APP_LOGIN_LOCK_SECONDS", "900"))
 
 # Public origin for OAuth redirect_uri. Scheme + host, no trailing slash.
 # Required to START Google login; never guessed from request.base_url.
@@ -177,8 +173,13 @@ def oauth_state_prefix() -> str:
 
 def google_only_in_public() -> bool:
     """APP_SIGNIN=google: requests that came through Cloudflare or the front
-    door can only sign in with Google; PIN and passphrase stay loopback-only."""
-    return (get("APP_SIGNIN") or "pin").strip().lower() == "google"
+    door can only sign in with Google (or Apple, on the phone); the operator
+    passphrase stays loopback-only."""
+    return (get("APP_SIGNIN") or "").strip().lower() == "google"
+
+
+def signin_setting_is_legacy_pin() -> bool:
+    return (get("APP_SIGNIN") or "").strip().lower() == "pin"
 
 
 def google_off() -> bool:
@@ -197,6 +198,10 @@ def operator_host_only() -> bool:
 
 def signin_settings_problem() -> Optional[str]:
     """A misspelt value must not read as the open setting."""
+    # "pin" was the old name for "not Google-only". It still means that, and
+    # no longer means a PIN: main.py logs when a unit still carries it.
+    if (get("APP_SIGNIN") or "").strip().lower() not in ("", "google", "pin"):
+        return "APP_SIGNIN must be google or unset"
     if (get("APP_GOOGLE") or "on").strip().lower() not in ("on", "off"):
         return "APP_GOOGLE must be on or off"
     if (get("APP_OPERATOR_ACCESS") or "public").strip().lower() not in ("public", "host"):
@@ -224,7 +229,7 @@ def google_token_key_list() -> Optional[List[str]]:
     """Fernet keys from APP_GOOGLE_TOKEN_KEY (comma-separated new,old).
 
     Returns the list, or None if unset. Never logs the values. Connect routes
-    call config.require when they need the key; PIN login never does.
+    call config.require when they need the key; signing in never does.
     """
     raw = get("APP_GOOGLE_TOKEN_KEY")
     if not raw:

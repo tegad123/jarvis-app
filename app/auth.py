@@ -1,13 +1,14 @@
-"""Passphrase login and signed session cookies.
+"""Sessions: the signed cookie, the operator passphrase, and the role gates.
 
-One shared passphrase (APP_PASSPHRASE) is exchanged for a signed, timestamped
-cookie (APP_SESSION_SECRET). The passphrase itself is never stored in the
-cookie — only an opaque session payload — so a captured cookie expires on its
-own and cannot be replayed into a new session after APP_SESSION_SECRET rotates.
+A person signs in with Google (app/google_oauth.py) or, on the phone, with an
+Apple Account linked to them (app/apple_signin.py). Either ends in the same
+signed, timestamped cookie (APP_SESSION_SECRET) or, on the phone, the tokens
+in app/devices.py. There is no PIN.
 
-This is v1 auth for a single-operator app. Per-tenant user accounts land with
-the customer app; the interface here (`current_session` as a FastAPI
-dependency) does not change when they do.
+The operator passphrase (APP_PASSPHRASE) is the one secret this module
+checks. It opens a break-glass OPERATOR session that belongs to no person.
+It is never stored in the cookie, so a captured cookie expires on its own and
+cannot be replayed after APP_SESSION_SECRET rotates.
 """
 
 import hmac
@@ -59,11 +60,12 @@ def from_public(request: Request) -> bool:
 
 
 def secret_signin_allowed(request: Request) -> bool:
-    """PIN and passphrase sign-in. Refused from the public side when the
-    tenant is Google-only; counted and logged when that happens."""
+    """The operator passphrase is the only secret anyone types here. Refused
+    from the public side when the tenant is Google-only; counted and logged
+    when that happens."""
     if not (config.google_only_in_public() and from_public(request)):
         return True
-    log.warning("sign-in: a PIN or passphrase attempt from the public side was refused (Google only)")
+    log.warning("sign-in: a passphrase attempt from the public side was refused (Google only)")
     try:
         from . import threads as threads_mod  # noqa: PLC0415
         threads_mod.bump_counter("signin_secret_refused_public")
@@ -109,24 +111,6 @@ def clear_failures(request: Request) -> None:
     _failures.pop(_client_ip(request), None)
 
 
-# ------------------------------------------------------------ person lockout
-#
-# The per-IP throttle above is spoofable and resets as failures age out. This
-# is the account-side guard: LOGIN_LOCK_FAILURES wrong PINs for one person key
-# lock that key for LOGIN_LOCK_SECONDS, whoever is asking and from wherever,
-# and a right PIN is refused until the lock lapses. Keys that do not exist lock
-# the same way, so the lock never reveals which person keys are real. State is
-# in this process's memory: an app restart clears every lock.
-
-_LOCK_TABLE_MAX = 10_000
-_pin_failures: Dict[str, Deque[float]] = defaultdict(deque)
-_locked_until: Dict[str, float] = {}
-
-
-def _lock_key(person_key: str) -> str:
-    return (person_key or "").strip().lower()[:128]
-
-
 def _bump(name: str) -> None:
     try:
         from . import threads
@@ -135,63 +119,7 @@ def _bump(name: str) -> None:
         log.warning("login counter %s could not be bumped", name)
 
 
-def person_locked(person_key: str) -> float:
-    """Seconds left on this person key's lock, 0 when it is not locked."""
-    key = _lock_key(person_key)
-    until = _locked_until.get(key, 0.0)
-    left = until - time.time()
-    if left > 0:
-        _bump("login_refused_locked")
-        log.warning("login refused: person key %r is locked for %ds more", key, int(left))
-        return left
-    if until:
-        _locked_until.pop(key, None)
-    return 0.0
-
-
-def record_pin_failure(person_key: str) -> bool:
-    """Count a wrong PIN; True when this failure locked the key."""
-    key = _lock_key(person_key)
-    now = time.time()
-    if len(_pin_failures) >= _LOCK_TABLE_MAX and key not in _pin_failures:
-        for k in [k for k, b in _pin_failures.items() if not b or now - b[-1] > config.LOGIN_LOCK_SECONDS]:
-            _pin_failures.pop(k, None)
-        if len(_pin_failures) >= _LOCK_TABLE_MAX:
-            _pin_failures.pop(next(iter(_pin_failures)))
-            log.warning("login lockout table full; dropped the oldest person key")
-    bucket = _pin_failures[key]
-    while bucket and now - bucket[0] > config.LOGIN_LOCK_SECONDS:
-        bucket.popleft()
-    bucket.append(now)
-    _bump("login_pin_failed")
-    log.warning("login failed: wrong PIN for person key %r (%d of %d)",
-                key, len(bucket), config.LOGIN_LOCK_FAILURES)
-    if len(bucket) >= config.LOGIN_LOCK_FAILURES:
-        _locked_until[key] = now + config.LOGIN_LOCK_SECONDS
-        _pin_failures.pop(key, None)
-        _bump("login_locked")
-        log.warning("login locked: person key %r after %d wrong PINs, for %ds",
-                    key, config.LOGIN_LOCK_FAILURES, config.LOGIN_LOCK_SECONDS)
-        return True
-    return False
-
-
-def lock_duration_text() -> str:
-    s = config.LOGIN_LOCK_SECONDS
-    return f"{s // 60} minutes" if s >= 120 else f"{s} seconds"
-
-
-def clear_pin_failures(person_key: str) -> None:
-    _pin_failures.pop(_lock_key(person_key), None)
-
-
 # --------------------------------------------------------------------- login
-
-def verify_pin(person_key: str, pin: str):
-    """Per-person sign-in. Returns the account or None."""
-    from . import accounts
-    return accounts.verify(person_key, pin)
-
 
 def operator_passphrases() -> Dict[str, str]:
     """label -> passphrase. APP_PASSPHRASE is the primary (label from
@@ -255,30 +183,16 @@ def clear_cookie(response: Response) -> None:
     response.delete_cookie(config.COOKIE_NAME, path="/")
 
 
-def pin_signin(request: Request, person_key: str, pin: str) -> dict:
-    """The PIN check shared by the web login and the phone app. Returns the
-    account; raises 429 for a lock and 401 for anything else, with one message
-    for "no such person", "wrong PIN" and "disabled" so the answer never says
-    which person keys are real. The caller has already checked the per-IP
-    throttle and secret_signin_allowed."""
-    if person_locked(person_key):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Too many wrong PINs. Sign-in is locked for {lock_duration_text()}.",
-        )
-    acct = verify_pin(person_key, pin or "")
-    if not acct:
-        record_failure(request)
-        if record_pin_failure(person_key):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Too many wrong PINs. Sign-in is locked for {lock_duration_text()}.",
-            )
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="That PIN is not right.")
-    clear_failures(request)
-    clear_pin_failures(person_key)
-    return acct
+PIN_REMOVED = "PIN sign-in was removed. Sign in with Google or Apple."
+
+
+def refuse_pin(where: str) -> None:
+    """A request that still carries a PIN. Always 410, whatever the PIN is:
+    nothing here can check one. Counted and logged so an old client or script
+    that keeps trying shows up."""
+    _bump("signin_pin_refused_removed")
+    log.warning("sign-in: a PIN was sent to %s; PIN sign-in was removed", where)
+    raise HTTPException(status_code=status.HTTP_410_GONE, detail=PIN_REMOVED)
 
 
 # ---------------------------------------------------------------- dependency
@@ -396,10 +310,10 @@ def require_bodies(sess: dict) -> dict:
       * support needs are STRUCTURAL. "Is the channel there, is she in it, did
         the event fire" is answerable from structure. Almost nothing an
         operator legitimately debugs requires reading what the customer said.
-      * when body access is genuinely needed, the route is an owner PIN reset
-        WITH THE OWNER'S CONSENT — accounts_cli set-pin, then the owner signs
-        in. That is auditable and the customer knows it happened. Quietly
-        reading their conversations from a support session is not.
+      * when body access is genuinely needed, the route is THE OWNER SIGNING
+        IN THEMSELVES, with Google or Apple, and showing the operator. Nobody
+        on the host can mint a person's session: an account holds no secret
+        to reset. The customer knows it happened because they did it.
     """
     if is_operator(sess):
         raise HTTPException(

@@ -175,7 +175,7 @@ if CANARY == "feed":
 S = {k: {"person_key": k, "role": r, "kind": "person"} for k, r in
      (("dana", "owner"), ("priya", "admin"), ("omar", "member"), ("maya", "member"))}
 for k, s in S.items():
-    accounts.set_pin(k, s["role"])
+    accounts.add(k, s["role"])
 S["op"] = {"person_key": None, "role": "operator", "operator": "operator", "kind": "operator"}
 who = {"v": "dana"}
 main.app.dependency_overrides[auth.current_session] = lambda: S[who["v"]]

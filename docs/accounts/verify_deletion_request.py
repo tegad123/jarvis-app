@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """A deletion *request* turns off one person's sign-in. It does not delete data.
 
-Runs in a child process against temp SQLite files and the lead-tracker stubs.
-Never a live tenant. Prints one RESULT line.
+Runs in a child process against temp SQLite files, the lead-tracker stubs and
+the app's own mock of Google. Never a live tenant. Prints one RESULT line.
+
+People sign in here the way they do anywhere: with Google (docs/signin_mock.py).
+The request is confirmed with a fresh Google sign-in (app/reauth.py; its own
+checks and canaries are in docs/accounts/verify_reauth.py). Confirming with
+Apple is in docs/mobile/verify_apple_signin.py.
 
 Checks:
 - a member cannot turn off someone else
-- a wrong confirmation or a wrong PIN changes nothing
+- a wrong confirmation, no fresh sign-in, a made-up one, or a PIN changes nothing
 - the person's own request sets deleted false, deactivates, and records pending
-- the old session is refused and the old PIN cannot sign in
+- the old session is refused and Google will not sign them in again
 - the other person's lead and task are still there, and so is the requester's
 - the only owner cannot turn themselves off, and their session still works
 - an admin can turn off another person without turning off the admin or the leads
@@ -30,59 +35,67 @@ spec.loader.exec_module(vlt)
 CHILD = r'''
 import json
 from fastapi.testclient import TestClient
-from app import accounts, leads_store, tasks_store
+from app import accounts, leads_store, reauth, tasks_store
 import app.main as main
+import signin_mock as sm
 
-pins = {key: accounts.set_pin(key) for key in ("dana", "priya", "omar", "maya")}
+mail = lambda who: f"{who}@example.com"
+for key in ("dana", "priya", "omar", "maya"):
+    accounts.add(key)
+    accounts.set_email(key, mail(key))
 leads_store.create("Omar Lead", owner_person="omar", emit=False)
 leads_store.create("Maya Lead", owner_person="maya", emit=False)
 tasks_store.create("Omar task", created_by="jarvis")
 tasks_store.create("Maya task", created_by="jarvis")
 
-def names(store, field):
-    return sorted((row.get("name") or row.get("title")) for row in store)
-
 c = TestClient(main.app)
 CONFIRM = "request-account-deletion"
 
 def login(who):
-    return c.post("/api/login", json={"person_key": who, "pin": pins[who]})
+    c.cookies.clear()
+    sm.google_signin(c, mail(who))
+    return sm.signed_in(c)
 
-def ask(pin, person=None, confirm=CONFIRM):
-    body = {"confirm": confirm, "pin": pin}
+def proof(who):
+    return sm.google_confirm(c, mail(who), reauth.ACCOUNT_DELETION, sheet=TestClient(main.app)).get("proof")
+
+def ask(person=None, confirm=CONFIRM, **body):
+    body = {"confirm": confirm, **body}
     if person:
         body["person_key"] = person
     return c.post("/api/account/deletion-request", json=body)
 
 out = {}
-login("omar")
-out["member_other"] = ask(pins["omar"], "maya").status_code
+out["signed_in"] = login("omar")
+fresh = proof("omar")
+out["member_other"] = ask("maya", google_proof=fresh).status_code
 out["maya_enabled"] = accounts.get("maya")["disabled"] == 0
-out["bad_confirm"] = ask(pins["omar"], confirm="please").status_code
-out["bad_pin"] = ask("nope").status_code
+out["bad_confirm"] = ask(confirm="please", google_proof=fresh).status_code
+out["no_proof"] = ask().status_code
+out["bad_proof"] = ask(google_proof="made-up-" + "x" * 24).status_code
+out["pin"] = ask(pin="abcd-1234-wxyz").status_code
 out["omar_enabled_before"] = accounts.get("omar")["disabled"] == 0
-r = ask(pins["omar"])
+r = ask(google_proof=fresh)
 body = r.json()
 out["self"] = [r.status_code, body.get("deleted"), body.get("deactivated"), body.get("deletion"),
                "not deleted" in (body.get("detail") or "")]
+out["confirmed_with"] = body.get("confirmed_with")
 out["session_after"] = c.get("/api/session").status_code
-out["login_after"] = login("omar").status_code
+out["login_after"] = login("omar")
 out["leads"] = sorted(row["name"] for row in leads_store.query())
 out["tasks"] = sorted(row["title"] for row in tasks_store.query())
-out["requests"] = c.app and accounts._ensure().execute(
-    "SELECT status, person_key FROM deletion_requests").fetchall()
-out["requests"] = [[row["status"], row["person_key"]] for row in out["requests"]]
-out["pin_cleared"] = accounts.get("omar")["pin_hash"] is None
+out["requests"] = [[row["status"], row["person_key"]] for row in accounts._ensure().execute(
+    "SELECT status, person_key FROM deletion_requests").fetchall()]
+out["columns"] = [row[1] for row in accounts._ensure().execute("PRAGMA table_info(accounts)")]
 
-login("maya")
-out["maya_session"] = c.get("/api/session").json().get("person_key")
+out["maya_session"] = login("maya")
 
 login("dana")
-r = ask(pins["dana"])
+r = ask(google_proof=proof("dana"))
 out["sole_owner"] = [r.status_code, accounts.get("dana")["disabled"] == 0, c.get("/api/session").status_code]
 
 login("priya")
-r = ask(pins["priya"], "maya")
+r = ask("maya", google_proof=proof("priya"))
 body = r.json()
 out["admin_other"] = [r.status_code, body.get("deleted"), accounts.get("maya")["disabled"] == 1,
                       accounts.get("priya")["disabled"] == 0]
@@ -114,7 +127,7 @@ def main() -> int:
         extra = os.environ.get("LT_PYTHONPATH", "")
         env.update({
             "APP_ROOT": str(APP_ROOT),
-            "PYTHONPATH": os.pathsep.join(x for x in (extra, str(APP_ROOT)) if x),
+            "PYTHONPATH": os.pathsep.join(x for x in (extra, str(APP_ROOT), str(APP_ROOT / "docs")) if x),
             "HERMES_HOME": str(box / "hermes"),
             "JARVIS_SKILLS_ROOT": str(box / "skills"),
             "LT_RUNTIME": str(box / "runtime.json"),
@@ -128,6 +141,10 @@ def main() -> int:
             "JARVIS_SWITCH_SENTINEL": "off",
             "APP_SESSION_SECRET": "verify-deletion-session-secret",
             "APP_COOKIE_SECURE": "0",
+            "APP_PUBLIC_ORIGIN": "http://testserver",
+            "APP_GOOGLE_OAUTH_MOCK": "1",
+            "APP_TENANT_SLUG": "lt",
+            "APP_LOGIN_MAX_FAILURES": "1000",
         })
         proc = subprocess.run([sys.executable, "-c", CHILD], env=env, cwd=str(APP_ROOT),
                               capture_output=True, text=True, timeout=180)
@@ -142,15 +159,22 @@ def main() -> int:
         ok.append(bool(cond))
         print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" ({extra})" if extra and not cond else ""))
 
+    ck("a person signs in with Google", r["signed_in"] == "omar", r["signed_in"])
     ck("a member cannot turn off someone else", r["member_other"] == 403 and r["maya_enabled"] is True,
        r["member_other"])
     ck("a wrong confirmation changes nothing", r["bad_confirm"] == 422 and r["omar_enabled_before"] is True)
-    ck("a wrong PIN changes nothing", r["bad_pin"] == 401 and r["omar_enabled_before"] is True)
+    ck("no fresh sign-in changes nothing", r["no_proof"] == 422 and r["omar_enabled_before"] is True, r["no_proof"])
+    ck("a made-up Google confirmation changes nothing",
+       r["bad_proof"] == 401 and r["omar_enabled_before"] is True, r["bad_proof"])
+    ck("a PIN is answered 410 and changes nothing", r["pin"] == 410 and r["omar_enabled_before"] is True, r["pin"])
     ck("the request is pending and not a deletion",
        r["self"] == [200, False, True, "pending", True], r["self"])
-    ck("the old session is refused and the old PIN cannot sign in",
-       r["session_after"] == 401 and r["login_after"] == 401, [r["session_after"], r["login_after"]])
-    ck("the PIN secret is cleared", r["pin_cleared"] is True)
+    ck("the answer says a Google sign-in confirmed it",
+       r["confirmed_with"] == {"by": "google", "sign_in_time_checked": True}, r["confirmed_with"])
+    ck("the old session is refused and Google will not sign them in again",
+       r["session_after"] == 401 and r["login_after"] is None, [r["session_after"], r["login_after"]])
+    ck("a new accounts table holds no PIN columns",
+       "person_key" in r["columns"] and not [c for c in r["columns"] if "pin" in c], r["columns"])
     ck("both people's leads and tasks are still there",
        r["leads"] == ["Maya Lead", "Omar Lead"] and r["tasks"] == ["Maya task", "Omar task"],
        [r["leads"], r["tasks"]])

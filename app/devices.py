@@ -18,8 +18,10 @@ A phone first signs in one of two ways:
   sign-in the person already has (their cookie, or Google, which comes back
   here), then sends a one-time code to the app's redirect address. The code
   trades only with the PKCE verifier the app kept, and only once.
-- POST /api/app/login with a PIN, where PIN sign-in is allowed. Same throttle,
-  same lock and same Google-only rule as the web login.
+- POST /api/app/apple with an Apple identity token (app/apple_signin.py).
+
+POST /api/app/login used to trade a PIN for tokens. It answers 410 to
+everything now, with a sentence saying why, and is counted.
 
 The break-glass operator passphrase never signs in a phone.
 """
@@ -342,7 +344,8 @@ def app_start(request: Request, challenge: Optional[str] = Query(None), redirect
             # tenant has none. The app does not open it here: it shows no
             # Google button when /api/auth/methods offers none.
             _bump("app_start_google_off_refused")
-            return _page("This Jarvis does not use Google. Sign in with your PIN in the Jarvis app.", 404)
+            return _page("This Jarvis does not use Google. In the Jarvis app, sign in with Apple "
+                         "if this team offers it.", 404)
         resp = RedirectResponse("/api/auth/google/start", status_code=302)
         resp.set_cookie(PENDING_COOKIE, _pending_serializer().dumps(want), max_age=PENDING_SECONDS,
                         httponly=True, secure=config.COOKIE_SECURE, samesite="lax", path="/")
@@ -369,11 +372,6 @@ class DeviceInfo(BaseModel):
 class ExchangeBody(DeviceInfo):
     code: str = Field(..., min_length=10, max_length=200)
     verifier: str = Field(..., min_length=43, max_length=128)
-
-
-class PinBody(DeviceInfo):
-    person_key: str = Field(..., min_length=1, max_length=64)
-    pin: str = Field(..., min_length=1, max_length=64)
 
 
 class RefreshBody(BaseModel):
@@ -409,13 +407,13 @@ def post_exchange(body: ExchangeBody, request: Request):
 
 
 @router.post("/api/app/login")
-def post_app_login(body: PinBody, request: Request):
-    _throttle(request)
-    if not auth.secret_signin_allowed(request):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sign in with Google on this address.")
-    info = _info(body)
-    acct = auth.pin_signin(request, body.person_key, body.pin)
-    return create_device(acct["person_key"], info["name"], info["platform"], "PIN")
+def post_app_login():
+    """The old PIN sign-in for a phone. Gone: 410 whatever is sent, and no
+    body is read, so a right PIN and a wrong one get the same answer."""
+    _bump("app_login_pin_refused_removed")
+    log.warning("devices: POST /api/app/login was called; PIN sign-in was removed")
+    raise HTTPException(status_code=status.HTTP_410_GONE,
+                        detail="PIN sign-in was removed. Update the Jarvis app, then sign in with Google or Apple.")
 
 
 @router.post("/api/app/refresh")

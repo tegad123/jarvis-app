@@ -2,8 +2,8 @@
 jobs) and each person's own Google (person_google, one row per person, chat).
 
 Decrypt happens ONLY inside build_credentials. Status GET never touches the
-cipher. A missing APP_GOOGLE_TOKEN_KEY is a connect-route failure, not a PIN
-login failure — this module is not imported by the PIN path.
+cipher. A missing APP_GOOGLE_TOKEN_KEY is a connect-route failure, not a
+sign-in failure — signing in with Google never reads the key.
 
 Never log cipher bytes, refresh tokens, or the Fernet key.
 """

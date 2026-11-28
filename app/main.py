@@ -115,6 +115,8 @@ from app import devices as devices_mod  # noqa: E402
 app.include_router(devices_mod.router)
 from app import apple_signin as apple_mod  # noqa: E402
 app.include_router(apple_mod.router)
+from app import reauth as reauth_mod  # noqa: E402
+app.include_router(reauth_mod.router)
 from app import team as team_mod  # noqa: E402
 app.include_router(team_mod.router)
 app.include_router(team_mod.categories_router)
@@ -142,6 +144,37 @@ def _announce_app_logging() -> None:
     lg.warning("switches: %s; sentinel mode %s; platform db %s",
                " ".join(f"{k}={'on' if v else 'off'}" for k, v in SWITCHES.items()),
                broker_mod.sentinel_mode(), PLATFORM_DB or "not used (sentinel off)")
+
+
+@app.on_event("startup")
+def _announce_signin() -> None:
+    """Say at every start which ways in a person has, and loudly when there
+    is none or when a unit still carries the retired PIN setting."""
+    lg = logging.getLogger("app")
+    google, apple = google_oauth.offered(), apple_mod.enabled()
+    lg.warning("sign-in: google %s, apple %s, operator passphrase %s",
+               "on" if google else "off", "on" if apple else "off",
+               "host only" if config.operator_host_only() or config.google_only_in_public() else "host and public")
+    if config.signin_setting_is_legacy_pin():
+        _count_signin("signin_legacy_pin_setting")
+        lg.warning("sign-in: APP_SIGNIN=pin is set on this unit. PIN sign-in was removed; the setting is "
+                   "read as unset. Re-apply the tenant's manifest to drop it")
+    if not google and not apple:
+        _count_signin("signin_no_person_method")
+        lg.error("sign-in: NO PERSON CAN SIGN IN on this tenant. Google is off or not set up, Sign in with "
+                 "Apple is not turned on, and there is no PIN. Set signin: google with oauth_front, or "
+                 "apple_signin, in the manifest and re-apply it")
+
+
+def _count_signin(name: str) -> None:
+    try:
+        from app import tenant_delete  # noqa: PLC0415
+        # A deleted team's databases stay empty: nothing is counted there.
+        if tenant_delete.closed():
+            return
+        threads_mod.bump_counter(name)
+    except Exception:
+        logging.getLogger("app").error("sign-in: counter bump failed (%s)", name)
 
 
 @app.on_event("startup")
@@ -175,10 +208,11 @@ def _reconcile_tenant_delete() -> None:
 
 
 class LoginRequest(BaseModel):
-    """Either a per-person sign-in, or the break-glass operator passphrase.
+    """The break-glass operator passphrase -> an OPERATOR session (support and
+    recovery, no person). A person signs in with Google or Apple, not here.
 
-    person_key + pin  -> a PERSON session (this is the normal path)
-    passphrase only   -> an OPERATOR session (support/recovery, no person)
+    person_key and pin are named only so a request that still sends them is
+    told PIN sign-in was removed, instead of "passphrase missing".
     """
     person_key: Optional[str] = Field(None, max_length=64)
     pin: Optional[str] = Field(None, max_length=64)
@@ -274,29 +308,6 @@ def ping():
     return {"ok": True, "service": "jarvis-app", "version": APP_VERSION}
 
 
-@app.get("/api/people")
-def get_people(request: Request):
-    """Sign-in roster. UNAUTHENTICATED on purpose — the login screen needs it.
-
-    Deliberately minimal: person key, display name, title. NO email addresses,
-    no roles, no account state. Enough to render a picker for a small team on a
-    private deployment, and nothing that turns the login page into a directory.
-    Google-only tenants show no picker to the public side, so it lists nobody.
-    """
-    if config.google_only_in_public() and auth.from_public(request):
-        try:
-            auth.current_session(jarvis_session=request.cookies.get(config.COOKIE_NAME))
-        except HTTPException:
-            return {"people": []}
-    try:
-        return {"people": [
-            {"person_key": r["person_key"], "name": r["name"], "title": r["title"]}
-            for r in accounts_mod.roster() if r["has_pin"] and not r["disabled"]
-        ]}
-    except Exception:
-        return {"people": []}
-
-
 @app.post("/api/login")
 def login(body: LoginRequest, request: Request, response: Response):
     from app import tenant_delete  # noqa: PLC0415
@@ -308,24 +319,15 @@ def login(body: LoginRequest, request: Request, response: Response):
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Try again shortly.",
         )
+    if body.person_key is not None or body.pin is not None:
+        auth.refuse_pin("/api/login")
     if not auth.secret_signin_allowed(request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Sign in with Google on this address.")
-    # ── per-person sign-in ────────────────────────────────────────────────
-    if body.person_key:
-        acct = auth.pin_signin(request, body.person_key, body.pin or "")
-        # Their private line, created on first sight rather than at account
-        # creation — a person added to the registry outside the app still gets
-        # one the moment they sign in.
-        threads_mod.ensure_direct(acct["person_key"])
-        session = auth.issue_cookie(response, person_key=acct["person_key"], role=acct["role"])
-        return {"ok": True, "session": {"iat": session["iat"]},
-                "person_key": acct["person_key"], "role": acct["role"],
-                "expires_in": config.SESSION_MAX_AGE}
-
     # ── break-glass operator sign-in ──────────────────────────────────────
     if not body.passphrase:
-        raise HTTPException(status_code=422, detail="Choose who you are, then enter your PIN.")
+        raise HTTPException(status_code=422, detail="Operator access needs the passphrase. "
+                                                    "To sign in as yourself, use Google or Apple.")
     if not auth.operator_signin_allowed(request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Operator access is not available on this address.")
@@ -349,10 +351,13 @@ def login(body: LoginRequest, request: Request, response: Response):
 @app.get("/api/auth/methods")
 def auth_methods(request: Request):
     """Which sign-in the login screen offers here. UNAUTHENTICATED; the server
-    enforces the same rule in /api/login."""
+    enforces the same rule in /api/login. "pin" is always false: nothing here
+    signs anyone in with a PIN. The key stays so an app build or a cached web
+    page from before reads "no PIN here" instead of failing to read the
+    answer."""
     secret = not (config.google_only_in_public() and auth.from_public(request))
     operator = secret and not (config.operator_host_only() and auth.from_public(request))
-    return {"pin": secret, "passphrase": operator, "google": google_oauth.offered(),
+    return {"pin": False, "passphrase": operator, "google": google_oauth.offered(),
             "apple": apple_mod.enabled()}
 
 
@@ -369,8 +374,9 @@ def google_mock_authorize(
     email: Optional[str] = Query(None),
     purpose: Optional[str] = Query(None),
     grant: Optional[str] = Query(None),
+    auth_time: Optional[str] = Query(None),
 ):
-    return google_oauth.mock_authorize(request, email, state, purpose, grant)
+    return google_oauth.mock_authorize(request, email, state, purpose, grant, auth_time)
 
 
 @app.post("/api/auth/google/mock/token")
@@ -382,7 +388,7 @@ async def google_mock_token(request: Request):
     try:
         return google_oauth.mock_token_response(code)
     except KeyError:
-        raise HTTPException(status_code=400, detail="That PIN is not right.")
+        raise HTTPException(status_code=400, detail="That sign-in did not work.")
 
 
 @app.get("/oauth/callback")
@@ -445,12 +451,35 @@ def logout(response: Response):
     return {"ok": True}
 
 
-class DeletionRequestBody(BaseModel):
-    confirm: str = Field(..., max_length=80)
-    pin: Optional[str] = Field(None, min_length=1, max_length=64)
-    person_key: Optional[str] = Field(None, max_length=64)
+class FreshSignIn(BaseModel):
+    """Proof that the person holding the session is the person: a sign-in
+    done now. Either a Google proof from app/reauth.py, or an Apple identity
+    token with the nonce the server issued for it. `pin` is named only so a
+    request that still sends one is told PIN sign-in was removed."""
+    google_proof: Optional[str] = Field(None, min_length=20, max_length=200)
     apple_identity_token: Optional[str] = Field(None, min_length=20, max_length=apple_mod.MAX_TOKEN_BYTES)
     apple_nonce: Optional[str] = Field(None, min_length=20, max_length=200)
+    pin: Optional[str] = Field(None, max_length=64)
+
+
+def _fresh_signin(request: Request, caller: str, purpose: str, body: FreshSignIn, where: str) -> dict:
+    """Who confirmed, and how. Raises unless a fresh Apple or Google sign-in
+    by `caller` came with the request. Checked before anything is changed."""
+    if body.pin is not None:
+        auth.refuse_pin(where)
+    if body.apple_identity_token and body.apple_nonce:
+        if not apple_mod.proves(request, caller, body.apple_identity_token, body.apple_nonce):
+            raise HTTPException(status_code=401,
+                                detail="That Apple Account is not the one linked to you. Nothing was changed.")
+        return {"by": "apple", "sign_in_time_checked": True}
+    if body.google_proof:
+        return reauth_mod.spend(request, caller, purpose, body.google_proof)
+    raise HTTPException(status_code=422, detail="Confirm with Google or with Apple first.")
+
+
+class DeletionRequestBody(FreshSignIn):
+    confirm: str = Field(..., max_length=80)
+    person_key: Optional[str] = Field(None, max_length=64)
 
 
 @app.post("/api/account/deletion-request")
@@ -458,11 +487,11 @@ def post_deletion_request(body: DeletionRequestBody, request: Request,
                           sess: dict = Depends(auth.current_session)):
     """Turn off one person's sign-in and record a pending deletion request.
 
-    Re-checks who is asking first: their PIN, or, for someone who signs in
-    with Apple and has no PIN, a fresh Apple sign-in by the Apple Account
-    linked to them. A member may ask only for themselves. An owner or admin
-    may ask for someone else. Shared leads, tasks, and messages are left in
-    place. The response's deleted field is false.
+    Re-checks who is asking first: a fresh sign-in by the caller, with Google
+    or with the Apple Account linked to them. A member may ask only for
+    themselves. An owner or admin may ask for someone else. Shared leads,
+    tasks, and messages are left in place. The response's deleted field is
+    false.
     """
     auth.require_person(sess)
     if body.confirm != "request-account-deletion":
@@ -472,17 +501,10 @@ def post_deletion_request(body: DeletionRequestBody, request: Request,
                    "It does not delete leads, tasks, or messages.",
         )
     caller = auth.person_of(sess)
-    if body.pin is not None:
-        if not auth.verify_pin(caller, body.pin):
-            raise HTTPException(status_code=401, detail="That PIN is not right.")
-    elif body.apple_identity_token and body.apple_nonce:
-        if not apple_mod.proves(request, caller, body.apple_identity_token, body.apple_nonce):
-            raise HTTPException(status_code=401, detail="That Apple Account is not the one linked to you.")
-    else:
-        raise HTTPException(status_code=422, detail="Enter your PIN, or confirm with Apple.")
     target = body.person_key or caller
     if target != caller and auth.role_of(sess) not in ("owner", "admin"):
         raise HTTPException(status_code=403, detail="You can only turn off your own sign-in.")
+    confirmed = _fresh_signin(request, caller, reauth_mod.ACCOUNT_DELETION, body, "/api/account/deletion-request")
     try:
         rec = accounts_mod.request_deletion(target, caller)
     except accounts_mod.AccountError as exc:
@@ -495,14 +517,14 @@ def post_deletion_request(body: DeletionRequestBody, request: Request,
         "person_key": rec["person_key"],
         "request_id": rec["request_id"],
         "apple": rec.get("apple"),
+        "confirmed_with": confirmed,
         "detail": "Sign-in is turned off and a deletion request is recorded. "
                   "Leads, tasks, and messages were not deleted.",
     }
 
 
-class TeamDeletionBody(BaseModel):
+class TeamDeletionBody(FreshSignIn):
     confirm: str = Field(..., max_length=80)
-    pin: str = Field(..., min_length=1, max_length=64)
     nonce: str = Field(..., min_length=10, max_length=80)
 
 
@@ -550,7 +572,9 @@ def post_tenant_deletion_challenge(request: Request, sess: dict = Depends(auth.c
 @app.post("/api/account/tenant-deletion")
 def post_tenant_deletion(body: TeamDeletionBody, request: Request, response: Response,
                          sess: dict = Depends(auth.current_session)):
-    """Delete this tenant's local records. Owner PIN, typed phrase, one-time nonce.
+    """Delete this tenant's local records. The owner, a fresh sign-in by them
+    (Apple, or Google with a recent auth_time), the typed phrase, and the
+    one-time nonce.
 
     Not the per-person deactivation request. A member or admin gets 403.
     """
@@ -558,8 +582,12 @@ def post_tenant_deletion(body: TeamDeletionBody, request: Request, response: Res
     _deletion_origin_ok(request)
     from app import tenant_delete  # noqa: PLC0415
     caller = auth.person_of(sess)
-    if not auth.verify_pin(caller, body.pin):
-        raise HTTPException(status_code=401, detail="That PIN is not right. Nothing was deleted.")
+    if body.pin is not None:
+        auth.refuse_pin("/api/account/tenant-deletion")
+    # The phrase first: a typo must not spend the sign-in that confirms it.
+    if body.confirm != tenant_delete.phrase_for(tenant_delete.slug()):
+        raise HTTPException(status_code=422, detail="Type the tenant phrase exactly. Nothing was deleted.")
+    confirmed = _fresh_signin(request, caller, reauth_mod.TEAM_DELETION, body, "/api/account/tenant-deletion")
     apple_links = apple_mod.take_all_links()
     try:
         result = tenant_delete.erase(caller, body.nonce, body.confirm)
@@ -572,6 +600,7 @@ def post_tenant_deletion(body: TeamDeletionBody, request: Request, response: Res
             f"{missed} of {len(apple_links)} Apple sign-in links were not revoked at Apple. Each person "
             "can remove Jarvis on their iPhone: Settings, their name, Sign in with Apple.")
     auth.clear_cookie(response)
+    result["confirmed_with"] = confirmed
     return result
 
 

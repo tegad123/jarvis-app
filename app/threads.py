@@ -473,9 +473,8 @@ def list_threads(include_archived: bool = False,
     that sentence is a lie, and a member who believed it typed things into a
     box that was never private. The same reasoning the operator body-gate
     rests on applies with more force here, not less: reading someone's private
-    conversation should require their consent, which means a PIN reset they
-    are present for — auditable — rather than a silent read from a role they
-    never saw.
+    conversation should require their consent, which means they sign in and
+    show it themselves, rather than a silent read from a role they never saw.
     """
     conn = _ensure()
     where, args = [], []

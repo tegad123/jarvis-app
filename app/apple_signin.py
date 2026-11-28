@@ -563,7 +563,9 @@ def revoke_links_after_wipe(rows: List[Dict[str, Any]]) -> int:
 
 def proves(request: Request, person_key: str, token: str, nonce: str) -> bool:
     """A fresh Apple sign-in by the Apple Account linked to this person: what
-    someone without a PIN re-authenticates with before closing their sign-in."""
+    they re-authenticate with before closing their sign-in or deleting the
+    team. The token carries a nonce this server issued and takes once, so a
+    token from an earlier sign-in is refused."""
     if not enabled():
         return False
     claims = _checked(request, token, nonce)

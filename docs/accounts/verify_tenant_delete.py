@@ -6,11 +6,16 @@ directory this process is not configured to touch. Nothing here talks to a
 live tenant or to the network.
 
 Proves: a member and an admin cannot delete; GET does not delete; a missing
-header, a cross-origin Origin, a wrong PIN and a wrong phrase delete nothing;
+header, a cross-origin Origin, a wrong phrase, no fresh sign-in, a made-up one,
+one made for something else and a PIN delete nothing;
 a failed attempt rolls back and its nonce cannot be replayed; a fresh nonce
 removes A's rows and files; B and a non-data file in A's skills tree stay;
 old sessions and every sign-in are refused; the morning job does not send;
 the per-person deletion request is still not a deletion.
+
+People sign in with Google (docs/signin_mock.py, the app's own mock). The
+deletion is confirmed with a fresh Google sign-in whose time Google states
+(app/reauth.py; docs/accounts/verify_reauth.py holds its canaries).
 """
 import importlib.util
 import json
@@ -32,14 +37,18 @@ import json, os, sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from fastapi.testclient import TestClient
-from app import accounts, leads_store, tasks_store, threads, metrics, browser, imessage
+from app import accounts, leads_store, reauth, tasks_store, threads, metrics, browser, imessage
+import signin_mock as sm
 import app.lead_followup as lead_followup
 import app.text_followup as text_followup
 import app.leads_import as leads_import
 import app.main as main
 
 box = Path(os.environ["HERMES_HOME"]).parents[0]
-pins = {key: accounts.set_pin(key) for key in ("dana", "priya", "omar", "maya")}
+mail = lambda who: f"{who}@example.com"
+for key in ("dana", "priya", "omar", "maya"):
+    accounts.add(key)
+    accounts.set_email(key, mail(key))
 lead = leads_store.create("Tenant A Lead", owner_person="omar", emit=False)
 leads_store.add_touch(lead["lead_id"], "omar", "note", note="a note")
 conn = leads_store._ensure()
@@ -146,16 +155,24 @@ HDR = {"X-Jarvis-Confirm": "delete-tenant"}
 PHRASE = "delete alpha"
 
 def login(who):
-    return c.post("/api/login", json={"person_key": who, "pin": pins[who]})
+    """Sign in with Google. The person signed in afterwards, or None."""
+    c.cookies.clear()
+    last = sm.google_signin(c, mail(who))
+    return sm.signed_in(c), last
+
+def proof(who, purpose, **kw):
+    return sm.google_confirm(c, mail(who), purpose, sheet=TestClient(main.app), **kw).get("proof")
 
 out = {}
 out["job_before"] = [len(calls), job_before.get("omar"), len(text_calls), text_before.get("omar"), import_before]
 login("omar")
 out["member"] = c.post("/api/account/tenant-deletion", headers=HDR,
-    json={"confirm": PHRASE, "pin": pins["omar"], "nonce": "not-a-real-nonce"}).status_code
+    json={"confirm": PHRASE, "google_proof": proof("omar", reauth.ACCOUNT_DELETION), "nonce": "not-a-real-nonce"}).status_code
+out["member_ask"] = c.post("/api/account/confirm/google", json={"purpose": reauth.TEAM_DELETION}).status_code
 login("priya")
 out["admin"] = c.post("/api/account/tenant-deletion/challenge", headers=HDR).status_code
-r = c.post("/api/account/deletion-request", json={"confirm": "request-account-deletion", "pin": pins["priya"], "person_key": "omar"})
+r = c.post("/api/account/deletion-request", json={"confirm": "request-account-deletion",
+           "google_proof": proof("priya", reauth.ACCOUNT_DELETION), "person_key": "omar"})
 body = r.json()
 out["personal"] = [r.status_code, body.get("deleted"), body.get("deletion"), counts(dbs["leads"]) >= before["leads"]]
 login("maya")
@@ -170,26 +187,51 @@ ch = c.post("/api/account/tenant-deletion/challenge", headers=HDR)
 out["challenge"] = ch.status_code
 nonce = ch.json().get("nonce")
 phrase = ch.json().get("phrase")
-out["no_header"] = c.post("/api/account/tenant-deletion", json={"confirm": phrase, "pin": pins["dana"], "nonce": nonce}).status_code
+def ctr(name):
+    return int(((threads.all_counters() or {}).get(name) or {}).get("value") or 0)
+fresh = proof("dana", reauth.TEAM_DELETION)
+out["have_proof"] = bool(fresh)
+spent0 = ctr("google_reauth_proof_spent")
+out["no_header"] = c.post("/api/account/tenant-deletion", json={"confirm": phrase, "google_proof": fresh, "nonce": nonce}).status_code
 out["cross"] = c.post("/api/account/tenant-deletion", headers={**HDR, "Origin": "https://evil.example"},
-    json={"confirm": phrase, "pin": pins["dana"], "nonce": nonce}).status_code
-out["bad_pin"] = c.post("/api/account/tenant-deletion", headers=HDR,
-    json={"confirm": phrase, "pin": "nope", "nonce": nonce}).status_code
+    json={"confirm": phrase, "google_proof": fresh, "nonce": nonce}).status_code
 out["bad_phrase"] = c.post("/api/account/tenant-deletion", headers=HDR,
-    json={"confirm": "delete beta", "pin": pins["dana"], "nonce": nonce}).status_code
+    json={"confirm": "delete beta", "google_proof": fresh, "nonce": nonce}).status_code
+out["unspent"] = ctr("google_reauth_proof_spent") - spent0
+out["no_proof"] = c.post("/api/account/tenant-deletion", headers=HDR,
+    json={"confirm": phrase, "nonce": nonce}).status_code
+out["bad_proof"] = c.post("/api/account/tenant-deletion", headers=HDR,
+    json={"confirm": phrase, "google_proof": "made-up-" + "x" * 24, "nonce": nonce}).status_code
+out["other_proof"] = c.post("/api/account/tenant-deletion", headers=HDR,
+    json={"confirm": phrase, "google_proof": proof("dana", reauth.ACCOUNT_DELETION), "nonce": nonce}).status_code
+out["undated"] = sm.google_confirm(c, mail("dana"), reauth.TEAM_DELETION, auth_time="none",
+                                   sheet=TestClient(main.app)).get("confirm_error")
+out["stale"] = sm.google_confirm(c, mail("dana"), reauth.TEAM_DELETION, auth_time=int(now.timestamp()) - 10 ** 6,
+                                 sheet=TestClient(main.app)).get("confirm_error")
+out["pin"] = c.post("/api/account/tenant-deletion", headers=HDR,
+    json={"confirm": phrase, "pin": "abcd-1234-wxyz", "nonce": nonce}).status_code
+seen = {k: counts(v) for k, v in dbs.items()}
+# The refusals add rows (spent confirmations, counters). None may take one away.
+out["nothing_gone"] = [all(seen[k] >= snap[k] for k in dbs),
+                       all(seen[k] == snap[k] for k in ("leads", "tasks", "platform"))]
 fail = Path(os.environ["HERMES_HOME"]) / "state" / "closure" / "failpoint"
 fail.write_text("after_stage")
 failed = c.post("/api/account/tenant-deletion", headers=HDR,
-    json={"confirm": phrase, "pin": pins["dana"], "nonce": nonce})
+    json={"confirm": phrase, "google_proof": fresh, "nonce": nonce})
 out["rolled_back"] = [failed.status_code, "still here" in failed.json().get("detail",""), counts(dbs["leads"]) > 0,
                       (att / "note.txt").read_text() == "attachment-A", not (Path(os.environ["HERMES_HOME"]) / "state" / "closure" / "tombstone.json").exists()]
 replay = c.post("/api/account/tenant-deletion", headers=HDR,
-    json={"confirm": phrase, "pin": pins["dana"], "nonce": nonce})
+    json={"confirm": phrase, "google_proof": fresh, "nonce": nonce})
+out["replay_proof"] = replay.status_code
+replay = c.post("/api/account/tenant-deletion", headers=HDR,
+    json={"confirm": phrase, "google_proof": proof("dana", reauth.TEAM_DELETION), "nonce": nonce})
 out["replay"] = replay.status_code
 ch2 = c.post("/api/account/tenant-deletion/challenge", headers=HDR)
 done = c.post("/api/account/tenant-deletion", headers=HDR,
-    json={"confirm": ch2.json()["phrase"], "pin": pins["dana"], "nonce": ch2.json()["nonce"]})
+    json={"confirm": ch2.json()["phrase"], "google_proof": proof("dana", reauth.TEAM_DELETION),
+          "nonce": ch2.json()["nonce"]})
 body = done.json()
+out["confirmed_with"] = body.get("confirmed_with")
 out["done"] = [done.status_code, body.get("action"), body.get("deleted_local"), body.get("sign_in_blocked"),
                "Gmail mailbox was not deleted" in " ".join(body.get("still_exists") or []),
                "Backups" in " ".join(body.get("still_exists") or [])]
@@ -201,10 +243,13 @@ out["tenant_b"] = (b / "keep.txt").read_text() == "TENANT-B-KEEP" and counts(b /
 out["session"] = c.get("/api/session").status_code
 c.cookies.set("jarvis_session", maya)
 out["old_member_session"] = c.get("/api/session").status_code
-out["login_owner"] = login("dana").status_code
-out["login_member"] = login("maya").status_code
-out["login_operator"] = c.post("/api/login", json={"passphrase": "test-operator-pass"}).status_code
-out["login_detail"] = login("dana").json().get("detail")
+who, last = login("dana")
+out["login_owner"] = [who, last.status_code, "This team was deleted" in last.text]
+out["login_member"] = login("maya")[0]
+operator = c.post("/api/login", json={"passphrase": "test-operator-pass"})
+out["login_operator"] = operator.status_code
+out["login_detail"] = operator.json().get("detail")
+out["confirm_after"] = c.post("/api/account/confirm/google", json={"purpose": reauth.TEAM_DELETION}).status_code
 job_after = lead_followup.tick(now)
 text_after = text_followup.tick(now)
 out["jobs_after"] = [len(calls), job_after.get("_"), len(text_calls), text_after.get("_"), leads_import.run()]
@@ -236,7 +281,7 @@ def main() -> int:
         extra = os.environ.get("LT_PYTHONPATH", "")
         env.update({
             "APP_ROOT": str(APP_ROOT),
-            "PYTHONPATH": os.pathsep.join(x for x in (extra, str(APP_ROOT)) if x),
+            "PYTHONPATH": os.pathsep.join(x for x in (extra, str(APP_ROOT), str(APP_ROOT / "docs")) if x),
             "HERMES_HOME": str(hermes),
             "JARVIS_SKILLS_ROOT": str(box / "skills"),
             "LT_RUNTIME": str(shared / "runtime.json"),
@@ -257,6 +302,9 @@ def main() -> int:
             "APP_COOKIE_SECURE": "0",
             "APP_TENANT_SLUG": "alpha",
             "APP_PASSPHRASE": "test-operator-pass",
+            "APP_PUBLIC_ORIGIN": "http://testserver",
+            "APP_GOOGLE_OAUTH_MOCK": "1",
+            "APP_LOGIN_MAX_FAILURES": "1000",
             "JARVIS_TENANT_DELETE_TEST": "1",
             "TENANT_B": str(box / "tenant-b"),
         })
@@ -277,7 +325,8 @@ def main() -> int:
     ck("the morning job and the text job send before deletion, and the sheet import does not think the team is gone",
        r["job_before"][0] == 1 and r["job_before"][1] == "sent" and r["job_before"][2] == 1
        and r["job_before"][4] == 2, r["job_before"])
-    ck("a member cannot delete the team", r["member"] == 403, r["member"])
+    ck("a member cannot delete the team, or ask Google to confirm one",
+       r["member"] == 403 and r["member_ask"] == 403, [r["member"], r["member_ask"]])
     ck("an admin cannot start team deletion", r["admin"] == 403, r["admin"])
     ck("a personal deletion request is still not a deletion and leaves the leads",
        r["personal"] == [200, False, "pending", True], r["personal"])
@@ -286,23 +335,35 @@ def main() -> int:
     ck("a challenge is issued to the owner", r["challenge"] == 200)
     ck("a missing header and a cross-origin Origin are refused",
        r["no_header"] == 403 and r["cross"] == 403, [r["no_header"], r["cross"]])
-    ck("a wrong PIN and a wrong phrase delete nothing",
-       r["bad_pin"] == 401 and r["bad_phrase"] == 422, [r["bad_pin"], r["bad_phrase"]])
+    ck("a wrong phrase deletes nothing and does not spend the owner's confirmation",
+       r["have_proof"] is True and r["bad_phrase"] == 422 and r["unspent"] == 0, [r["bad_phrase"], r["unspent"]])
+    ck("no fresh sign-in, a made-up one, and one made for closing a sign-in delete nothing",
+       [r["no_proof"], r["bad_proof"], r["other_proof"]] == [422, 401, 401],
+       [r["no_proof"], r["bad_proof"], r["other_proof"]])
+    ck("Google cannot confirm it without saying when the owner signed in, or when that was long ago",
+       [r["undated"], r["stale"]] == ["undated", "stale"], [r["undated"], r["stale"]])
+    ck("a PIN is answered 410 and deletes nothing", r["pin"] == 410, r["pin"])
+    ck("after all of those, no database lost a row, and leads, tasks and the platform store are as they were",
+       r["nothing_gone"] == [True, True], r["nothing_gone"])
     ck("a failure puts the data and the attachment back and leaves sign-in on",
        r["rolled_back"] == [500, True, True, True, True], r["rolled_back"])
-    ck("the used confirmation cannot be replayed", r["replay"] == 409, r["replay"])
+    ck("the Google confirmation that attempt used cannot be used again", r["replay_proof"] == 401, r["replay_proof"])
+    ck("the used nonce cannot be replayed, even with a new confirmation", r["replay"] == 409, r["replay"])
     ck("the owner deletion reports local removal and the external limits",
        r["done"][0] == 200 and r["done"][1:] == ["team-deleted", True, True, True, True],
        [r["done"], r.get("done_detail")])
+    ck("the answer says a Google sign-in confirmed it and its time was checked",
+       r["confirmed_with"] == {"by": "google", "sign_in_time_checked": True}, r["confirmed_with"])
     ck("tenant A databases are empty", all(v == 0 for v in r["after"].values()), r["after"])
     ck("attachments, spool, feed and identity for A are gone, and skill code is not",
        r["files_gone"] is True and r["skill_kept"] is True, [r["files_gone"], r["skill_kept"]])
     ck("tenant B is unchanged", r["tenant_b"] is True, r["tenant_b"])
     ck("the current session, an old member session, and every sign-in are refused",
-       r["session"] == 401 and r["old_member_session"] == 401 and r["login_owner"] == 401
-       and r["login_member"] == 401 and r["login_operator"] == 401
-       and r["login_detail"] == "This team was deleted. Sign-in is off.",
-       [r["session"], r["old_member_session"], r["login_detail"]])
+       r["session"] == 401 and r["old_member_session"] == 401 and r["login_owner"][0] is None
+       and r["login_owner"][2] is True and r["login_member"] is None and r["login_operator"] == 401
+       and r["login_detail"] == "This team was deleted. Sign-in is off." and r["confirm_after"] == 401,
+       [r["session"], r["old_member_session"], r["login_owner"], r["login_member"], r["login_detail"],
+        r["confirm_after"]])
     ck("jobs do not run after deletion",
        r["jobs_after"] == [1, "tenant_closed", 1, "tenant_closed", 3], r["jobs_after"])
     ck("the closure marker remains", r["tombstone"] is True)

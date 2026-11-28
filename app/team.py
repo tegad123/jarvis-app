@@ -72,10 +72,8 @@ def get_directory(sess: dict = Depends(auth.current_session)):
     """Everyone on the team, for anyone signed in: the names in a channel, the
     people an admin can add to one, the names an @ can reach.
 
-    Not /api/people: that is the sign-in picker and lists only people with a
-    PIN, so someone invited by email (Google sign-in, no PIN) was missing from
-    the members sheet and showed as a raw key. Same three fields, no emails,
-    no roles."""
+    Three fields, no emails, no roles. It includes someone invited by email
+    who has not signed in yet, so they never show as a raw key."""
     return {"people": [{"person_key": p["person_key"], "name": p["name"], "title": p["title"]}
                        for p in channels_mod.directory().values() if not p["disabled"]]}
 
