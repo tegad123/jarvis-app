@@ -1,0 +1,13 @@
+// The one place the Apple team and the bundle ID are set. Both build
+// configurations of the app target read this file; nothing in
+// project.pbxproj repeats these values.
+//
+// 34 DEV, LLC. The explicit App ID com.34dev.jarvis is registered under this
+// team with Sign in with Apple enabled.
+DEVELOPMENT_TEAM = HN5S652G6D
+PRODUCT_BUNDLE_IDENTIFIER = com.34dev.jarvis
+
+// Xcode makes and renews the certificate and profile. None are kept in
+// this repository, and none should be added.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_ENTITLEMENTS = Config/JarvisApp.entitlements

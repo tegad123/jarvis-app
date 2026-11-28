@@ -7,7 +7,7 @@ import JarvisKit
 /// simulator can be photographed next to ios/reference/web/screens without a
 /// tenant to sign in to:
 ///
-///     xcrun simctl launch booted com.example.jarvis.development -JarvisPreview 19
+///     xcrun simctl launch booted com.34dev.jarvis -JarvisPreview 19
 ///
 /// The numbers are the ones in Previews.swift, and each case here is that
 /// preview's body. Release builds have neither this file nor the argument.
