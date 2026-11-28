@@ -119,12 +119,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// PIN sign-in, as the web does it: POST /api/login, then the session.
-    func signIn(personKey: String, pin: String) async throws {
-        _ = try await client.login(personKey: personKey, pin: pin)
-        session = try await client.session()
-    }
-
     /// Google sign-in through the system sheet (app/devices.py): the tenant's
     /// own page signs the person in and hands back a one-time code, which is
     /// traded for this phone's tokens. Returns a sentence when it fails and
@@ -180,6 +174,43 @@ final class AppModel: ObservableObject {
             return (credential, nonce)
         } catch JarvisError.cancelled {
             return nil
+        }
+    }
+
+    /// The sign-in that confirms a deletion (app/reauth.py): the person
+    /// signs in again, now, with Google or with Apple, and what comes back
+    /// goes to the server with the deletion. This step changes nothing.
+    ///
+    /// Google runs on the tenant's own confirmation page in a private sheet,
+    /// one that holds no Google cookies, so the person signs in to Google
+    /// from nothing rather than being waved through on a session left open.
+    ///
+    /// Nil when the person closed the sheet, and when the session turned out
+    /// to be gone (the sign-in screen is then the message). Throws
+    /// `FreshSignInFailed` with the sentence to show for anything else.
+    func freshSignIn(with way: ConfirmWay, for purpose: ConfirmationPurpose) async throws -> FreshSignIn? {
+        do {
+            switch way {
+            case .google:
+                let start = try await client.googleConfirmation(for: purpose)
+                let callback = try await Platform.webSignIn(
+                    url: start, callbackScheme: JarvisClient.appCallbackScheme, ephemeral: true)
+                return .google(try GoogleConfirmation.read(callback: callback, asked: purpose).get())
+            case .apple:
+                guard let (credential, nonce) = try await appleProof() else { return nil }
+                return .apple(credential, nonce)
+            }
+        } catch JarvisError.cancelled {
+            return nil
+        } catch let refused as ConfirmationRefused {
+            throw FreshSignInFailed(message: refused.message)
+        } catch is AppleSignInFailed {
+            throw FreshSignInFailed(message: Self.appleFailed)
+        } catch {
+            guard let said = words(for: error, fallback: "That did not go through. Nothing was changed.") else {
+                return nil
+            }
+            throw FreshSignInFailed(message: said)
         }
     }
 
@@ -246,6 +277,24 @@ final class AppModel: ObservableObject {
         case .hasQueryOrFragment: return "Use only the site address, with no ? or #."
         }
     }
+}
+
+/// The two sign-ins that can confirm a deletion.
+enum ConfirmWay {
+    case google
+    case apple
+}
+
+/// A sign-in done a moment ago, ready to send with a deletion.
+enum FreshSignIn {
+    case google(GoogleProof)
+    case apple(AppleCredential, AppleNonce)
+}
+
+/// The sign-in that was to confirm a deletion did not happen. `message` is
+/// the sentence to show. Nothing was changed.
+struct FreshSignInFailed: Error {
+    var message: String
 }
 
 /// What an ErrorState shows when a screen's data did not arrive.

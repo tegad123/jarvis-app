@@ -9,32 +9,30 @@ final class FakeTransport: HTTPTransport {
         var method: String
         var path: String
         var body: Data?
-        var cookie: String?
+        var authorization: String?
     }
     var calls: [Call] = []
-    var handler: ((URLRequest) throws -> (Int, String, Data))?
+    var handler: ((URLRequest) throws -> (Int, Data))?
     var streamBody: Data?
 
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func record(_ request: URLRequest) {
         calls.append(Call(
             method: request.httpMethod ?? "",
             path: request.url?.path ?? "",
             body: request.httpBody,
-            cookie: request.value(forHTTPHeaderField: "Cookie")
+            authorization: request.value(forHTTPHeaderField: "Authorization")
         ))
-        let (status, header, data) = try handler?(request) ?? (200, "", Data("{}".utf8))
-        let url = request.url!
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: header.isEmpty ? [:] : ["Set-Cookie": header])!
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        record(request)
+        let (status, data) = try handler?(request) ?? (200, Data("{}".utf8))
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: [:])!
         return (data, response)
     }
 
     func stream(_ request: URLRequest) -> AsyncThrowingStream<Data, Error> {
-        calls.append(Call(
-            method: request.httpMethod ?? "",
-            path: request.url?.path ?? "",
-            body: request.httpBody,
-            cookie: request.value(forHTTPHeaderField: "Cookie")
-        ))
+        record(request)
         let body = streamBody ?? Data()
         return AsyncThrowingStream { continuation in
             continuation.yield(body)
@@ -43,6 +41,11 @@ final class FakeTransport: HTTPTransport {
     }
 }
 
+/// What POST /api/app/exchange answers: this phone's tokens.
+let phoneTokensJSON = """
+{"access_token":"ja1.first","refresh_token":"r1","device_id":"dev_1","expires_in":3600,"token_type":"Bearer","person_key":"dana","role":"owner","tenant":"t"}
+"""
+
 final class Box { var n = 0 }
 
 final class JarvisKitTests: XCTestCase {
@@ -50,38 +53,6 @@ final class JarvisKitTests: XCTestCase {
         XCTAssertEqual(TenantOrigin.parse("http://example.com").map(\.host), .failure(.notHTTPS))
         XCTAssertEqual(TenantOrigin.parse("https://user:secret@example.com").map(\.host), .failure(.credentialsInURL))
         XCTAssertEqual(TenantOrigin.parse("  https://team.example.com/app  ").map(\.host), .success("team.example.com"))
-    }
-
-    func testLoginCookieIsScopedAndCleared() async throws {
-        let fake = FakeTransport()
-        let leadsSeen = Box()
-        fake.handler = { request in
-            if request.url?.path == "/api/login" {
-                let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
-                XCTAssertEqual(body?["person_key"] as? String, "omar")
-                XCTAssertNil(body?["passphrase"])
-                return (200, "jarvis_session=abc; HttpOnly; Path=/; SameSite=lax", Data("{\"ok\":true,\"person_key\":\"omar\",\"role\":\"member\"}".utf8))
-            }
-            if request.url?.path == "/api/leads" {
-                leadsSeen.n += 1
-                if leadsSeen.n == 1 {
-                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "jarvis_session=abc")
-                } else {
-                    XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
-                }
-                return (200, "", Data("{\"leads\":[]}".utf8))
-            }
-            return (200, "", Data("{\"ok\":true}".utf8))
-        }
-        let client = JarvisClient(transport: fake)
-        try client.useOrigin("https://team.example.com")
-        _ = try await client.login(personKey: "omar", pin: "pin-not-stored")
-        XCTAssertEqual(client.cookieNamesForTests(), ["jarvis_session"])
-        _ = try await client.leads()
-        await client.logout()
-        XCTAssertEqual(client.cookieNamesForTests(), [])
-        _ = try await client.leads()
-        XCTAssertEqual(leadsSeen.n, 2)
     }
 
     func testDeniedConsentDoesNotDispatchChat() async throws {
@@ -114,7 +85,7 @@ final class JarvisKitTests: XCTestCase {
 
     func testServerErrorIsTheDetailNotTheBodyDump() async throws {
         let fake = FakeTransport()
-        fake.handler = { _ in (403, "", Data("{\"detail\":\"Ask is switched off for this person.\"}".utf8)) }
+        fake.handler = { _ in (403, Data("{\"detail\":\"Ask is switched off for this person.\"}".utf8)) }
         let client = JarvisClient(transport: fake)
         try client.useOrigin("https://team.example.com")
         do {
@@ -130,9 +101,9 @@ final class JarvisKitTests: XCTestCase {
         let fake = FakeTransport()
         fake.handler = { request in
             if request.url?.path == "/api/leads/ld_1" {
-                return (200, "", Data("{\"lead\":{\"lead_id\":\"ld_1\",\"name\":\"Ada\",\"status\":\"No Response\",\"pipeline\":\"New\"},\"timeline\":[{\"kind\":\"call\",\"note\":\"left a voicemail\",\"reached\":false}]}".utf8))
+                return (200, Data("{\"lead\":{\"lead_id\":\"ld_1\",\"name\":\"Ada\",\"status\":\"No Response\",\"pipeline\":\"New\"},\"timeline\":[{\"kind\":\"call\",\"note\":\"left a voicemail\",\"reached\":false}]}".utf8))
             }
-            return (200, "", Data("{\"ok\":true}".utf8))
+            return (200, Data("{\"ok\":true}".utf8))
         }
         let client = JarvisClient(transport: fake)
         try client.useOrigin("https://team.example.com")
@@ -154,20 +125,26 @@ final class JarvisKitTests: XCTestCase {
     func testDeletionRequestStaysPending() async throws {
         let fake = FakeTransport()
         fake.handler = { request in
+            if request.url?.path == "/api/app/exchange" { return (200, Data(phoneTokensJSON.utf8)) }
             XCTAssertEqual(request.url?.path, "/api/account/deletion-request")
             let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
             XCTAssertEqual(body?["confirm"] as? String, "request-account-deletion")
-            XCTAssertEqual(body?["pin"] as? String, "again")
+            XCTAssertEqual(body?["google_proof"] as? String, "proof-from-a-fresh-sign-in")
+            XCTAssertNil(body?["pin"])
             XCTAssertNil(body?["passphrase"])
             let json = "{\"ok\":true,\"deleted\":false,\"deactivated\":true,\"deletion\":\"pending\",\"person_key\":\"omar\",\"detail\":\"Sign-in is turned off and a deletion request is recorded. Leads, tasks, and messages were not deleted.\"}"
-            return (200, "", Data(json.utf8))
+            return (200, Data(json.utf8))
         }
         let client = JarvisClient(transport: fake)
         try client.useOrigin("https://team.example.com")
-        let receipt = try await client.requestAccountDeletion(pin: "again")
+        try await client.exchange(code: "c", verifier: "v", deviceName: "iPhone")
+        XCTAssertTrue(client.hasSession)
+        let receipt = try await client.requestAccountDeletion(
+            google: GoogleProof(proof: "proof-from-a-fresh-sign-in", dated: true))
         XCTAssertFalse(receipt.deleted)
         XCTAssertEqual(receipt.deletion, "pending")
-        XCTAssertEqual(client.cookieNamesForTests(), [])
+        // The sign-in is off, so the phone does not keep its tokens.
+        XCTAssertFalse(client.hasSession)
     }
 
     func testTeamDeletionIsSeparateAndKeepsTheLimits() async throws {
@@ -179,14 +156,17 @@ final class JarvisKitTests: XCTestCase {
             let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
             XCTAssertEqual(body?["confirm"] as? String, "delete alpha")
             XCTAssertEqual(body?["nonce"] as? String, "once")
+            XCTAssertEqual(body?["google_proof"] as? String, "proof-from-a-fresh-sign-in")
+            XCTAssertNil(body?["pin"])
             let json = """
             {"ok":true,"action":"team-deleted","deleted_local":true,"sign_in_blocked":true,"removed":["leads"],"still_exists":["The Gmail mailbox was not deleted or disconnected at Google."],"detail":"This team's records stored by this Jarvis were deleted, and sign-in is off."}
             """
-            return (200, "", Data(json.utf8))
+            return (200, Data(json.utf8))
         }
         let client = JarvisClient(transport: fake)
         try client.useOrigin("https://team.example.com")
-        let receipt = try await client.deleteTeam(pin: "pin", phrase: "delete alpha", nonce: "once")
+        let receipt = try await client.deleteTeam(
+            google: GoogleProof(proof: "proof-from-a-fresh-sign-in", dated: true), phrase: "delete alpha", nonce: "once")
         XCTAssertEqual(receipt.action, "team-deleted")
         XCTAssertTrue(receipt.stillExists[0].contains("Gmail"))
         XCTAssertFalse(receipt.detail.contains("Google account was deleted"))
@@ -194,7 +174,7 @@ final class JarvisKitTests: XCTestCase {
 
     func testFeatureFlagDoesNotStopTheRequest() async throws {
         let fake = FakeTransport()
-        fake.handler = { _ in (200, "", Data("{\"tasks\":[{\"task_id\":\"t1\",\"title\":\"Call back\"}]}".utf8)) }
+        fake.handler = { _ in (200, Data("{\"tasks\":[{\"task_id\":\"t1\",\"title\":\"Call back\"}]}".utf8)) }
         let client = JarvisClient(transport: fake)
         try client.useOrigin("https://team.example.com")
         let tasks = try await client.tasks()
@@ -206,22 +186,22 @@ final class JarvisKitTests: XCTestCase {
     }
 }
 
-final class CookieScopeTests: XCTestCase {
-    func testSwitchingHostDropsCookies() async throws {
+final class SessionScopeTests: XCTestCase {
+    func testSwitchingHostDropsTheTokens() async throws {
         let fake = FakeTransport()
         fake.handler = { request in
-            if request.url?.host == "a.example.com" {
-                return (200, "jarvis_session=from-a; Path=/", Data("{\"ok\":true}".utf8))
-            }
-            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
-            return (200, "", Data("{\"leads\":[]}".utf8))
+            if request.url?.path == "/api/app/exchange" { return (200, Data(phoneTokensJSON.utf8)) }
+            return (200, Data("{\"leads\":[]}".utf8))
         }
         let client = JarvisClient(transport: fake)
         try client.useOrigin("https://a.example.com")
-        _ = try await client.login(personKey: "omar", pin: "x")
-        XCTAssertEqual(client.cookieNamesForTests(), ["jarvis_session"])
-        try client.useOrigin("https://b.example.com")
-        XCTAssertEqual(client.cookieNamesForTests(), [])
+        try await client.exchange(code: "c", verifier: "v", deviceName: "iPhone")
         _ = try await client.leads()
+        XCTAssertEqual(fake.calls.last?.authorization, "Bearer ja1.first", "the canary: a's tokens do go to a")
+
+        try client.useOrigin("https://b.example.com")
+        XCTAssertFalse(client.hasSession)
+        _ = try await client.leads()
+        XCTAssertNil(fake.calls.last?.authorization)
     }
 }

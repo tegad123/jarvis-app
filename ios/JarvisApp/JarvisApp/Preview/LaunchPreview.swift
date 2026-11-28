@@ -19,8 +19,6 @@ enum LaunchPreview {
         switch name {
         case "00": Stage(.signedOut, connected: false) { ConnectScreen() }
         case "01": Stage(.signedOut) { SignInScreen() }
-        case "02": Stage(.signedOut) { SignInScreen(pinOpen: true) }
-        case "03": Stage(.signedOut) { SignInScreen(pinOpen: true, who: "dana") }
         case "04": Stage { ShellView() }
         case "05":
             Stage {

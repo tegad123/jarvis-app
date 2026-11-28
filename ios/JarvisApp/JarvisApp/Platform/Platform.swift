@@ -72,9 +72,14 @@ enum Platform {
     /// Opens the tenant's own sign-in page in the system sheet and waits for
     /// it to come back to the app's scheme. Throws `JarvisError.cancelled`
     /// when the person closes the sheet.
-    @MainActor static func webSignIn(url: URL, callbackScheme: String) async throws -> URL {
+    ///
+    /// `ephemeral` opens a private sheet: it shares no cookies with Safari
+    /// or with an earlier sheet and keeps none afterwards, so whoever is
+    /// holding the phone has to sign in from nothing. Confirming a deletion
+    /// asks for that; signing in does not.
+    @MainActor static func webSignIn(url: URL, callbackScheme: String, ephemeral: Bool = false) async throws -> URL {
         let flow = WebSignIn()
-        return try await flow.run(url: url, callbackScheme: callbackScheme)
+        return try await flow.run(url: url, callbackScheme: callbackScheme, ephemeral: ephemeral)
     }
 
     /// Shows the system Sign in with Apple sheet and waits for its answer.
@@ -205,7 +210,7 @@ private final class WebSignIn: NSObject, ASWebAuthenticationPresentationContextP
     private var continuation: CheckedContinuation<URL, Error>?
     private let lock = NSLock()
 
-    @MainActor func run(url: URL, callbackScheme: String) async throws -> URL {
+    @MainActor func run(url: URL, callbackScheme: String, ephemeral: Bool) async throws -> URL {
         anchor = Platform.keyWindow()
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
@@ -220,6 +225,7 @@ private final class WebSignIn: NSObject, ASWebAuthenticationPresentationContextP
                 }
             }
             session.presentationContextProvider = self
+            session.prefersEphemeralWebBrowserSession = ephemeral
             self.session = session
             if !session.start() {
                 self.finish(.failure(JarvisError.badResponse))
@@ -353,7 +359,7 @@ enum Platform {
     @MainActor static func open(_ url: URL) {}
     static func copy(_ text: String) {}
     static func preparedPhoto(_ data: Data) -> Data? { nil }
-    @MainActor static func webSignIn(url: URL, callbackScheme: String) async throws -> URL {
+    @MainActor static func webSignIn(url: URL, callbackScheme: String, ephemeral: Bool = false) async throws -> URL {
         throw JarvisError.cancelled
     }
     @MainActor static func appleSignIn(requestNonce: String) async throws -> AppleCredential {

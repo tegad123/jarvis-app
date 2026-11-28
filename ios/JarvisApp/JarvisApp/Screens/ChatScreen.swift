@@ -285,7 +285,7 @@ struct ChatScreen: View {
         if structureOnly {
             SystemLine(
                 text: "Operator access shows this channel and who is in it — not what was said in it.",
-                detail: "Reading messages needs the account owner to sign in. If that is genuinely required, reset their PIN with them on the call.",
+                detail: "Reading messages needs the account owner to sign in and show you.",
                 actionLabel: channel ? "See who is in this channel" : nil,
                 action: { membersOpen = true })
         } else if messages.isEmpty && !streaming && channel {

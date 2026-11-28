@@ -202,22 +202,114 @@ final class AppStoreReadinessTests: XCTestCase {
         let screen = try text("JarvisApp/Screens/SignInScreen.swift").filter { !$0.isWhitespace }
         XCTAssertTrue(screen.contains("ifchoices.google{JMButton(\"ContinuewithGoogle\""))
         XCTAssertTrue(screen.contains("ifchoices.apple{AppleSignInButton("))
-        XCTAssertTrue(screen.contains("ifchoices.pinLink{link("))
-        XCTAssertTrue(screen.contains("ifpinOpen&&choices.pin{"))
         // The screen decides nothing itself: what is offered is read through
         // SignInChoices (JarvisKit), which DemoTenantSignInTests checks against
         // the demo tenant's own answer.
         XCTAssertTrue(screen.contains("privatevarchoices:SignInChoices{SignInChoices(methods)}"))
-        for direct in ["methods.google", "methods.apple", "methods.pin", "methods.passphrase"] {
+        for direct in ["methods.google", "methods.apple", "methods.passphrase"] {
             XCTAssertFalse(screen.contains(direct), "\(direct) is read past SignInChoices")
         }
         // Each button is drawn once, so the checks above cover every one.
-        for title in ["\"ContinuewithGoogle\"", "AppleSignInButton(", "\"SigninwithPIN\""] {
+        for title in ["\"ContinuewithGoogle\"", "AppleSignInButton("] {
             XCTAssertEqual(screen.components(separatedBy: title).count - 1, 1, title)
         }
-        // No control for the operator passphrase: no secure field but the PIN's.
-        XCTAssertEqual(screen.components(separatedBy: "JMField(").count - 1, 1)
-        XCTAssertTrue(screen.contains("JMField(\"PIN\""))
+        // Google and Apple are the only ways in: the screen has nothing to
+        // type into, so no control for the operator passphrase or any other
+        // secret.
+        for field in ["JMField(", "TextField(", "SecureField("] {
+            XCTAssertEqual(screen.components(separatedBy: field).count - 1, 0, field)
+        }
+        // Companion: the same count does find a field on a screen that has one.
+        let connect = try text("JarvisApp/Screens/RootView.swift").filter { !$0.isWhitespace }
+        XCTAssertEqual(connect.components(separatedBy: "JMField(").count - 1, 1)
+    }
+
+    func testADeletionIsConfirmedWithAFreshSignInAndOnlyWhereTheServerHasOne() throws {
+        let settings = try text("JarvisApp/Screens/PhoneSettings.swift").filter { !$0.isWhitespace }
+        // Each confirm button is behind ConfirmChoices (JarvisKit), and drawn once.
+        XCTAssertTrue(settings.contains("ifchoices.google{JMButton(ConfirmWording.google)"))
+        XCTAssertTrue(settings.contains("ifchoices.apple{JMButton(ConfirmWording.apple)"))
+        for title in ["ConfirmWording.google)", "ConfirmWording.apple)"] {
+            XCTAssertEqual(settings.components(separatedBy: title).count - 1, 1, title)
+        }
+        // Both deletions go through the fresh sign-in first, and each has
+        // exactly one way to reach the server per kind of confirmation.
+        XCTAssertEqual(settings.components(separatedBy: "model.freshSignIn(with:way,for:").count - 1, 2)
+        for call in ["requestAccountDeletion(google:", "requestAccountDeletion(apple:", "deleteTeam(google:", "deleteTeam(apple:"] {
+            XCTAssertEqual(settings.components(separatedBy: call).count - 1, 1, call)
+        }
+        // The team's buttons wait for the typed phrase and the nonce.
+        XCTAssertTrue(settings.contains("disabled:busy||(impact.nonce??\"\").isEmpty||typed!=impact.phrase"))
+
+        // The Google confirmation opens as a private sheet, and only there.
+        let model = try text("JarvisApp/JarvisApp.swift").filter { !$0.isWhitespace }
+        XCTAssertEqual(model.components(separatedBy: "ephemeral:true").count - 1, 1)
+        XCTAssertTrue(model.contains("client.googleConfirmation(for:purpose)"))
+        let platform = try text("JarvisApp/Platform/Platform.swift")
+        XCTAssertTrue(platform.contains("session.prefersEphemeralWebBrowserSession = ephemeral"))
+        XCTAssertTrue(platform.contains("callbackScheme: String, ephemeral: Bool = false"))
+    }
+
+    // MARK: Google and Apple are the only sign-ins
+
+    /// What in `text` reads as a PIN shown to a person or sent to the
+    /// server: the word itself, a `pin` label or JSON key, and the routes
+    /// that signed a person in with one.
+    ///
+    /// One line is not a use. The server answers /api/auth/methods with
+    /// `"pin": false` so that an older build can read the answer, and the
+    /// preview fixtures are that answer copied out (reference/web/routes.mjs).
+    /// So in `fixtures`, and only there, that line as the exporter writes it
+    /// is passed over. A `true`, or the same line in any other file, is found.
+    private func pinUses(in source: String, fixtures: Bool = false) -> [String] {
+        var text = source
+        if fixtures {
+            text = source.components(separatedBy: "\n")
+                .filter { $0.trimmingCharacters(in: .whitespaces) != "\"pin\": false," }
+                .joined(separator: "\n")
+        }
+        var found: [String] = []
+        for pattern in [#"\bPIN\b"#, #"\bpin\b"#] where text.range(of: pattern, options: .regularExpression) != nil {
+            found.append(pattern)
+        }
+        for needle in ["\"pin\"", "/api/app/login", "/api/people", "/api/login"] where text.contains(needle) {
+            found.append(needle)
+        }
+        return found
+    }
+
+    func testNoShippingSourceShowsOrSendsAPIN() {
+        let sources = swiftSources()
+        for (name, text) in sources {
+            XCTAssertEqual(pinUses(in: text, fixtures: name == "PreviewFixtures.swift"), [], name)
+        }
+        // Companion: the scan read the files it is about.
+        let names = Set(sources.map { $0.0 })
+        for expected in ["SignInScreen.swift", "PhoneSettings.swift", "JarvisClient.swift", "Models.swift", "PreviewFixtures.swift"] {
+            XCTAssertTrue(names.contains(expected), expected)
+        }
+    }
+
+    func testThePINScanCanFire() {
+        // The canary: each thing the scan looks for is reported when it is there.
+        XCTAssertEqual(pinUses(in: #"Text("Enter your PIN to continue.")"#), [#"\bPIN\b"#])
+        XCTAssertEqual(pinUses(in: #"let body = ["person_key": who, "pin": typed]"#), [#"\bpin\b"#, "\"pin\""])
+        XCTAssertEqual(pinUses(in: "func login(personKey: String, pin: String)"), [#"\bpin\b"#])
+        XCTAssertEqual(pinUses(in: #"send(method: "POST", path: "/api/app/login")"#), ["/api/app/login"])
+        XCTAssertEqual(pinUses(in: #"send(method: "GET", path: "/api/people")"#), ["/api/people"])
+        XCTAssertEqual(pinUses(in: #"send(method: "POST", path: "/api/login")"#), ["/api/login"])
+        // And words that only contain the letters are left alone.
+        XCTAssertEqual(pinUses(in: #"pinTimeZone() spinner pinned Pins "/api/app/exchange" "/api/team/directory""#), [])
+
+        // The server's own "no" in the preview fixtures is passed over, and
+        // nothing wider than that line is.
+        let answer = "{\n \"pin\": false,\n \"passphrase\": true,\n \"google\": true\n}"
+        XCTAssertEqual(pinUses(in: answer, fixtures: true), [])
+        XCTAssertEqual(pinUses(in: answer), [#"\bpin\b"#, "\"pin\""])
+        let offered = answer.replacingOccurrences(of: "false", with: "true")
+        XCTAssertEqual(pinUses(in: offered, fixtures: true), [#"\bpin\b"#, "\"pin\""])
+        XCTAssertEqual(pinUses(in: answer + "\n\"/api/people\": \"\"", fixtures: true), ["/api/people"])
+        XCTAssertEqual(pinUses(in: #"{"pin": false, "person_key": "dana"}"#, fixtures: true), [#"\bpin\b"#, "\"pin\""])
     }
 
     func testThePrivacyPolicyIsLinkedBeforeAndAfterSignIn() {
@@ -258,9 +350,6 @@ final class AppStoreReadinessTests: XCTestCase {
             contentsOf: Self.ios.appendingPathComponent("JarvisKit/Sources/JarvisKit/Models.swift"), encoding: .utf8)
         XCTAssertTrue(models.contains("privacyPolicy = URL(string: \"https://yamin.io/privacy\")!"))
         XCTAssertTrue(notes.contains("**Privacy policy URL:** `https://yamin.io/privacy`"))
-        // The notes hold a template, never a login.
-        XCTAssertTrue(notes.contains("[PIN]"))
-        XCTAssertNil(notes.range(of: "[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}", options: .regularExpression))
     }
 
     // MARK: Icon

@@ -43,33 +43,31 @@ public struct PersonChoice: Decodable, Equatable, Identifiable {
 }
 
 /// GET /api/auth/methods: what this address offers on its sign-in screen.
+/// A person signs in with Google or with Apple. Any other key in the answer
+/// is not read.
 public struct AuthMethods: Decodable, Equatable {
-    public var pin: Bool
+    /// The operator passphrase, which is for the web. The phone never
+    /// offers it.
     public var passphrase: Bool
     public var google: Bool
     /// Sign in with Apple (app/apple_signin.py). A server that predates it
     /// does not send the key, and that reads as off.
     public var apple: Bool
 
-    public init(pin: Bool = true, passphrase: Bool = true, google: Bool = true, apple: Bool = false) {
-        self.pin = pin
+    public init(passphrase: Bool = true, google: Bool = true, apple: Bool = false) {
         self.passphrase = passphrase
         self.google = google
         self.apple = apple
     }
 
-    enum CodingKeys: String, CodingKey { case pin, passphrase, google, apple }
+    enum CodingKeys: String, CodingKey { case passphrase, google, apple }
 
     public init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
-        pin = try box.decode(Bool.self, forKey: .pin)
         passphrase = try box.decode(Bool.self, forKey: .passphrase)
         google = try box.decode(Bool.self, forKey: .google)
         apple = try box.decodeIfPresent(Bool.self, forKey: .apple) ?? false
     }
-
-    /// The public address of a Google-only tenant: no PIN is offered.
-    public var googleOnly: Bool { !pin && !passphrase }
 }
 
 /// Addresses the app links to that are not on the tenant.
@@ -873,6 +871,25 @@ public struct TeamDeletionImpact: Decodable, Equatable {
     }
 }
 
+/// How a deletion was confirmed, as the server's answer reports it.
+public struct ConfirmedWith: Decodable, Equatable {
+    /// "google" or "apple".
+    public var by: String
+    /// False when Google did not say when the person signed in, so the
+    /// server had only the round trip to go on.
+    public var signInTimeChecked: Bool
+
+    public init(by: String, signInTimeChecked: Bool) {
+        self.by = by
+        self.signInTimeChecked = signInTimeChecked
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case by
+        case signInTimeChecked = "sign_in_time_checked"
+    }
+}
+
 public struct TeamDeletionReceipt: Decodable, Equatable {
     public var ok: Bool
     public var action: String
@@ -881,12 +898,30 @@ public struct TeamDeletionReceipt: Decodable, Equatable {
     public var removed: [String]
     public var stillExists: [String]
     public var detail: String
+    /// Nil when the server does not say, or says it in a shape this build
+    /// does not know. The deletion is read the same either way.
+    public var confirmedWith: ConfirmedWith?
 
     enum CodingKeys: String, CodingKey {
         case ok, action, removed, detail
         case deletedLocal = "deleted_local"
         case signInBlocked = "sign_in_blocked"
         case stillExists = "still_exists"
+        case confirmedWith = "confirmed_with"
+    }
+}
+
+extension TeamDeletionReceipt {
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try box.decode(Bool.self, forKey: .ok)
+        action = try box.decode(String.self, forKey: .action)
+        deletedLocal = try box.decode(Bool.self, forKey: .deletedLocal)
+        signInBlocked = try box.decode(Bool.self, forKey: .signInBlocked)
+        removed = try box.decode([String].self, forKey: .removed)
+        stillExists = try box.decode([String].self, forKey: .stillExists)
+        detail = try box.decode(String.self, forKey: .detail)
+        confirmedWith = try? box.decode(ConfirmedWith.self, forKey: .confirmedWith)
     }
 }
 
@@ -899,6 +934,9 @@ public struct DeletionReceipt: Decodable, Equatable {
     public var detail: String
     /// What happened to the person's Apple link, when the server says.
     public var apple: AppleClosure?
+    /// Nil when the server does not say, or says it in a shape this build
+    /// does not know. The request is read the same either way.
+    public var confirmedWith: ConfirmedWith?
 
     public struct AppleClosure: Decodable, Equatable {
         public var unlinked: Bool
@@ -913,5 +951,20 @@ public struct DeletionReceipt: Decodable, Equatable {
     enum CodingKeys: String, CodingKey {
         case ok, deleted, deactivated, deletion, detail, apple
         case personKey = "person_key"
+        case confirmedWith = "confirmed_with"
+    }
+}
+
+extension DeletionReceipt {
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try box.decode(Bool.self, forKey: .ok)
+        deleted = try box.decode(Bool.self, forKey: .deleted)
+        deactivated = try box.decode(Bool.self, forKey: .deactivated)
+        deletion = try box.decode(String.self, forKey: .deletion)
+        personKey = try box.decode(String.self, forKey: .personKey)
+        detail = try box.decode(String.self, forKey: .detail)
+        apple = try box.decodeIfPresent(AppleClosure.self, forKey: .apple)
+        confirmedWith = try? box.decode(ConfirmedWith.self, forKey: .confirmedWith)
     }
 }

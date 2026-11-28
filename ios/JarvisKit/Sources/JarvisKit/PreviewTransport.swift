@@ -67,6 +67,9 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         if method == "POST", path.hasSuffix("/read") {
             return (Data(#"{"ok":true}"#.utf8), response(request, 200))
         }
+        if method == "POST", let (status, body) = deletionAnswer(request, path: path) {
+            return (Data(body.utf8), response(request, status))
+        }
         return (Data(#"{"detail":"The preview has no \#(method) \#(path)."}"#.utf8), response(request, 404))
     }
 
@@ -84,7 +87,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         }
     }
 
-    private static let open = ["/api/auth/methods", "/api/people"]
+    private static let open = ["/api/auth/methods"]
 
     private func answer(key: String, path: String) -> String? {
         switch scenario {
@@ -100,6 +103,74 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
                 ?? PreviewFixtures.owner[key] ?? PreviewFixtures.owner[path]
         }
     }
+
+    // MARK: Deletions
+
+    /// The phrase and nonce the stubbed team deletion asks for.
+    static let teamPhrase = "delete whitfield"
+    static let teamNonce = "preview-nonce-0001"
+
+    /// Answers the two deletions, and the two calls that prepare them, in
+    /// the server's words (app/main.py, app/reauth.py, app/tenant_delete.py),
+    /// so Settings draws its deletion cards as a tenant would. A fresh
+    /// sign-in is taken on trust: any Google proof or Apple token in the
+    /// body counts. Nothing is kept, so a deletion answered here deleted
+    /// nothing. Nil for any other path.
+    private func deletionAnswer(_ request: URLRequest, path: String) -> (Int, String)? {
+        let paths = [
+            "/api/account/confirm/google", "/api/account/deletion-request",
+            "/api/account/tenant-deletion/challenge", "/api/account/tenant-deletion",
+        ]
+        guard paths.contains(path) else { return nil }
+        func refuse(_ status: Int, _ sentence: String) -> (Int, String) {
+            (status, #"{"detail":"\#(sentence)"}"#)
+        }
+        if scenario == .signedOut { return refuse(401, "Not authenticated.") }
+        let owner = scenario != .member
+        let ownerOnly = refuse(403, "Only the account owner can do that.")
+        let sent = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        func text(_ key: String) -> String { sent[key] as? String ?? "" }
+        var confirmed: String? {
+            if !text("apple_identity_token").isEmpty && !text("apple_nonce").isEmpty {
+                return #"{"by":"apple","sign_in_time_checked":true}"#
+            }
+            if !text("google_proof").isEmpty { return #"{"by":"google","sign_in_time_checked":true}"# }
+            return nil
+        }
+        let unconfirmed = refuse(422, "Confirm with Google or with Apple first.")
+
+        switch path {
+        case "/api/account/confirm/google":
+            guard let purpose = ConfirmationPurpose(rawValue: text("purpose")) else {
+                return refuse(422, "purpose must be account-deletion or team-deletion.")
+            }
+            if purpose == .teamDeletion && !owner { return ownerOnly }
+            let host = request.url?.host ?? "jarvis.example"
+            return (200, #"{"start_url":"https://\#(host)\#(GoogleConfirmation.path)?ticket=preview-ticket","expires_in":120}"#)
+        case "/api/account/deletion-request":
+            guard text("confirm") == AIDisclosure.confirmPhrase else {
+                return refuse(422, "Type request-account-deletion to confirm. This turns off sign-in. It does not delete leads, tasks, or messages.")
+            }
+            guard let confirmed else { return unconfirmed }
+            let person = Self.session(scenario)?.personKey ?? "dana"
+            return (200, #"{"ok":true,"deleted":false,"deactivated":true,"deletion":"pending","person_key":"\#(person)","request_id":"adr_preview","apple":null,"confirmed_with":\#(confirmed),"detail":"Sign-in is turned off and a deletion request is recorded. Leads, tasks, and messages were not deleted."}"#)
+        case "/api/account/tenant-deletion/challenge":
+            return owner ? (200, Self.teamDeletion) : ownerOnly
+        default:
+            if !owner { return ownerOnly }
+            if request.value(forHTTPHeaderField: "X-Jarvis-Confirm") != "delete-tenant" {
+                return refuse(403, "Missing confirmation header. Nothing was deleted.")
+            }
+            if text("confirm") != Self.teamPhrase { return refuse(422, "Type the tenant phrase exactly. Nothing was deleted.") }
+            guard let confirmed else { return unconfirmed }
+            if text("nonce") != Self.teamNonce {
+                return refuse(409, "That confirmation has already been used or has expired. Nothing was deleted.")
+            }
+            return (200, #"{"ok":true,"action":"team-deleted","deleted_local":true,"sign_in_blocked":true,"removed":["accounts","leads","tasks","threads"],"still_exists":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","A closure marker stays so sign-in remains off. It has no leads or messages."],"confirmed_with":\#(confirmed),"detail":"This team's records stored by this Jarvis were deleted, and sign-in is off. The list of what still exists is in still_exists. This is not a deletion of the Gmail mailbox, backups, or another tenant."}"#)
+        }
+    }
+
+    private static let teamDeletion = #"{"action":"delete-team","slug":"whitfield","phrase":"\#(teamPhrase)","removes":["Every person's sign-in on this team","Leads, contact history, and the import send log stored here","Tasks and digest records stored here","Channels, messages, and files stored for this team","This app's copies of Google tokens, saved site logins, and iMessage text","The activity feed and follow-up schedules stored here"],"not_removed":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","Backups, host environment files, and prompts already sent to Anthropic are not deleted by this action.","A closure marker stays so sign-in remains off. It has no leads or messages."],"nonce":"\#(teamNonce)","expires_in":600}"#
 
     private static let emptyHistory = #"{"messages":[],"count":0,"last_id":0,"jarvis_answering":[]}"#
 

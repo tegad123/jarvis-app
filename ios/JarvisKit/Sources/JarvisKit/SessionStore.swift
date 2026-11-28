@@ -3,41 +3,31 @@ import Foundation
 import Security
 #endif
 
-/// What it takes to still be signed in after the app is closed: the web
-/// session's cookie (PIN sign-in) or the phone's tokens (Google sign-in),
-/// and the one address they belong to. The PIN is never part of it.
+/// What it takes to still be signed in after the app is closed: the phone's
+/// tokens (a Google or an Apple sign-in) and the one address they belong to.
 public struct SavedSession: Codable, Equatable, Sendable {
-    public struct Cookie: Codable, Equatable, Sendable {
-        public var name: String
-        public var value: String
-
-        public init(name: String, value: String) {
-            self.name = name
-            self.value = value
-        }
-    }
-
     /// The tenant host these credentials were issued by. They are sent
     /// nowhere else.
     public var host: String
-    public var cookies: [Cookie]
+    /// Nil only in a record that holds no tokens, such as one an earlier
+    /// build wrote for a web cookie. The client cannot sign a request with
+    /// such a record, so it deletes it and shows sign-in.
     public var tokens: AppTokens?
     public var tokensExpire: Date?
 
-    public init(host: String, cookies: [Cookie] = [], tokens: AppTokens? = nil, tokensExpire: Date? = nil) {
+    public init(host: String, tokens: AppTokens? = nil, tokensExpire: Date? = nil) {
         self.host = host
-        self.cookies = cookies
         self.tokens = tokens
         self.tokensExpire = tokensExpire
     }
 
-    var isEmpty: Bool { cookies.isEmpty && tokens == nil }
+    var isEmpty: Bool { tokens == nil }
 }
 
 extension SavedSession: CustomStringConvertible, CustomDebugStringConvertible {
     /// Names only: a log line or a failed assertion never prints a credential.
     public var description: String {
-        "SavedSession(host: \(host), cookies: \(cookies.map(\.name)), tokens: \(tokens == nil ? "none" : "held"))"
+        "SavedSession(host: \(host), tokens: \(tokens == nil ? "none" : "held"))"
     }
 
     public var debugDescription: String { description }

@@ -64,7 +64,7 @@ final class LaunchPreviewTests: XCTestCase {
     func testEveryNumberedPreviewCanBeLaunchedAndIsTheSameScreen() throws {
         let previews = try previews()
         let cases = try cases()
-        XCTAssertGreaterThanOrEqual(previews.count, 27, "the parser stopped finding the previews")
+        XCTAssertGreaterThanOrEqual(previews.count, 25, "the parser stopped finding the previews")
         XCTAssertEqual(previews["19"], "Stage{ShellView(route:.nav(.settings))}")
         XCTAssertEqual(Set(cases.keys), Set(previews.keys))
         for (number, body) in previews.sorted(by: { $0.key < $1.key }) {

@@ -8,15 +8,21 @@ import JarvisKit
 /// rest of Settings.
 struct PhoneSettings: View {
     @EnvironmentObject private var model: AppModel
+    /// Whether this Jarvis signs people in with Google (GET /api/auth/methods).
+    var googleOffered: Bool
 
     @State private var apple = AppleLink()
+
+    /// What a deletion can be confirmed with here: Google when the tenant
+    /// has it, Apple when the tenant has it.
+    private var confirm: ConfirmChoices { ConfirmChoices(googleOffered: googleOffered, apple: apple) }
 
     var body: some View {
         AskConsentSection()
         AppleLinkSection(link: $apple)
-        SignInClosureSection(appleLinked: apple.enabled && apple.linked)
+        SignInClosureSection(confirm: confirm)
         if model.role == "owner" {
-            TeamDeletionSection()
+            TeamDeletionSection(confirm: confirm)
         }
         SettingsSection(
             title: "This phone",
@@ -33,21 +39,28 @@ struct PhoneSettings: View {
     }
 }
 
-/// A PIN as the server issues it: letters and digits in three groups, typed
-/// on the full keyboard and grouped as on the sign-in screen.
-private struct PinEntry: View {
-    var placeholder: String
-    @Binding var pin: String
+/// The buttons that confirm a deletion: a sign-in done again, now, with
+/// Google or with Apple, whichever this Jarvis has. Under them, what a tap
+/// does. With neither there is no button, and the line says why.
+private struct ConfirmButtons: View {
+    var choices: ConfirmChoices
+    var purpose: ConfirmationPurpose
+    var disabled: Bool
+    var onTap: (ConfirmWay) -> Void
 
     var body: some View {
-        JMField(placeholder, text: $pin, secure: true)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .textContentType(.password)
-            .onChange(of: pin) { _, typed in
-                let formatted = PinFormat.format(typed)
-                if formatted != typed { pin = formatted }
-            }
+        if choices.google {
+            JMButton(ConfirmWording.google) { onTap(.google) }
+                .disabled(disabled)
+        }
+        if choices.apple {
+            JMButton(ConfirmWording.apple) { onTap(.apple) }
+                .disabled(disabled)
+        }
+        Text(choices.controls.isEmpty ? ConfirmWording.none : ConfirmWording.explanation(purpose))
+            .jmText(.bodySm)
+            .foregroundStyle(Color.jmFgSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -155,13 +168,12 @@ private struct AskConsentSection: View {
 }
 
 /// Turns off the caller's own sign-in and records a deletion request. The
-/// server re-checks who is asking: their PIN, or, for someone whose Apple
-/// Account is linked, a fresh Apple sign-in.
+/// server re-checks who is asking: a sign-in done at that moment, with
+/// Google or with the Apple Account linked to them.
 private struct SignInClosureSection: View {
     @EnvironmentObject private var model: AppModel
-    var appleLinked: Bool
+    var confirm: ConfirmChoices
 
-    @State private var pin = ""
     @State private var busy = false
     @State private var error: String?
 
@@ -171,70 +183,54 @@ private struct SignInClosureSection: View {
             description: "This turns off your sign-in and records a deletion request. It does not delete leads, tasks, or messages, and it does not delete the team. The only owner cannot do this to themselves.",
             error: error,
             content: {
-                PinEntry(placeholder: "Your PIN", pin: $pin)
-                JMButton(busy ? "Turning off…" : "Turn off my sign-in") { Task { await close() } }
-                    .disabled(!PinFormat.isComplete(pin) || busy)
-                if appleLinked {
-                    Text("No PIN? Confirm with the Apple Account you sign in with.")
-                        .jmText(.bodySm)
-                        .foregroundStyle(Color.jmFgSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    JMButton("Confirm with Apple and turn off") { Task { await closeWithApple() } }
-                        .disabled(busy)
+                ConfirmButtons(choices: confirm, purpose: .accountDeletion, disabled: busy) { way in
+                    Task { await close(with: way) }
                 }
             })
     }
 
-    private func close() async {
-        busy = true
-        error = nil
-        defer {
-            busy = false
-            pin = ""
-        }
-        do {
-            finish(try await model.client.requestAccountDeletion(pin: pin))
-            await model.signOut()
-        } catch let known as JarvisError {
-            // A wrong PIN is a 401 here; it must not read as a signed-out session.
-            error = known.serverMessage ?? "That request did not go through."
-        } catch {
-            self.error = "That request did not go through."
-        }
-    }
-
-    private func closeWithApple() async {
+    /// The fresh sign-in first, then the request with what it came back
+    /// with. Closing the sheet stops here and says nothing.
+    private func close(with way: ConfirmWay) async {
+        if busy { return }
         busy = true
         error = nil
         defer { busy = false }
         do {
-            guard let (credential, nonce) = try await model.appleProof() else { return }
-            finish(try await model.client.requestAccountDeletion(apple: credential, nonce: nonce))
+            guard let fresh = try await model.freshSignIn(with: way, for: .accountDeletion) else { return }
+            let receipt: DeletionReceipt
+            switch fresh {
+            case .google(let proof):
+                receipt = try await model.client.requestAccountDeletion(google: proof)
+            case .apple(let credential, let nonce):
+                receipt = try await model.client.requestAccountDeletion(apple: credential, nonce: nonce)
+            }
+            // What the sign-in screen says next. When the server could not
+            // tell Apple, the person is told how to remove Jarvis there
+            // themselves.
+            model.status = AppleWording.closed(receipt)
             await model.signOut()
+        } catch let failed as FreshSignInFailed {
+            error = failed.message
         } catch let known as JarvisError {
+            // A confirmation the server turns away is a 401 here; it must
+            // not read as a signed-out session.
             error = known.serverMessage ?? "That request did not go through."
-        } catch is AppleSignInFailed {
-            error = AppModel.appleFailed
         } catch {
             self.error = "That request did not go through."
         }
     }
-
-    /// What the sign-in screen says next. When the server could not tell
-    /// Apple, the person is told how to remove Jarvis there themselves.
-    private func finish(_ receipt: DeletionReceipt) {
-        model.status = AppleWording.closed(receipt)
-    }
 }
 
-/// Deletes the whole team. Owner only; the server asks for the PIN, a typed
-/// phrase and a one-time nonce, and refuses anyone else.
+/// Deletes the whole team. Owner only; the server asks for a sign-in by the
+/// owner done at that moment, a typed phrase and a one-time nonce, and
+/// refuses anyone else.
 private struct TeamDeletionSection: View {
     @EnvironmentObject private var model: AppModel
+    var confirm: ConfirmChoices
 
     @State private var impact: TeamDeletionImpact?
     @State private var typed = ""
-    @State private var pin = ""
     @State private var busy = false
     @State private var error: String?
 
@@ -255,9 +251,12 @@ private struct TeamDeletionSection: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel("Confirmation phrase")
-                    PinEntry(placeholder: "Owner PIN", pin: $pin)
-                    JMButton(busy ? "Deleting…" : "Delete this team") { Task { await delete(impact) } }
-                        .disabled(busy || (impact.nonce ?? "").isEmpty || !PinFormat.isComplete(pin) || typed != impact.phrase)
+                    ConfirmButtons(
+                        choices: confirm, purpose: .teamDeletion,
+                        disabled: busy || (impact.nonce ?? "").isEmpty || typed != impact.phrase
+                    ) { way in
+                        Task { await delete(impact, with: way) }
+                    }
                 } else if error == nil {
                     LoadingLine()
                 }
@@ -287,17 +286,29 @@ private struct TeamDeletionSection: View {
         }
     }
 
-    private func delete(_ impact: TeamDeletionImpact) async {
+    /// The fresh sign-in first, then the deletion with what it came back
+    /// with. Closing the sheet stops here and says nothing.
+    private func delete(_ impact: TeamDeletionImpact, with way: ConfirmWay) async {
+        if busy { return }
         busy = true
         error = nil
-        defer {
-            busy = false
-            pin = ""
-        }
+        defer { busy = false }
+        let phrase = typed
+        let nonce = impact.nonce ?? ""
         do {
-            let receipt = try await model.client.deleteTeam(pin: pin, phrase: typed, nonce: impact.nonce ?? "")
+            guard let fresh = try await model.freshSignIn(with: way, for: .teamDeletion) else { return }
+            let receipt: TeamDeletionReceipt
+            switch fresh {
+            case .google(let proof):
+                receipt = try await model.client.deleteTeam(google: proof, phrase: phrase, nonce: nonce)
+            case .apple(let credential, let appleNonce):
+                receipt = try await model.client.deleteTeam(
+                    apple: credential, appleNonce: appleNonce, phrase: phrase, nonce: nonce)
+            }
             model.status = ([receipt.detail] + receipt.stillExists).joined(separator: " ")
             await model.signOut()
+        } catch let failed as FreshSignInFailed {
+            error = failed.message
         } catch let known as JarvisError {
             // The nonce works once: a refusal needs a fresh one.
             let said = known.serverMessage ?? "That request did not go through. Nothing here was treated as deleted."

@@ -286,33 +286,25 @@ struct Avatar: View {
 
 // MARK: - Field and select
 
-/// A text field: pill, strong edge, background fill. `large` for sign-in
-/// and sheets.
+/// A text field: pill, strong edge, background fill. `large` for the
+/// connect screen and sheets.
 struct JMField: View {
     var placeholder: String
     @Binding var text: String
     var large = false
     var secure = false
-    var centered = false
-    /// Extra tracking, in points, for the PIN.
-    var spacing: CGFloat = 0
-    /// Side padding, when something sits inside the field's edge.
-    var inset: CGFloat?
     var onSubmit: () -> Void = {}
 
     @FocusState private var focused: Bool
 
     init(
         _ placeholder: String, text: Binding<String>, large: Bool = false, secure: Bool = false,
-        centered: Bool = false, spacing: CGFloat = 0, inset: CGFloat? = nil, onSubmit: @escaping () -> Void = {}
+        onSubmit: @escaping () -> Void = {}
     ) {
         self.placeholder = placeholder
         self._text = text
         self.large = large
         self.secure = secure
-        self.centered = centered
-        self.spacing = spacing
-        self.inset = inset
         self.onSubmit = onSubmit
     }
 
@@ -331,12 +323,11 @@ struct JMField: View {
             }
         }
         .font(style.font())
-        .tracking(spacing)
         .foregroundStyle(Color.jmFg)
-        .multilineTextAlignment(centered ? .center : .leading)
+        .multilineTextAlignment(.leading)
         .focused($focused)
         .onSubmit(onSubmit)
-        .padding(.horizontal, inset ?? (large ? JM.Space.s5 : JM.Space.s4))
+        .padding(.horizontal, large ? JM.Space.s5 : JM.Space.s4)
         .frame(height: large ? JM.Size.touch : JM.Size.control)
         .frame(maxWidth: .infinity)
         .background(Color.jmBg, in: Capsule())

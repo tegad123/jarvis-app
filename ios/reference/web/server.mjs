@@ -51,12 +51,16 @@ async function api(req, res, url) {
   const method = req.method ?? 'GET'
 
   // Open routes.
-  if (path === '/api/auth/methods' || path === '/api/people') return json(res, 200, routes.get(path, url.searchParams, state))
+  if (path === '/api/auth/methods') return json(res, 200, routes.get(path, url.searchParams, state))
+  // The operator passphrase is the one thing the web posts here. A person
+  // signs in with Google; the pictures set who is signed in with /__stub.
   if (path === '/api/login' && method === 'POST') {
     const b = await body(req)
+    if (b.person_key !== undefined || b.pin !== undefined) {
+      return json(res, 410, { detail: 'PIN sign-in was removed. Sign in with Google or Apple.' })
+    }
     state.signedIn = true
-    state.role = b.person_key === 'omar' ? 'member' : b.person_key === 'priya' ? 'admin' : 'owner'
-    return json(res, 200, { ok: true, session: { iat: 0 }, person_key: b.person_key ?? null, role: state.role, expires_in: 43200 })
+    return json(res, 200, { ok: true, session: { iat: 0 }, person_key: null, role: 'operator', expires_in: 43200 })
   }
   if (path === '/api/logout') {
     state.signedIn = false

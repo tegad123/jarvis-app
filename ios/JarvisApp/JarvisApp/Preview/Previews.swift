@@ -10,6 +10,7 @@ import JarvisKit
 // screenshots were taken in, whatever zone the Mac is set to.
 //
 // A debug build opens straight on any numbered one: see LaunchPreview.swift.
+// Numbers 02 and 03 are not used.
 
 /// A screen as the app shows it: its model, its background, its theme.
 @MainActor
@@ -66,14 +67,6 @@ let previewPeople = [
 
 #Preview("01 Sign in") {
     Stage(.signedOut) { SignInScreen() }
-}
-
-#Preview("02 Sign in: PIN, people") {
-    Stage(.signedOut) { SignInScreen(pinOpen: true) }
-}
-
-#Preview("03 Sign in: PIN entry") {
-    Stage(.signedOut) { SignInScreen(pinOpen: true, who: "dana") }
 }
 
 // MARK: - Home

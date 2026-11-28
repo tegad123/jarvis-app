@@ -6,10 +6,10 @@ import * as fx from './fixtures.mjs'
 /** The answer to a signed-in GET, or null when the stub has none. */
 export function get(path, search, state) {
   if (path === '/api/session') return fx.session(state.role)
-  // `apple` is for the phone (app/apple_signin.py); the web front does not read it.
-  if (path === '/api/auth/methods') return { pin: true, passphrase: true, google: true, apple: true }
+  // `pin` is always false: nobody signs in with a PIN. The server keeps the
+  // key so an older app build can still read the answer.
+  if (path === '/api/auth/methods') return { pin: false, passphrase: true, google: true, apple: true }
   if (path === '/api/apple/link') return { enabled: true, linked: false, email: null, linked_at: null, revocable: false }
-  if (path === '/api/people') return { people: fx.PEOPLE }
   if (path === '/api/team/directory') return { people: fx.PEOPLE }
   if (path === '/api/threads') return fx.threads(state.role)
   if (path === '/api/chat/history') return fx.history(state.emptyHistory ? '' : search.get('thread_id') ?? '')
@@ -38,7 +38,6 @@ export function paths(role) {
   return [
     '/api/session',
     '/api/auth/methods',
-    '/api/people',
     '/api/team/directory',
     '/api/threads',
     ...threads.map((t) => `/api/chat/history?thread_id=${t.thread_id}`),

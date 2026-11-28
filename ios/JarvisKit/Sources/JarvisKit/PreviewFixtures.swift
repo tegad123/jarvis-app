@@ -27,31 +27,10 @@ enum PreviewFixtures {
 """#,
         "/api/auth/methods": #"""
 {
- "pin": true,
+ "pin": false,
  "passphrase": true,
  "google": true,
  "apple": true
-}
-"""#,
-        "/api/people": #"""
-{
- "people": [
-  {
-   "person_key": "dana",
-   "name": "Dana Whitfield",
-   "title": "Broker (owner)"
-  },
-  {
-   "person_key": "priya",
-   "name": "Priya Raman",
-   "title": "Operations"
-  },
-  {
-   "person_key": "omar",
-   "name": "Omar Haddad",
-   "title": "Agent"
-  }
- ]
 }
 """#,
         "/api/team/directory": #"""

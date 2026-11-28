@@ -42,7 +42,7 @@ preview named in the last column against the web picture in
 
 | Screen | Web source | SwiftUI source | Web picture | Preview |
 | --- | --- | --- | --- | --- |
-| Sign in | `frontend/src/screens/Login.tsx`, `jm/SignIn/SignIn.tsx` | `Screens/SignInScreen.swift` | `01-signin`, `02-signin-pin-people`, `03-signin-pin-entry` | 01, 02, 03 |
+| Sign in | `frontend/src/screens/Login.tsx`, `jm/SignIn/SignIn.tsx` | `Screens/SignInScreen.swift` | `01-signin` | 01 |
 | Home (the sidebar, full width on a phone) | `frontend/src/components/Shell.tsx`, `jm/Sidebar/Sidebar.tsx`, `jm/ConversationRow` | `Screens/ShellView.swift` | `04-home`, `20-home-light`, `23-home-member` | 04, 20, 23 |
 | New channel, rename channel | `jm/NewChannelSheet/NewChannelSheet.tsx` | `Screens/ShellView.swift` (`NewChannelSheet`) | `05-new-channel-sheet` | 05 |
 | New category, rename, move a channel | `frontend/src/components/CategorySheet.tsx` | `Screens/ShellView.swift` (`CategorySheet`) | none | 05b |
@@ -72,7 +72,8 @@ Phone only, with no web twin:
 ## What is not the same as the web
 
 - **Operator access** and the operator's outbox are not here. The server never
-  signs a phone in on the operator passphrase (`app/devices.py`).
+  signs a phone in on the operator passphrase (`app/devices.py`), so the web
+  picture `02-signin-operator` has no preview.
 - **Voice notes, read-aloud and Jarvis's browser window** (the mic and speaker
   buttons, the take-over card) are not built, and nothing on the phone points
   at them: no button, no icon, no "coming soon"
@@ -133,14 +134,17 @@ xcrun simctl launch booted com.34dev.jarvis -JarvisPreview 19
 A name that is no preview shows a screen saying so. Release builds do not
 have the argument.
 
-To use the app itself against the same rows, run the stub and type its
-address on the Connect screen. It needs HTTPS, so put it behind a tunnel or
-a local certificate:
+The web pictures come from a stub of the API serving the same rows:
 
 ```bash
 node ios/reference/web/server.mjs      # the web app and the stub API
 node ios/reference/web/capture.mjs     # retake the web pictures
 ```
+
+The stub has no Google or Apple sign-in for a phone (`/app/start`,
+`/api/app/exchange`, `/api/app/apple`), so the app itself, pointed at it,
+stops at the sign-in screen. The previews are how the app is seen on those
+rows.
 
 `capture.mjs` runs the stub and Chrome in America/Chicago, the zone the
 previews use. The leads pictures show follow-up days counted from today, so
@@ -168,10 +172,13 @@ word-by-word message layout and the settings column, a check that each
 read from files (`AppStoreReadinessTests`): team and bundle id set once, no
 signing material in the repo, the entitlement, the privacy manifest against
 the required-reason APIs the code names, usage strings, version and build,
-the export-compliance flag, the icon's size and missing alpha, and that
-every sign-in button is behind what the server offers.
+the export-compliance flag, the icon's size and missing alpha, that every
+sign-in button is behind what the server offers, that a deletion is
+confirmed with a fresh sign-in, and that no shipping source shows or sends
+a PIN.
 
-The UIKit half of `Platform.swift`, which now includes the Sign in with
+The UIKit half of `Platform.swift`, which includes the system sign-in
+sheet (and the private one a deletion is confirmed in), the Sign in with
 Apple sheet and Apple's button, has never been compiled here. It needs an
 Xcode build.
 
@@ -180,37 +187,74 @@ Linux has no Keychain. `KeychainSessionStore` and its one test are inside
 everything else about keeping a session is tested here against
 `MemorySessionStore`.
 
+## Confirming a deletion
+
+Both deletions below ask that whoever holds the phone signs in again at
+that moment, with Google or with Apple (`app/reauth.py`). The session the
+phone already has is not enough. Settings shows "Confirm with Google" when
+the tenant has Google sign-in and "Confirm with Apple" when it has Sign in
+with Apple; with neither it shows no button and says so
+(`ConfirmChoices`, `ConfirmWording`).
+
+Confirm with Google:
+
+1. The phone posts `{"purpose": "account-deletion"}` or
+   `{"purpose": "team-deletion"}` to `/api/account/confirm/google` and gets
+   back a `start_url` that is good for two minutes.
+2. It opens that page only when it is `/app/confirm` on the tenant's own
+   origin: the same scheme, host and port, no name in front of the host
+   (`GoogleConfirmation.startURL`). Anything else is refused before a sheet
+   opens.
+3. The page opens in a private sign-in sheet
+   (`prefersEphemeralWebBrowserSession`), which holds no Google cookies, so
+   the person signs in to Google from nothing.
+4. The sheet comes back to `jarvis://auth` with a `proof` and the purpose it
+   is for, or with `confirm_error` and the server's sentence
+   (`GoogleConfirmation.read`). A proof for another purpose, or a sign-in
+   `code`, confirms nothing. Closing the sheet shows nothing.
+5. The phone sends the proof as `google_proof` with the deletion. The server
+   takes a proof once, within five minutes.
+
+Confirm with Apple runs the Sign in with Apple sheet against a fresh nonce
+and sends `apple_identity_token` and `apple_nonce` with the deletion. The
+Apple Account has to be the one linked to the person.
+
+A confirmation the server turns away answers 401 with a sentence. On these
+two requests a 401 is shown as that sentence and the phone stays signed in;
+it is not retried, because a proof and a nonce work once. A 401 anywhere
+else still signs the phone out.
+
 ## Delete the team
 
 The owner, and only the owner, can `POST /api/account/tenant-deletion`.
-It requires the owner's current session, the owner's PIN, the phrase
-`delete <tenant slug>`, a one-time nonce, and the header
+It requires the owner's current session, a fresh sign-in by the owner (see
+above), the phrase `delete <tenant slug>`, a one-time nonce, and the header
 `X-Jarvis-Confirm: delete-tenant`. GET does not delete. A member or admin
-receives 403.
+receives 403. On the phone the confirm buttons stay off until the phrase is
+typed and the nonce is in hand; the fresh sign-in comes first and the
+deletion is sent only after it.
 
 That removes the records this process stores: accounts, leads, tasks,
 channels and messages, local files under the tenant home, and this app's
 copy of Google tokens. It then refuses every sign-in. It does not delete
 the Gmail mailbox, backups, host environment files, or prompts Anthropic
 already has. If the Postgres role cannot delete the append-only audit log,
-those rows stay and the response says so. The per-person request above is
+those rows stay and the response says so. The per-person request below is
 unchanged and is not this action.
 
 ## Sign-in off, deletion still pending
 
-`POST /api/account/deletion-request` with the caller's PIN and the words
-`request-account-deletion` disables that person, clears the PIN, and writes a
+`POST /api/account/deletion-request` with a fresh sign-in (see above) and
+the words `request-account-deletion` disables that person and writes a
 `deletion_requests` row whose status is `pending`. The JSON `deleted` field is
 false. Leads, tasks, and messages stay. The only owner is refused. This is not
 account deletion. Removing the person and their shared history is still a
 release blocker because those records belong to the tenant, not only to them.
 
-A person who signed in with Apple may have no PIN. The same request then
-takes a fresh Apple identity token and its nonce in place of the PIN
-(`apple_identity_token`, `apple_nonce`); the phone's button is "Confirm with
-Apple and turn off". Either way the Apple link is removed and, when the
-server has a Sign in with Apple key, the token Apple issued is revoked. The
-response's `apple` field says which of the two happened.
+Either way the Apple link is removed and, when the server has a Sign in
+with Apple key, the token Apple issued is revoked. The response's `apple`
+field says which of the two happened, and `confirmed_with` says whether
+Google or Apple confirmed it.
 
 ## Privacy policy
 
@@ -222,14 +266,14 @@ agents do not do.
 
 ## Sign-in
 
-The sign-in screen is the web's, plus Apple: Continue with Google, Continue
-with Apple, PIN sign-in behind a link. Each is drawn only when the tenant
-offers it (`/api/auth/methods`), so a tenant with no Google client shows no
-Google button, and a PIN-only tenant opens straight on the PIN form. Google
-runs in the system sign-in sheet against the tenant's own `/app/start` page
-and comes back with a one-time code that the app trades for this phone's
-tokens (`app/devices.py`). PIN sign-in posts `person_key` and `pin` to
-`/api/login`, as the web does.
+The sign-in screen has two buttons and nothing to type into: Continue with
+Google and Continue with Apple. Each is drawn only when the tenant offers
+it (`/api/auth/methods`), so a tenant with no Google client shows no Google
+button. A tenant that offers neither shows no button and one sentence:
+"This Jarvis has no sign-in for the iPhone app." (`SignInChoices`,
+`SignInWording`). Google runs in the system sign-in sheet against the
+tenant's own `/app/start` page and comes back with a one-time code that the
+app trades for this phone's tokens (`app/devices.py`).
 
 Sign in with Apple (guideline 4.8) is `app/apple_signin.py`. The phone asks
 the server for a one-time nonce, hands Apple its SHA-256, and posts the
@@ -253,21 +297,21 @@ of it against a stand-in Apple.
 
 The session is kept in the Keychain: one `kSecClassGenericPassword` item
 under the service `<bundle id>.session`, readable after the first unlock,
-this device only, not synced. It holds the tenant host and either the web
-session's cookie (PIN) or the phone's tokens (Google, Apple); never the PIN. The
-client (`JarvisClient`, `SessionStore.swift`) writes it when either changes,
-including each time the server rotates the tokens, and restores it at
-launch, when the app asks `/api/session` before showing anything. It is
-deleted on sign-out (also when the server can't be reached), when the
-address changes, when the account or team is deleted, and on any 401 other
-than a wrong PIN. If the server can't be reached at launch the sign-in
-screen shows and the session is kept; it is tried again when the app comes
-back to the front.
+this device only, not synced. It holds the tenant host and the phone's
+tokens. The client (`JarvisClient`, `SessionStore.swift`) writes it when
+either changes, including each time the server rotates the tokens, and
+restores it at launch, when the app asks `/api/session` before showing
+anything. It is deleted on sign-out (also when the server can't be
+reached), when the address changes, when the account or team is deleted,
+and on any 401 other than a deletion confirmation the server turned away.
+A saved record with no tokens in it, which is what a session kept as a web
+cookie looks like to this build, is deleted at launch and the sign-in
+screen shows. If the server can't be reached at launch the sign-in screen
+shows and the session is kept; it is tried again when the app comes back to
+the front.
 
-How long that lasts is the server's rule, unchanged: a PIN session is the
-web's cookie and ends after `APP_SESSION_MAX_AGE` (12 hours by default); a
-Google or Apple sign-in lasts as long as the server keeps accepting the
-device's refresh token (`app/devices.py`).
+How long that lasts is the server's rule: a sign-in lasts as long as the
+server keeps accepting the device's refresh token (`app/devices.py`).
 
 A Keychain call that fails is not silent: the client counts it
 (`sessionStoreFailures`), keeps the reason (`sessionStoreError`: the

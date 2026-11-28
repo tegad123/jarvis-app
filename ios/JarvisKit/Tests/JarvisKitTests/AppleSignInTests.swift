@@ -29,16 +29,35 @@ final class AppleSignInTests: XCTestCase {
 
     func testAuthMethodsReadAppleAndTreatAMissingKeyAsOff() throws {
         let now = try JSONDecoder().decode(
-            AuthMethods.self, from: Data(#"{"pin":true,"passphrase":true,"google":false,"apple":true}"#.utf8))
+            AuthMethods.self, from: Data(#"{"passphrase":true,"google":false,"apple":true}"#.utf8))
         XCTAssertTrue(now.apple)
         XCTAssertFalse(now.google)
         // A server from before Apple sign-in does not send the key.
         let older = try JSONDecoder().decode(
-            AuthMethods.self, from: Data(#"{"pin":true,"passphrase":true,"google":true}"#.utf8))
+            AuthMethods.self, from: Data(#"{"passphrase":true,"google":true}"#.utf8))
         XCTAssertFalse(older.apple)
         XCTAssertTrue(older.google)
         // And when the server cannot be asked at all, Apple is not offered.
         XCTAssertFalse(AuthMethods().apple)
+    }
+
+    func testAuthMethodsReadTheSameWithAndWithoutAPinKey() throws {
+        // The server still sends `"pin": false` for builds that expect the
+        // key. This build does not read it: there, absent, or even true, the
+        // answer decodes to the same thing.
+        let without = try JSONDecoder().decode(
+            AuthMethods.self, from: Data(#"{"passphrase":false,"google":true,"apple":true}"#.utf8))
+        XCTAssertEqual(without, AuthMethods(passphrase: false, google: true, apple: true))
+        for pin in ["false", "true", "null", #""yes""#] {
+            let with = try JSONDecoder().decode(
+                AuthMethods.self, from: Data(#"{"pin":\#(pin),"passphrase":false,"google":true,"apple":true}"#.utf8))
+            XCTAssertEqual(with, without, pin)
+            XCTAssertEqual(SignInChoices(with).controls, ["Continue with Google", "Continue with Apple"], pin)
+        }
+        // The canary: a key that is read does change the answer.
+        let other = try JSONDecoder().decode(
+            AuthMethods.self, from: Data(#"{"pin":false,"passphrase":false,"google":false,"apple":true}"#.utf8))
+        XCTAssertNotEqual(other, without)
     }
 
     func testSignInAsksForANonceSendsTheTokenWithItAndUsesTheBearer() async throws {
@@ -158,28 +177,37 @@ final class AppleSignInTests: XCTestCase {
     }
 
     func testSignInSubtitleNamesOnlyTheWaysInThisJarvisOffers() {
-        // The web's sentence, when the ways in are the web's.
-        XCTAssertEqual(
-            SignInWording.subtitle(AuthMethods(pin: true, passphrase: true, google: true, apple: false)),
-            "Continue with Google, or sign in with a PIN.")
-        XCTAssertEqual(
-            SignInWording.subtitle(AuthMethods(pin: false, passphrase: false, google: true, apple: false)),
-            "Continue with Google.")
-        XCTAssertEqual(
-            SignInWording.subtitle(AuthMethods(pin: true, passphrase: true, google: true, apple: true)),
-            "Continue with Google or Apple, or sign in with a PIN.")
-        XCTAssertEqual(
-            SignInWording.subtitle(AuthMethods(pin: false, passphrase: false, google: true, apple: true)),
-            "Continue with Google or Apple.")
-        XCTAssertEqual(
-            SignInWording.subtitle(AuthMethods(pin: true, passphrase: true, google: false, apple: true)),
-            "Continue with Apple, or sign in with a PIN.")
-        XCTAssertEqual(
-            SignInWording.subtitle(AuthMethods(pin: true, passphrase: true, google: false, apple: false)),
-            "Sign in with your PIN.")
-        XCTAssertEqual(
-            SignInWording.subtitle(AuthMethods(pin: false, passphrase: false, google: false, apple: false)),
-            "Sign-in is not set up on this Jarvis.")
+        var said: [String] = []
+        // The operator passphrase is the web's; offered or not, the line is the same.
+        for passphrase in [true, false] {
+            let googleOnly = AuthMethods(passphrase: passphrase, google: true, apple: false)
+            XCTAssertEqual(SignInWording.subtitle(googleOnly), "Continue with Google.")
+            XCTAssertEqual(SignInChoices(googleOnly).controls, ["Continue with Google"])
+
+            let appleOnly = AuthMethods(passphrase: passphrase, google: false, apple: true)
+            XCTAssertEqual(SignInWording.subtitle(appleOnly), "Continue with Apple.")
+            XCTAssertEqual(SignInChoices(appleOnly).controls, ["Continue with Apple"])
+
+            let both = AuthMethods(passphrase: passphrase, google: true, apple: true)
+            XCTAssertEqual(SignInWording.subtitle(both), "Continue with Google or Apple.")
+            XCTAssertEqual(SignInChoices(both).controls, ["Continue with Google", "Continue with Apple"])
+
+            // Neither: one sentence, and no button.
+            let neither = AuthMethods(passphrase: passphrase, google: false, apple: false)
+            XCTAssertEqual(SignInWording.subtitle(neither), "This Jarvis has no sign-in for the iPhone app.")
+            XCTAssertEqual(SignInWording.subtitle(neither), SignInWording.none)
+            XCTAssertEqual(SignInChoices(neither).controls, [])
+
+            for methods in [googleOnly, appleOnly, both, neither] {
+                said.append(SignInWording.subtitle(methods))
+                said += SignInChoices(methods).controls
+            }
+        }
+        XCTAssertEqual(said.count, 16)
+        for words in said {
+            XCTAssertFalse(words.lowercased().contains("pin"), words)
+            XCTAssertFalse(words.lowercased().contains("passphrase"), words)
+        }
     }
 
     func testThePrivacyPolicyLinkIsHTTPSAndNotOnATenant() {

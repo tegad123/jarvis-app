@@ -146,17 +146,17 @@ struct NDJSONParser {
     }
 }
 
-/// Talks to one tenant. The PIN is a parameter of login and is not stored.
+/// Talks to one tenant.
 ///
-/// Two kinds of session, matching the server: the web's cookie (PIN sign-in,
-/// POST /api/login) and the phone's bearer tokens (Google through the system
-/// sign-in sheet, app/devices.py).
+/// The session is the phone's bearer tokens (app/devices.py), which a
+/// person gets by signing in with Google through the system sign-in sheet
+/// or with Apple.
 ///
-/// Given a `SessionStore`, the client keeps whichever it holds there: it
-/// saves on sign-in and whenever the server rotates a token or cookie,
-/// `restoreSession()` puts it back on the next launch, and it is removed on
-/// sign-out, when the address changes, and the moment the server answers 401.
-/// Without a store the session lasts as long as the process.
+/// Given a `SessionStore`, the client keeps the session there: it saves on
+/// sign-in and whenever the server rotates the tokens, `restoreSession()`
+/// puts it back on the next launch, and it is removed on sign-out, when the
+/// address changes, and the moment the server answers 401. Without a store
+/// the session lasts as long as the process.
 public final class JarvisClient {
     /// Where /app/start sends the one-time code. The server's default
     /// APP_MOBILE_REDIRECTS, and the app's URL scheme.
@@ -164,7 +164,6 @@ public final class JarvisClient {
     public static let appCallbackScheme = "jarvis"
 
     private let transport: HTTPTransport
-    private var cookies = CookieJar()
     private var tokens: AppTokens?
     private var tokensExpire: Date?
     private let store: SessionStore?
@@ -206,23 +205,17 @@ public final class JarvisClient {
         origin = nil
     }
 
-    /// True when this client is signed in through the phone path.
-    public var hasDeviceSession: Bool { tokens != nil }
-
-    /// True when the client holds something to sign requests with. Whether
-    /// the server still honours it is only known by asking (`session()`).
-    public var hasSession: Bool {
-        if tokens != nil { return true }
-        guard let host = origin?.host else { return false }
-        return cookies.header(for: host) != nil
-    }
+    /// True when the client holds tokens to sign requests with. Whether
+    /// the server still honours them is only known by asking (`session()`).
+    public var hasSession: Bool { tokens != nil }
 
     // MARK: Staying signed in
 
     /// Puts back the session the store kept, if it belongs to this address.
-    /// One kept for another address is deleted, not used. Call it once the
-    /// address is known, then ask `session()` whether the server still
-    /// honours it. Returns whether there is now a session to try.
+    /// One kept for another address, or one that holds no tokens, is
+    /// deleted, not used. Call it once the address is known, then ask
+    /// `session()` whether the server still honours it. Returns whether
+    /// there is now a session to try.
     @discardableResult
     public func restoreSession() -> Bool {
         guard let store, !hasSession else { return hasSession }
@@ -236,13 +229,12 @@ public final class JarvisClient {
             return false
         }
         guard let saved else { return false }
-        guard let host = origin?.host, saved.host == host, !saved.isEmpty else {
+        guard saved.host == origin?.host, !saved.isEmpty else {
             do { try store.clear() } catch { storeFailed(error) }
             return false
         }
-        cookies.restore(saved.cookies.map { StoredCookie(name: $0.name, value: $0.value, host: host) })
         tokens = saved.tokens
-        tokensExpire = saved.tokens == nil ? nil : (saved.tokensExpire ?? .distantPast)
+        tokensExpire = saved.tokensExpire ?? .distantPast
         stored = saved
         return true
     }
@@ -252,7 +244,6 @@ public final class JarvisClient {
     public func endSession() {
         tokens = nil
         tokensExpire = nil
-        cookies.clearAll()
         stored = nil
         guard let store else { return }
         do { try store.clear() } catch { storeFailed(error) }
@@ -261,10 +252,7 @@ public final class JarvisClient {
     /// Writes the session as it now stands to the store.
     private func persist() {
         guard let store, let host = origin?.host else { return }
-        let next = SavedSession(
-            host: host,
-            cookies: cookies.cookies(for: host).map { SavedSession.Cookie(name: $0.name, value: $0.value) },
-            tokens: tokens, tokensExpire: tokensExpire)
+        let next = SavedSession(host: host, tokens: tokens, tokensExpire: tokensExpire)
         guard next != stored else { return }
         do {
             if next.isEmpty {
@@ -287,26 +275,14 @@ public final class JarvisClient {
 
     // MARK: Sign-in
 
-    /// What this address offers. An older server has no such route and
-    /// offers everything, as the web assumes.
+    /// What this address offers the phone. When the answer cannot be read,
+    /// the Google button is shown and the Apple one is not.
     public func authMethods() async -> AuthMethods {
         guard let data = try? await send(method: "GET", path: "/api/auth/methods"),
               let methods = try? APIDecoding.decode(AuthMethods.self, from: data) else {
             return AuthMethods()
         }
         return methods
-    }
-
-    public func people() async throws -> [PersonChoice] {
-        let data = try await send(method: "GET", path: "/api/people")
-        struct Box: Decodable { var people: [PersonChoice] }
-        return try APIDecoding.decode(Box.self, from: data).people
-    }
-
-    public func login(personKey: String, pin: String) async throws -> SessionInfo {
-        let body = try Self.json(["person_key": personKey, "pin": pin])
-        let data = try await send(method: "POST", path: "/api/login", body: body)
-        return try APIDecoding.decode(SessionInfo.self, from: data)
     }
 
     /// The page to open in the system sign-in sheet. It signs the person in
@@ -374,11 +350,11 @@ public final class JarvisClient {
         return try APIDecoding.decode(AppleUnlink.self, from: data)
     }
 
+    /// Tells the server to forget this phone, then forgets the session
+    /// here whether or not the server could be reached.
     public func logout() async {
         if tokens != nil {
             _ = try? await send(method: "POST", path: "/api/app/signout", acceptError: true)
-        } else {
-            _ = try? await send(method: "POST", path: "/api/logout", acceptError: true)
         }
         endSession()
     }
@@ -390,14 +366,34 @@ public final class JarvisClient {
 
     // MARK: Account
 
-    /// Turns off this person's sign-in and records a pending deletion request.
-    /// Refuses a body that claims the account was deleted.
-    public func requestAccountDeletion(pin: String) async throws -> DeletionReceipt {
-        try await requestAccountDeletion(body: ["confirm": AIDisclosure.confirmPhrase, "pin": pin])
+    /// The tenant's page that confirms `purpose` with a fresh Google
+    /// sign-in, to open in a private sign-in sheet. Asking for it changes
+    /// nothing. The server names the page; it is used only when it is
+    /// `GoogleConfirmation.path` on this tenant's own origin, and anything
+    /// else is refused here, before a sheet opens.
+    public func googleConfirmation(for purpose: ConfirmationPurpose) async throws -> URL {
+        let body = try Self.json(["purpose": purpose.rawValue])
+        let data = try await send(method: "POST", path: "/api/account/confirm/google", body: body)
+        struct Box: Decodable {
+            var startURL: String
+            enum CodingKeys: String, CodingKey { case startURL = "start_url" }
+        }
+        let named = try APIDecoding.decode(Box.self, from: data).startURL
+        guard let origin, let start = GoogleConfirmation.startURL(named, on: origin) else {
+            throw JarvisError.http(502, ConfirmWording.notThisJarvis)
+        }
+        return start
     }
 
-    /// The same request, confirmed with a fresh Apple sign-in instead of a
-    /// PIN, for a person who signs in with Apple and was never given one.
+    /// Turns off this person's sign-in and records a pending deletion
+    /// request, confirmed with the proof a fresh Google sign-in came back
+    /// with. Refuses a body that claims the account was deleted.
+    public func requestAccountDeletion(google proof: GoogleProof) async throws -> DeletionReceipt {
+        try await requestAccountDeletion(body: ["confirm": AIDisclosure.confirmPhrase, "google_proof": proof.proof])
+    }
+
+    /// The same request, confirmed with a fresh Apple sign-in by the Apple
+    /// Account linked to the person.
     public func requestAccountDeletion(apple credential: AppleCredential, nonce: AppleNonce) async throws -> DeletionReceipt {
         try await requestAccountDeletion(body: [
             "confirm": AIDisclosure.confirmPhrase,
@@ -431,15 +427,31 @@ public final class JarvisClient {
         return try APIDecoding.decode(TeamDeletionImpact.self, from: data)
     }
 
-    /// Deletes this tenant's local records. Refuses a reply that does not say
-    /// the local data is gone and sign-in is blocked, and keeps `stillExists`
-    /// for the screen to show.
-    public func deleteTeam(pin: String, phrase: String, nonce: String) async throws -> TeamDeletionReceipt {
-        let body = try Self.json([
+    /// Deletes this tenant's local records, confirmed with the proof a fresh
+    /// Google sign-in came back with. `nonce` is the one-time nonce of
+    /// `teamDeletionChallenge()`. Refuses a reply that does not say the local
+    /// data is gone and sign-in is blocked, and keeps `stillExists` for the
+    /// screen to show.
+    public func deleteTeam(google proof: GoogleProof, phrase: String, nonce: String) async throws -> TeamDeletionReceipt {
+        try await deleteTeam(body: ["confirm": phrase, "nonce": nonce, "google_proof": proof.proof])
+    }
+
+    /// The same deletion, confirmed with a fresh Apple sign-in by the Apple
+    /// Account linked to the owner. `appleNonce` is the one Apple signed
+    /// into the identity token; `nonce` is the deletion's own.
+    public func deleteTeam(
+        apple credential: AppleCredential, appleNonce: AppleNonce, phrase: String, nonce: String
+    ) async throws -> TeamDeletionReceipt {
+        try await deleteTeam(body: [
             "confirm": phrase,
-            "pin": pin,
             "nonce": nonce,
+            "apple_identity_token": credential.identityToken,
+            "apple_nonce": appleNonce.nonce,
         ])
+    }
+
+    private func deleteTeam(body fields: [String: Any]) async throws -> TeamDeletionReceipt {
+        let body = try Self.json(fields)
         let data = try await send(
             method: "POST", path: "/api/account/tenant-deletion", body: body,
             headers: ["X-Jarvis-Confirm": "delete-tenant"])
@@ -841,16 +853,9 @@ public final class JarvisClient {
 
     // MARK: Plumbing
 
-    public func cookieNamesForTests() -> [String] {
-        guard let host = origin?.host else { return [] }
-        return cookies.names(for: host)
-    }
-
     private func adopt(_ next: AppTokens) {
         tokens = next
         tokensExpire = Date().addingTimeInterval(TimeInterval(next.expiresIn ?? 3600))
-        // One session at a time: the phone's tokens replace a web cookie.
-        if let host = origin?.host { cookies.clear(host: host) }
         persist()
     }
 
@@ -882,14 +887,16 @@ public final class JarvisClient {
         contentType: String = "application/json", acceptError: Bool = false, headers: [String: String] = [:]
     ) async throws -> Data {
         let signingIn = path.hasPrefix("/api/app/") && path != "/api/app/signout"
+        // A 401 from these is about the session only when neither applies.
+        let aboutTheSession = !signingIn && !Self.confirmsWithAFreshSignIn(method: method, path: path)
         if !signingIn { try await refreshIfStale() }
         var (data, response) = try await perform(
             method: method, path: path, query: query, body: body, contentType: contentType, headers: headers)
-        if response.statusCode == 401, tokens != nil, !signingIn, try await refreshTokens() {
+        if response.statusCode == 401, tokens != nil, aboutTheSession, try await refreshTokens() {
             (data, response) = try await perform(
                 method: method, path: path, query: query, body: body, contentType: contentType, headers: headers)
         }
-        if response.statusCode == 401, !signingIn, !Self.asksForThePIN(method: method, path: path) {
+        if response.statusCode == 401, aboutTheSession {
             // The server no longer honours this session: it is not kept, and
             // not offered again on the next launch.
             endSession()
@@ -900,11 +907,14 @@ public final class JarvisClient {
         return data
     }
 
-    /// The routes that check a PIN in the body and answer a wrong one with
-    /// 401. That 401 is about the PIN, so it does not end the session.
-    private static func asksForThePIN(method: String, path: String) -> Bool {
-        method == "POST"
-            && ["/api/login", "/api/account/deletion-request", "/api/account/tenant-deletion"].contains(path)
+    /// The two deletions, which carry a fresh sign-in in the body and answer
+    /// 401 when it does not hold: a Google proof that is spent or late, an
+    /// Apple Account that is not the person's. That 401 is about the
+    /// confirmation, so it does not end the session. Nor is the request sent
+    /// a second time after a token refresh: a proof and an Apple nonce work
+    /// once, and the server counts every refused one.
+    private static func confirmsWithAFreshSignIn(method: String, path: String) -> Bool {
+        method == "POST" && ["/api/account/deletion-request", "/api/account/tenant-deletion"].contains(path)
     }
 
     private func perform(
@@ -912,12 +922,7 @@ public final class JarvisClient {
     ) async throws -> (Data, HTTPURLResponse) {
         let request = try makeRequest(
             method: method, path: path, query: query, body: body, contentType: contentType, headers: headers)
-        let (data, response) = try await transport.send(request)
-        if let header = response.value(forHTTPHeaderField: "Set-Cookie"), let host = origin?.host {
-            cookies.store(setCookieHeader: header, host: host)
-            persist()
-        }
-        return (data, response)
+        return try await transport.send(request)
     }
 
     private func makeRequest(
@@ -935,8 +940,6 @@ public final class JarvisClient {
         }
         if let tokens {
             request.setValue("Bearer \(tokens.accessToken)", forHTTPHeaderField: "Authorization")
-        } else if let cookie = cookies.header(for: origin.host) {
-            request.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
         return request
     }

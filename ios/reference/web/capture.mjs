@@ -194,11 +194,8 @@ try {
   await stub({ signedIn: false, role: 'owner' })
   await open('dark')
   await shot('01-signin')
-  await click('Sign in with PIN')
-  await shot('02-signin-pin-people')
-  await click('Dana Whitfield', { exact: false })
-  await type('input[autocomplete="current-password"], input[type="password"], input[inputmode]', '4821-9033-17')
-  await shot('03-signin-pin-entry')
+  await click('Operator access')
+  await shot('02-signin-operator')
 
   /* ---------------------------------------------------------------- home */
   await stub({ signedIn: true, role: 'owner' })

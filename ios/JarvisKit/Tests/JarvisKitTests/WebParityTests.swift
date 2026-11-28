@@ -166,7 +166,6 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(Wording.initials("Dana Whitfield"), "DW")
         XCTAssertEqual(Wording.initials("priya"), "P")
         XCTAssertEqual(Wording.initials(""), "J")
-        XCTAssertEqual(Wording.titleOnly("Broker (owner)"), "Broker")
         XCTAssertEqual(Wording.humanSize(300), "1 KB")
         XCTAssertEqual(Wording.humanSize(1_572_864), "1.5 MB")
         XCTAssertEqual(SettingsWording.clockLabel("09:00"), "9 AM")
@@ -175,14 +174,6 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(SettingsWording.listLabel(["9 AM", "4:30 PM"]), "9 AM and 4:30 PM")
         XCTAssertEqual(SettingsWording.listLabel(["a", "b", "c"]), "a, b and c")
         XCTAssertEqual(ApprovalWording.fieldLabel("reply_to"), "Reply to")
-    }
-
-    func testPinFormat() {
-        XCTAssertEqual(PinFormat.format("ABCD efgh-1234 zz"), "abcd-efgh-1234")
-        XCTAssertEqual(PinFormat.format("abcde"), "abcd-e")
-        XCTAssertEqual(PinFormat.format(""), "")
-        XCTAssertTrue(PinFormat.isComplete("abcd-efgh-1234"))
-        XCTAssertFalse(PinFormat.isComplete("abcd-efgh-123"))
     }
 
     func testMentionsOnlyCountWholeNames() {
@@ -469,7 +460,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(fake.body(0)["platform"] as? String, "ios")
         XCTAssertEqual(fake.body(0)["device_name"] as? String, "iPhone")
         XCTAssertNil(fake.requests[0].value(forHTTPHeaderField: "Authorization"))
-        XCTAssertTrue(client.hasDeviceSession)
+        XCTAssertTrue(client.hasSession)
 
         _ = try await client.leads()
         XCTAssertEqual(fake.requests[1].value(forHTTPHeaderField: "Authorization"), "Bearer ja1.first")
@@ -478,7 +469,7 @@ final class WebParityTests: XCTestCase {
         await client.logout()
         XCTAssertEqual(fake.requests[2].url?.path, "/api/app/signout")
         XCTAssertEqual(fake.requests[2].value(forHTTPHeaderField: "Authorization"), "Bearer ja1.first")
-        XCTAssertFalse(client.hasDeviceSession)
+        XCTAssertFalse(client.hasSession)
         _ = try await client.leads()
         XCTAssertNil(fake.requests[3].value(forHTTPHeaderField: "Authorization"))
     }
@@ -524,19 +515,22 @@ final class WebParityTests: XCTestCase {
             XCTAssertTrue(error.isUnauthorized)
             XCTAssertEqual(error.serverMessage, "Sign in again on this phone.")
         }
-        XCTAssertFalse(client.hasDeviceSession)
-        // A canary for the assertion above: a cookie session has no refresh to try.
+        XCTAssertFalse(client.hasSession)
+        // A canary for the assertion above: the refresh was tried, once.
         XCTAssertEqual(fake.requests.filter { $0.url?.path == "/api/app/refresh" }.count, 1)
     }
 
-    func testAuthMethodsFallBackToEverythingOnAnOlderServer() async throws {
+    func testAuthMethodsFallBackToGoogleWhenTheAnswerCannotBeRead() async throws {
         let fake = RecordingTransport()
         fake.handler = { _ in (404, #"{"detail":"Not Found"}"#) }
-        let older = try await client(fake).authMethods()
-        XCTAssertEqual(older, AuthMethods(pin: true, passphrase: true, google: true))
-        fake.handler = { _ in (200, #"{"pin":false,"passphrase":false,"google":true}"#) }
-        let googleOnly = try await client(fake).authMethods()
-        XCTAssertTrue(googleOnly.googleOnly)
+        let unread = try await client(fake).authMethods()
+        XCTAssertEqual(unread, AuthMethods(passphrase: true, google: true, apple: false))
+        XCTAssertEqual(SignInChoices(unread).controls, ["Continue with Google"])
+        // The canary: an answer that can be read is used instead.
+        fake.handler = { _ in (200, #"{"pin":false,"passphrase":false,"google":false,"apple":true}"#) }
+        let read = try await client(fake).authMethods()
+        XCTAssertEqual(read, AuthMethods(passphrase: false, google: false, apple: true))
+        XCTAssertEqual(fake.requests.map { $0.url?.path }, ["/api/auth/methods", "/api/auth/methods"])
     }
 
     // MARK: Icons
@@ -625,10 +619,8 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(session.displayName, "Dana Whitfield")
         XCTAssertTrue(session.allows("leads"))
 
-        let people = try await client.people()
-        XCTAssertEqual(people.map(\.personKey), ["dana", "priya", "omar"])
         let directory = try await client.directory()
-        XCTAssertEqual(directory.count, 3)
+        XCTAssertEqual(directory.map(\.personKey), ["dana", "priya", "omar"])
 
         let threads = try await client.threads()
         XCTAssertEqual(threads.threads.count, 5)
@@ -740,9 +732,17 @@ final class WebParityTests: XCTestCase {
         let emptyLeads = try await empty.leadsResponse()
         XCTAssertEqual(emptyLeads.today, JarvisFormat.dayString(Date()))
 
+        // Signed out, the one thing the preview answers is what the address offers.
         let signedOut = PreviewTransport.client(.signedOut)
-        let people = try await signedOut.people()
-        XCTAssertEqual(people.count, 3)
+        let offered = await signedOut.authMethods()
+        XCTAssertEqual(offered, AuthMethods(passphrase: true, google: true, apple: true))
+        XCTAssertNotEqual(offered, AuthMethods(), "the canary: read from the fixture, not assumed")
+        do {
+            _ = try await signedOut.directory()
+            XCTFail("expected 401")
+        } catch let error as JarvisError {
+            XCTAssertTrue(error.isUnauthorized)
+        }
         do {
             _ = try await signedOut.session()
             XCTFail("expected 401")

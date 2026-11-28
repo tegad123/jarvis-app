@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 @testable import JarvisKit
 
-/// The App Review demo tenant offers the PIN and nothing else.
+/// The App Review demo tenant signs in with Google and with Apple.
 ///
 /// The body the transport answers with is a file, not a string written here:
 /// docs/mobile/fixtures/appreview_auth_methods.json. The server's test
@@ -30,40 +30,48 @@ final class DemoTenantSignInTests: XCTestCase {
         return methods
     }
 
-    func testTheDemoTenantShowsThePINAndNothingElse() async throws {
+    func testTheDemoTenantShowsGoogleAndAppleAndNothingElse() async throws {
         let body = try String(contentsOf: Self.fixture, encoding: .utf8)
         let methods = try await offered(body)
-        XCTAssertEqual(methods, AuthMethods(pin: true, passphrase: false, google: false, apple: false))
+        XCTAssertEqual(methods, AuthMethods(passphrase: false, google: true, apple: true))
+        // The canary: the answer was read from the file. What the phone
+        // assumes when it cannot ask has Apple off.
+        XCTAssertNotEqual(methods, AuthMethods())
 
         let choices = SignInChoices(methods)
-        XCTAssertEqual(choices.controls, ["PIN"])
-        XCTAssertFalse(choices.google)
-        XCTAssertFalse(choices.apple)
-        XCTAssertFalse(choices.pinLink, "with no other way in there is nothing for a PIN link to open")
-        XCTAssertTrue(choices.pinOpenAtStart)
-        XCTAssertEqual(SignInWording.subtitle(methods), "Sign in with your PIN.")
+        XCTAssertEqual(choices.controls, ["Continue with Google", "Continue with Apple"])
+        XCTAssertTrue(choices.google)
+        XCTAssertTrue(choices.apple)
+        XCTAssertEqual(SignInWording.subtitle(methods), "Continue with Google or Apple.")
+        for words in choices.controls + [SignInWording.subtitle(methods)] {
+            XCTAssertFalse(words.lowercased().contains("pin"), words)
+        }
     }
 
-    /// The same reading finds the buttons when a tenant does offer them: what
-    /// the demo tenant answered before `google: off`, and a tenant with Apple.
-    func testTheSameReadingShowsGoogleAndAppleWhereTheyAreOffered() async throws {
-        let before = try await offered(#"{"pin": true, "passphrase": true, "google": true, "apple": false}"#)
-        XCTAssertEqual(SignInChoices(before).controls, ["Continue with Google", "Sign in with PIN"])
-        XCTAssertFalse(SignInChoices(before).pinOpenAtStart)
-
-        let both = try await offered(#"{"pin": true, "passphrase": true, "google": true, "apple": true}"#)
-        XCTAssertEqual(SignInChoices(both).controls, ["Continue with Google", "Continue with Apple", "Sign in with PIN"])
-
-        let googleOnly = try await offered(#"{"pin": false, "passphrase": false, "google": true, "apple": false}"#)
+    /// The same reading draws only what a tenant offers: one button, the
+    /// other, or neither and a sentence.
+    func testTheSameReadingShowsOnlyWhatIsOffered() async throws {
+        let googleOnly = try await offered(#"{"pin": false, "passphrase": true, "google": true, "apple": false}"#)
         XCTAssertEqual(SignInChoices(googleOnly).controls, ["Continue with Google"])
+
+        let appleOnly = try await offered(#"{"pin": false, "passphrase": false, "google": false, "apple": true}"#)
+        XCTAssertEqual(SignInChoices(appleOnly).controls, ["Continue with Apple"])
+
+        // An answer with no `pin` key reads the same.
+        let noKey = try await offered(#"{"passphrase": false, "google": true, "apple": true}"#)
+        XCTAssertEqual(SignInChoices(noKey).controls, ["Continue with Google", "Continue with Apple"])
+
+        let neither = try await offered(#"{"pin": false, "passphrase": true, "google": false, "apple": false}"#)
+        XCTAssertEqual(SignInChoices(neither).controls, [])
+        XCTAssertEqual(SignInWording.subtitle(neither), "This Jarvis has no sign-in for the iPhone app.")
     }
 
     /// The operator passphrase is never a control on the phone, offered or not.
     func testTheOperatorPassphraseIsNeverOnThePhone() {
         for passphrase in [true, false] {
-            let choices = SignInChoices(AuthMethods(pin: true, passphrase: passphrase, google: true, apple: true))
+            let choices = SignInChoices(AuthMethods(passphrase: passphrase, google: true, apple: true))
             XCTAssertFalse(choices.controls.contains { $0.lowercased().contains("operator") || $0.lowercased().contains("passphrase") })
         }
-        XCTAssertEqual(SignInChoices(AuthMethods(pin: false, passphrase: true, google: false, apple: false)).controls, [])
+        XCTAssertEqual(SignInChoices(AuthMethods(passphrase: true, google: false, apple: false)).controls, [])
     }
 }

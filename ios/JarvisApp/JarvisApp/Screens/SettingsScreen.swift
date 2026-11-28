@@ -77,7 +77,7 @@ struct SettingsScreen: View {
                     ChannelsSection()
                 }
 
-                PhoneSettings()
+                PhoneSettings(googleOffered: googleOffered)
             }
         }
         .task { await load() }

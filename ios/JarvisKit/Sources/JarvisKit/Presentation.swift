@@ -609,13 +609,6 @@ public enum Wording {
         return letters.isEmpty ? "J" : letters
     }
 
-    /// "Broker (owner)" → "Broker": the sign-in row's second line.
-    public static func titleOnly(_ title: String?) -> String {
-        guard let title else { return "" }
-        if let cut = title.range(of: " (") { return String(title[..<cut.lowerBound]) }
-        return title
-    }
-
     public static func firstName(_ name: String) -> String {
         name.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? name
     }
@@ -650,17 +643,18 @@ public enum AppleWording {
 }
 
 /// The line under "Jarvis" on the sign-in screen: only the ways in that this
-/// Jarvis offers. With Google and a PIN it is the web's sentence.
+/// Jarvis offers the phone.
 public enum SignInWording {
+    /// Shown alone, with no button, when the server offers neither Google
+    /// nor Apple.
+    public static let none = "This Jarvis has no sign-in for the iPhone app."
+
     public static func subtitle(_ methods: AuthMethods) -> String {
         var services: [String] = []
         if methods.google { services.append("Google") }
         if methods.apple { services.append("Apple") }
-        if services.isEmpty {
-            return methods.pin ? "Sign in with your PIN." : "Sign-in is not set up on this Jarvis."
-        }
-        let first = "Continue with " + services.joined(separator: " or ")
-        return methods.pin ? first + ", or sign in with a PIN." : first + "."
+        if services.isEmpty { return none }
+        return "Continue with " + services.joined(separator: " or ") + "."
     }
 }
 
@@ -671,53 +665,71 @@ public enum SignInWording {
 public struct SignInChoices: Equatable {
     public var google: Bool
     public var apple: Bool
-    /// The PIN form: a row per person, then the PIN.
-    public var pin: Bool
-    /// "Sign in with PIN" / "Hide PIN sign-in". Only beside another way in;
-    /// alone, the PIN form is simply open.
-    public var pinLink: Bool
-    public var pinOpenAtStart: Bool
 
     public init(_ methods: AuthMethods) {
         google = methods.google
         apple = methods.apple
-        pin = methods.pin
-        pinLink = methods.pin && (methods.google || methods.apple)
-        pinOpenAtStart = methods.pin && !methods.google && !methods.apple
     }
 
-    /// The titles of the sign-in controls on the first screen, top to bottom.
+    /// The titles of the sign-in buttons, top to bottom. Empty when this
+    /// Jarvis offers the phone no way in: the screen then shows
+    /// `SignInWording.none` and no button.
     public var controls: [String] {
         var out: [String] = []
         if google { out.append("Continue with Google") }
         if apple { out.append("Continue with Apple") }
-        if pinLink { out.append("Sign in with PIN") }
-        if pinOpenAtStart { out.append("PIN") }
         return out
     }
 }
 
-public enum PinFormat {
-    /// A whole PIN is twelve characters in three groups.
-    public static let completeLength = 14
+/// Words for confirming a deletion with a fresh sign-in.
+public enum ConfirmWording {
+    public static let google = "Confirm with Google"
+    public static let apple = "Confirm with Apple"
 
-    /// Lowercase letters and digits in groups of four: "abcd-efgh-ijkl".
-    public static func format(_ raw: String) -> String {
-        let kept = raw.lowercased().unicodeScalars.filter { scalar in
-            (scalar.value >= 0x30 && scalar.value <= 0x39) || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+    /// Under the confirm buttons: what a tap does, in order.
+    public static func explanation(_ purpose: ConfirmationPurpose) -> String {
+        let first = "You sign in again to confirm it is you. Nothing is changed until you do. "
+        switch purpose {
+        case .accountDeletion: return first + "Once you have, your sign-in is turned off."
+        case .teamDeletion: return first + "Once you have, the team is deleted."
         }
-        let clean = Array(String(String.UnicodeScalarView(kept)).prefix(12))
-        var groups: [String] = []
-        var index = 0
-        while index < clean.count {
-            groups.append(String(clean[index..<min(index + 4, clean.count)]))
-            index += 4
-        }
-        return groups.joined(separator: "-")
     }
 
-    public static func isComplete(_ formatted: String) -> Bool {
-        formatted.count == completeLength
+    /// In place of the buttons when this Jarvis has neither sign-in. The
+    /// server takes no other confirmation.
+    public static let none = "This Jarvis has no Google or Apple sign-in to confirm with, so this is not available."
+
+    /// The sheet came back with nothing the app can use. The server's own
+    /// sentence for the same thing (app/reauth.py).
+    public static let googleFailed = "Google did not confirm it was you. Nothing was changed. Try again."
+
+    /// The server named a confirmation page that is not on its own address.
+    public static let notThisJarvis = "This Jarvis sent a confirmation page that is not its own. Nothing was opened and nothing was changed."
+}
+
+/// Which fresh sign-ins a deletion can be confirmed with: the ones this
+/// Jarvis has. The settings cards read this and nothing else, so a
+/// confirmation the server would turn away has no button.
+public struct ConfirmChoices: Equatable {
+    public var google: Bool
+    public var apple: Bool
+
+    /// `googleOffered` is `AuthMethods.google`; `link` is the person's
+    /// `AppleLink`, whose `enabled` says the server has Sign in with Apple.
+    /// Whether an Apple Account is linked is not read: the server refuses an
+    /// Apple Account that is not the person's, in its own words.
+    public init(googleOffered: Bool, apple link: AppleLink) {
+        google = googleOffered
+        apple = link.enabled
+    }
+
+    /// The titles of the confirm buttons, top to bottom.
+    public var controls: [String] {
+        var out: [String] = []
+        if google { out.append(ConfirmWording.google) }
+        if apple { out.append(ConfirmWording.apple) }
+        return out
     }
 }
 
