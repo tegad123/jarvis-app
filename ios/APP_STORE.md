@@ -145,13 +145,14 @@ tenant's accounts database. It is created the first time a tenant with
 ## Demo tenant for the reviewer
 
 `docs/tenants/appreview.yaml` is an invented brokerage, "Maple Street Realty
-(Demo)". Every person in it has a reserved `.example` address, its writes are
-blocked, and no Google account is connected, so it cannot send anything. It
-has **not been provisioned on any host**. To make it exist, a person:
+(Demo)". Every person in it has a reserved `.invalid` address (mail to one is
+never delivered), its writes are blocked, and no Google account is connected,
+so it cannot send anything. Stamping and seeding it is done by a person, on
+the host:
 
 1. Decides the hostname. The phone only talks HTTPS, so the manifest's
-   `public_origin` (proposed: `https://appreview.yamin.io`) needs DNS and a
-   tunnel like any tenant.
+   `public_origin` (`https://appreview.yamin.io`) needs its route like any
+   tenant's.
 2. Stamps it the way any tenant is stamped, from a commit that has this
    branch's server code:
 
@@ -160,7 +161,9 @@ has **not been provisioned on any host**. To make it exist, a person:
    ```
 
    The provisioner starts the tenant's app and gateway itself and prints
-   the tunnel commands for a person to apply.
+   the tunnel commands for a person to apply. If an earlier attempt left
+   `/opt/appreview` or `appreview-*` units behind, it refuses; remove them
+   first with `scripts/provision_tenant.py --teardown appreview --yes`.
 3. Fills it and mints the reviewer's login:
 
    ```bash
@@ -184,21 +187,44 @@ the PIN in App Store Connect.
 **Reviewer login method: PIN.** No Google account and no Apple Account is
 needed.
 
+**The demo addresses must stay `.invalid`.** A tenant's units run a start-up
+check (`scripts/templates/preflight.sh`) that refuses to start a blocked or
+live tenant with `.example`, `testco` or `FIXTURE-` in its config, because on
+a real tenant those are leftovers from a test stamp. The demo tenant gets no
+exemption from it. `docs/mobile/verify_demo_preflight.py` stamps the manifest
+into a temp directory and runs that check as the app and gateway units do,
+before and after the seed.
+
+**Sign in with Apple is off on the demo tenant** (the manifest has no
+`apple_signin` block), so a reviewer sees the PIN sign-in only. It can be
+turned on without the `.p8` key: the block with `bundle_ids` alone is enough
+to sign in and to link from Settings; the key only adds revocation at Apple.
+Decide which before submitting, because the reviewer notes below have a
+paragraph for each case. If the reviewer should be able to see the Apple
+button, turn it on.
+
 For Ask to answer, the demo tenant needs what every tenant needs: its
 gateway running and the platform's model key. Send one message as the
 reviewer before submitting. The seeded Ask exchange is there so the screen
 is not empty; it was written by hand, not by the model.
 
-Check the seed without a host:
+Check the seed and the start-up check without a host (`<deps>` is a
+site-packages directory with the server's dependencies; `<skills clone>` is a
+clone of the skills repository that has the commit the manifest pins):
 
 ```bash
-LT_PYTHONPATH=<site-packages with the server's dependencies> python3 docs/mobile/verify_demo_seed.py
+LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_seed.py
+LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_seed.py --skills <skills clone>
+LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_preflight.py --skills <skills clone>
 ```
+
+Run all three after any change to the manifest or the seed, before stamping.
 
 ### Reviewer notes template
 
 Paste into App Review Information → Notes, and put the address and PIN in
-the sign-in fields. Replace the three bracketed values.
+the sign-in fields. Replace the three bracketed values and keep one of the
+two Sign in with Apple paragraphs.
 
 ```text
 Jarvis for Teams is the iPhone app for teams that already use the Jarvis
@@ -215,11 +241,16 @@ HOW TO SIGN IN
 No Google or Apple account is needed.
 
 SIGN IN WITH APPLE
-"Continue with Apple" signs in an existing team member. To try it: sign in
-with the PIN, open Settings → Sign in with Apple and link your Apple
-Account, sign out, then use Continue with Apple. An Apple Account that is
-not linked to a team member is refused with a message, because people
-cannot add themselves to a team.
+[Keep one of these two paragraphs.]
+[Demo tenant with apple_signin on:] "Continue with Apple" signs in an
+existing team member. To try it: sign in with the PIN, open Settings → Sign
+in with Apple and link your Apple Account, sign out, then use Continue with
+Apple. An Apple Account that is not linked to a team member is refused with
+a message, because people cannot add themselves to a team.
+[Demo tenant as the manifest is now, apple_signin off:] The sign-in screen
+shows the methods the team's server offers. A team that offers Google also
+offers Sign in with Apple. The demo team offers neither, only a PIN, so no
+Apple or Google button appears.
 
 WHAT TO LOOK AT
 - Home: the demo team's channels and "Ask Jarvis".
@@ -294,6 +325,7 @@ cd ios/JarvisKit && swift test                               # the client, incl.
 ios/reference/typecheck/check.sh                             # the app's sources, and AppStoreReadinessTests
 LT_PYTHONPATH=<deps> python3 docs/mobile/verify_apple_signin.py   # the server's Apple sign-in, against a stand-in Apple
 LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_seed.py      # the demo tenant and its seed
+LT_PYTHONPATH=<deps> python3 docs/mobile/verify_demo_preflight.py --skills <skills clone>   # the tenant start-up check on the demo manifest
 ```
 
 None of these is an Xcode build, a run against Apple, or a run on a

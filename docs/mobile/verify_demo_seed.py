@@ -15,19 +15,24 @@ Two ways to build the tenant's shared skills modules:
                      own render_skill_config and provision_client.py, and the
                      seed runs against the real identity.py and notify.py.
                      Also checks the feed's demo-seeded marker and the team
-                     file, which the stubs do not have.
+                     file, which the stubs do not have. A checkout older than
+                     the team file (the commit the manifest pins is one) has
+                     to show the app counted what it could not export.
 
 What it checks:
 
   manifest   the provisioner's own rules accept it (slug, models, sign-in
-             lines, posture); writes are blocked; Apple sign-in is on for
-             com.34dev.jarvis; every address is a reserved example address
+             lines, posture); writes are blocked; the units get Apple's
+             audience only if the manifest turns Sign in with Apple on; every
+             address is reserved and ends in .invalid; its ports are nobody
+             else's, the front door's included
   first run  0 -> 3 channels, 8 leads, 8 tasks, a short Ask exchange; one PIN
              line; the PIN signs the reviewer in as a member; nobody else got
              a login; the reviewer's iMessage, browser and send are off; the
              reviewer sees the channels, their leads and their tasks
-  the phone  the real app, asked the way the iPhone app asks: PIN and Apple
-             are offered, the PIN signs in through /api/app/login, and the
+  the phone  the real app, asked the way the iPhone app asks: PIN is
+             offered (and Apple when the manifest turns it on), the PIN signs
+             in through /api/app/login, and the
              reviewer's token gets the channels, leads, tasks and activity;
              pairing a Mac, deleting the team and managing the team answer
              403; a wrong PIN is refused
@@ -41,8 +46,11 @@ What it checks:
              that does not exist: each exits 2 and changes nothing
   root half  the PIN is taken out of what is printed; the paths it hands the
              app user are the ones the service templates set
-  the data   reserved addresses, 555-01xx numbers, and nothing copied from a
-             real tenant's names
+  the data   reserved addresses, 555-01xx numbers, nothing copied from a
+             real tenant's names, and no word the tenant's start-up check
+             refuses (its own patterns, read from scripts/templates/
+             preflight.sh). The check itself is run on a stamped tenant by
+             docs/mobile/verify_demo_preflight.py.
 
 Canaries, each of which must turn checks red:
 
@@ -214,8 +222,9 @@ class Box:
         shipped = pt.prune_to_loadout(skills, loadout, self.manifest.get("skill_loadout_optional") or [])
         out, sys.stdout = sys.stdout, open(os.devnull, "w")
         try:
-            pt.render_skill_config(self.manifest, pt.posture_rules(self.manifest), self.root / "opt", skills, shipped,
-                                   loadout, self.root / "opt" / "hermes")
+            # self.root stands where /opt/<slug> is on a host.
+            pt.render_skill_config(self.manifest, pt.posture_rules(self.manifest), self.root, skills, shipped,
+                                   loadout, self.root / "hermes")
         finally:
             sys.stdout.close()
             sys.stdout = out
@@ -240,10 +249,15 @@ class Box:
         return p.returncode, p.stdout, p.stderr, (found.group(1) if found else None)
 
     def phone(self, pin: str) -> dict:
+        from scripts import provision_tenant as pt  # noqa: PLC0415
+
         state = self.root / "hermes" / "state"
+        # Apple's settings are the ones the manifest would put on the unit.
+        apple = dict(line[len("Environment="):].split("=", 1)
+                     for line in pt.signin_lines(self.manifest).splitlines() if "=APP_APPLE_" in line)
         out = self.py(PHONE, TRY_PIN=pin, APP_SESSION_SECRET="verify-demo-session-secret",
                       APP_PASSPHRASE="verify-demo-operator-pass", APP_COOKIE_SECURE="0",
-                      APP_APPLE_AUDIENCES="com.34dev.jarvis", APP_LOGIN_MAX_FAILURES="1000",
+                      APP_LOGIN_MAX_FAILURES="1000", **apple,
                       JARVIS_SWITCH_SENTINEL="off", JARVIS_PLATFORM_SQLITE=str(state / "platform.sqlite"),
                       JARVIS_ATTACHMENTS_DIR=str(self.root / "attachments"),
                       JARVIS_TRANSCRIBE_SPOOL=str(self.root / "spool"))
@@ -298,9 +312,12 @@ def manifest_checks(manifest: dict) -> None:
     except SystemExit as exc:
         ok, lines, posture = False, [], {"error": str(exc)}
     ck("the provisioner's rules accept the manifest", ok, posture)
-    ck("its sign-in lines carry the slug and Apple's audience",
-       "Environment=APP_TENANT_SLUG=appreview" in lines
-       and "Environment=APP_APPLE_AUDIENCES=com.34dev.jarvis" in lines, lines)
+    ck("its sign-in lines carry the slug", "Environment=APP_TENANT_SLUG=appreview" in lines, lines)
+    block = manifest.get("apple_signin") or {}
+    want = ["Environment=APP_APPLE_AUDIENCES=" + ",".join(block["bundle_ids"])] if block else []
+    ck(f"the units get Apple's audience only if the manifest turns Sign in with Apple on (it is {'on' if block else 'off'})",
+       [line for line in lines if "APP_APPLE_AUDIENCES" in line] == want
+       and (not block or block["bundle_ids"] == ["com.34dev.jarvis"]) and ok, lines)
     ck("sign-in is by PIN (not Google-only)", "Environment=APP_SIGNIN=google" not in lines and ok)
     ck("no Apple key or key path is in the manifest", not any("APP_APPLE_KEY" in line for line in lines) and ok)
     ck("writes are blocked and never armed",
@@ -308,8 +325,9 @@ def manifest_checks(manifest: dict) -> None:
        and posture.get("app_writes_armed") is False and "live_writes" not in manifest, posture)
     ck("the phone can reach it: an https origin", str(manifest["public_origin"]).startswith("https://"))
     addresses = [a for p in manifest["people"].values() for a in p.get("email") or []] + [manifest["assistant_address"]]
-    ck("every address in the manifest is a reserved example address",
-       len(addresses) >= 5 and all(seed.reserved(a) for a in addresses), addresses)
+    ck("every address in the manifest is reserved and ends in .invalid (never delivered, and not a test stamp's .example)",
+       len(addresses) >= 5 and all(seed.reserved(a) and a.endswith(".invalid") for a in addresses)
+       and all(d.endswith(".invalid") for d in manifest["boundary_domains"]), addresses)
     ck("a real address is not counted as reserved (the check can fail)",
        not seed.reserved("someone@gmail.com") and not seed.reserved("a@notexample.com")
        and not seed.reserved("a@example.com.evil.io") and seed.reserved("a@sub.example.com"))
@@ -322,13 +340,24 @@ def manifest_checks(manifest: dict) -> None:
     for other in MANIFEST.parent.glob("*.yaml"):
         if other != MANIFEST:
             taken += list((yaml.safe_load(other.read_text()).get("ports") or {}).values())
-    ck("its ports are no other manifest's", not set(ports) & set(taken) and len(taken) > 6, ports)
+    # Not in any manifest: the front door every <slug>.yamin.io goes through,
+    # and live's and testco's apps and gateways (AGENTS.md).
+    front = re.findall(r"^Environment=FRONT_PORT=(\d+)$",
+                       (APP_ROOT / "scripts" / "templates" / "jarvis-front.service").read_text(), re.M)
+    taken += [int(p) for p in front] + [8700, 8710, 8642, 8652]
+    ck("its ports are no other manifest's, nor the front door's, live's or testco's",
+       not set(ports) & set(taken) and len(taken) > 10, sorted(set(ports) & set(taken)))
+    ck("that list has the front door's port, which the first draft of this manifest took", front == ["8790"], front)
+    ck("the gateway address and the webhook port follow the ports",
+       manifest["gateway"]["base_url"] == f"http://127.0.0.1:{manifest['ports']['gateway']}"
+       and manifest["gmail_push_trigger"]["webhook_port"] == manifest["ports"]["hooks"])
 
 
 def data_checks(manifest: dict) -> None:
     print("\nthe data")
-    ck("lead addresses are reserved example addresses",
-       len(seed.LEADS) == 8 and all(seed.reserved(lead["email"]) for lead in seed.LEADS))
+    ck("lead addresses are reserved, and end in .invalid",
+       len(seed.LEADS) == 8 and all(seed.reserved(lead["email"]) and lead["email"].endswith(".invalid")
+                                    for lead in seed.LEADS))
     ck("lead phone numbers are in the range reserved for fiction (555-0100 to 555-0199)",
        all(re.fullmatch(r"\d{3}-555-01\d\d", lead["phone"]) for lead in seed.LEADS))
     people = set(manifest["people"]) - {"assistant"}
@@ -340,6 +369,43 @@ def data_checks(manifest: dict) -> None:
     real = [w for w in ("spencer", "dev34", "tega", "martin", "eddie", "blake", "gmail.com", "testco") if w in text.lower()]
     ck("neither file names a real tenant, person or mailbox", real == [], real)
     ck("that scan can find a word that is there", "maple" in text.lower() and "placeholder" in text.lower())
+
+    # What a blocked tenant's start-up check greps its config for, read from
+    # the template the check is stamped from.
+    prior, leftover = startup_patterns()
+
+    def hits(strings):
+        return sorted({s for s in strings if prior.search(s.lower()) or leftover.search(s)})
+
+    # apple_signin reaches a unit's environment only, never a file the check
+    # reads (verify_demo_preflight.py stamps a tenant with it on to show that).
+    values = strings_in({k: v for k, v in manifest.items() if k != "apple_signin"})
+    rows = strings_in([seed.CHANNELS, seed.DIRECT, seed.LEADS, seed.TASKS, seed.MARK])
+    ck("no key or value in the manifest is something the start-up check refuses",
+       len(values) > 150 and hits(values) == [], hits(values))
+    ck("no string in the seed's rows is either", len(rows) > 150 and hits(rows) == [], hits(rows))
+    ck("and no row says 'example', 'fixture' or 'testco' at all",
+       not [s for s in rows if re.search("example|fixture|testco", s, re.I)])
+    planted = ["morgan@maplestreet.example", "copied from Testco", "FIXTURE-0001", "someone@34dev.com"]
+    ck("that scan refuses the first draft's address, a test stamp's words and a prior tenant's name",
+       hits(planted) == sorted(planted) and hits(["morgan@maplestreet.invalid", "an example, for instance"]) == [],
+       hits(planted))
+
+
+def startup_patterns():
+    text = (APP_ROOT / "scripts" / "templates" / "preflight.sh").read_text()
+    prior = re.search(r"^FORBIDDEN='([^']+)'$", text, re.M).group(1)
+    leftover = re.search(r"^\s*PROD_FORBID='([^']+)'$", text, re.M).group(1)
+    # The check lowercases a file before the first and greps -i for the second.
+    return re.compile(prior), re.compile(leftover, re.I)
+
+
+def strings_in(value) -> list:
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in strings_in(k) + strings_in(v)]
+    if isinstance(value, (list, tuple)):
+        return [s for v in value for s in strings_in(v)]
+    return [str(value)] if value is not None else []
 
 
 def root_half_checks(manifest: dict) -> None:
@@ -431,9 +497,16 @@ def main() -> int:
             ck("real notify: every feed event is marked demo-seeded and is this tenant's",
                len(feed) >= 16 and all("demo-seeded" in (e.get("detail") or "") for e in feed)
                and {e.get("tenant") for e in feed} == {"appreview"}, feed[:1])
-            team = json.loads(pathlib.Path(box.env["JARVIS_TEAM_FILE"]).read_text())
-            ck("real identity: the team file switches the reviewer's three features off",
-               sorted(team.get("features_off", {}).get("reviewer", [])) == ["browser", "imessage", "send"], team)
+            team_file = pathlib.Path(box.env["JARVIS_TEAM_FILE"])
+            if "JARVIS_TEAM_FILE" in (pathlib.Path(SKILLS) / "_shared" / "identity.py").read_text():
+                team = json.loads(team_file.read_text())
+                ck("real identity: the team file switches the reviewer's three features off",
+                   sorted(team.get("features_off", {}).get("reviewer", [])) == ["browser", "imessage", "send"], team)
+            else:
+                stale = box.one("THREADS", "SELECT value FROM counters WHERE name = 'team_feature_file_stale'")
+                ck("these skills predate the team file: none is written, and the app counted the three switches "
+                   "it could not export (the app itself still enforces them, below)",
+                   not team_file.exists() and stale == 3, (team_file.exists(), stale))
 
         print("\nthe phone")
         try:
@@ -441,8 +514,11 @@ def main() -> int:
         except RuntimeError as exc:
             got = {"error": str(exc)[-1500:]}
         print("    " + json.dumps(got)[:900])
-        ck("the sign-in screen is offered PIN and Apple, and no Google (no client here)",
-           got.get("methods") == {"pin": True, "passphrase": True, "google": False, "apple": True}, got.get("methods"))
+        apple_on = bool(manifest.get("apple_signin"))
+        ck(f"the sign-in screen is offered PIN, no Google (no client here), and Apple as the manifest says "
+           f"({'on' if apple_on else 'off'})",
+           got.get("methods") == {"pin": True, "passphrase": True, "google": False, "apple": apple_on},
+           got.get("methods"))
         ck("a wrong PIN is refused and the right one signs the phone in",
            got.get("wrong_pin") == 401 and got.get("login") == 200, (got.get("wrong_pin"), got.get("login")))
         ck("without a token the leads are refused", got.get("no_token") == 401, got.get("no_token"))
@@ -468,8 +544,8 @@ def main() -> int:
             ck("real notify: Activity shows the reviewer new leads and tasks",
                {"lead.created", "task.created"} <= set((got.get("feed") or [0, []])[1]), got.get("feed"))
         link = got.get("apple_link") or {}
-        ck("Settings can link an Apple Account (on, not linked yet)",
-           link.get("enabled") is True and link.get("linked") is False, link)
+        ck(f"Settings is told Sign in with Apple is {'on' if apple_on else 'off'}, and nothing is linked",
+           link.get("enabled") is apple_on and link.get("linked") is False, link)
         ck("what the phone hides is also refused by the server: pairing a Mac, the Mac app, deleting the team, "
            "managing the team",
            (got.get("imessage"), got.get("mac_app"), got.get("team_delete"), got.get("team")) == (403, 403, 403, 403),
@@ -527,9 +603,9 @@ def main() -> int:
         people = json.loads(json.dumps(manifest["people"]))
         people["owner"]["email"] = ["morgan@gmail.com"]
         refused("a person with a real-looking address", Box(tmp / "realmail", manifest, people=people),
-                expect="not a reserved example address")
+                expect="not a reserved address")
         people = json.loads(json.dumps(manifest["people"]))
-        people["spare"] = {"name": "Spare Person", "roles": ["internal"], "email": ["spare@maplestreet.example"]}
+        people["spare"] = {"name": "Spare Person", "roles": ["internal"], "email": ["spare@maplestreet.invalid"]}
         refused("a tenant with a person the manifest does not have", Box(tmp / "extra", manifest, people=people),
                 expect="not the demo manifest's people")
         people = json.loads(json.dumps(manifest["people"]))

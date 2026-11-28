@@ -2,7 +2,7 @@
 """Fill the App Review demo tenant with invented data and mint the reviewer's PIN.
 
 The demo tenant is docs/tenants/appreview.yaml: an invented brokerage whose
-people all have .example addresses. A person stamps it with
+people all have .invalid addresses. A person stamps it with
 scripts/provision_tenant.py; this script then gives it something to look at
 (channels with a conversation, leads, tasks) and one PIN login for the App
 Store reviewer. Nothing here is copied from any real team.
@@ -19,8 +19,8 @@ new PIN only when the reviewer has none (for example after a reviewer tried
 "Turn off your sign-in"), or with --new-pin.
 
 It refuses to touch anything that is not the demo tenant: the tenant's slug
-and people must be the manifest's, every address must be a reserved example
-address, writes must be off, and the lead and task lists must hold demo rows
+and people must be the manifest's, every address must be a reserved one
+(RFC 2606), writes must be off, and the lead and task lists must hold demo rows
 only. --inside is the half that runs as the app user; a person does not
 normally call it.
 """
@@ -50,6 +50,9 @@ REVIEWER_FEATURES_OFF = ("imessage", "browser", "send")
 MARK = "demo:"
 PIN_LINE = re.compile(r"^REVIEWER_PIN=(\S+)$", re.M)
 # Reserved for documentation and testing (RFC 2606): mail to them goes nowhere.
+# The manifest and the rows below use .invalid only: a blocked tenant's
+# start-up check (scripts/templates/preflight.sh) refuses .example in its
+# config, and nothing here should read like the thing that check looks for.
 RESERVED = (".example", ".test", ".invalid", ".localhost", "example.com", "example.net", "example.org")
 
 
@@ -71,7 +74,7 @@ def load_manifest() -> Dict[str, Any]:
     for key, person in people.items():
         for address in person.get("email") or []:
             if not reserved(address):
-                raise Refused(f"{MANIFEST.name}: {key} has an address that is not a reserved example address")
+                raise Refused(f"{MANIFEST.name}: {key} has an address that is not a reserved address")
     return manifest
 
 
@@ -98,7 +101,7 @@ CHANNELS: List[Dict[str, Any]] = [
     {
         "name": "listings", "category": "Team", "members": ["owner", "sam", REVIEWER],
         "messages": [
-            (-2, "11:15", "sam", "New sample listing: 48 Example Court, 3 bed, 2 bath, listed at $425,000."),
+            (-2, "11:15", "sam", "New sample listing: 48 Placeholder Court, 3 bed, 2 bath, listed at $425,000."),
             (-2, "11:20", REVIEWER, "Photos are booked for Thursday at 10."),
             (-1, "16:40", "owner", "Price change on 7 Demo Ridge: now $389,000."),
         ],
@@ -116,35 +119,35 @@ CHANNELS: List[Dict[str, Any]] = [
 DIRECT: List[Dict[str, str]] = [
     {"role": "user", "content": "Who do I need to follow up with this week?"},
     {"role": "assistant", "content": (
-        "From your sample leads: Jordan Placeholder is due today (toured 48 Example Court), "
+        "From your sample leads: Jordan Placeholder is due today (toured 48 Placeholder Court), "
         "Casey Sample is due tomorrow, and Taylor Testcase the day after. "
         "Everything in this workspace is demo data.")},
 ]
 
 # owner, temperature, status, pipeline, days until the next follow-up (None = none).
 LEADS: List[Dict[str, Any]] = [
-    {"ref": "jordan", "name": "Jordan Placeholder", "email": "jordan.placeholder@example.com", "phone": "512-555-0101",
-     "property": "48 Example Court", "price_point": "$425,000", "owner_person": REVIEWER, "temperature": "Hot",
+    {"ref": "jordan", "name": "Jordan Placeholder", "email": "jordan.placeholder@mail.invalid", "phone": "512-555-0101",
+     "property": "48 Placeholder Court", "price_point": "$425,000", "owner_person": REVIEWER, "temperature": "Hot",
      "status": "Responded", "pipeline": "Touring", "due": 0, "notes": "Demo lead. Toured on Saturday, wants a second look."},
-    {"ref": "casey", "name": "Casey Sample", "email": "casey.sample@example.com", "phone": "512-555-0102",
+    {"ref": "casey", "name": "Casey Sample", "email": "casey.sample@mail.invalid", "phone": "512-555-0102",
      "property": "7 Demo Ridge", "price_point": "$389,000", "owner_person": REVIEWER, "temperature": "Warm",
      "status": "Responded", "pipeline": "Contacted", "due": 1, "notes": "Demo lead. Asked about schools nearby."},
-    {"ref": "taylor", "name": "Taylor Testcase", "email": "taylor.testcase@example.com", "phone": "512-555-0103",
+    {"ref": "taylor", "name": "Taylor Testcase", "email": "taylor.testcase@mail.invalid", "phone": "512-555-0103",
      "property": "", "price_point": "$300,000 to $350,000", "owner_person": REVIEWER, "temperature": "Cold",
      "status": "No Response", "pipeline": "New", "due": 2, "notes": "Demo lead. Signed in at the open house."},
-    {"ref": "morgan", "name": "Morgan Mockingbird", "email": "morgan.mockingbird@example.com", "phone": "512-555-0104",
+    {"ref": "morgan", "name": "Morgan Mockingbird", "email": "morgan.mockingbird@mail.invalid", "phone": "512-555-0104",
      "property": "12 Sample Lane", "price_point": "$512,000", "owner_person": REVIEWER, "temperature": "Hot",
      "status": "Scheduled", "pipeline": "Offer Made", "due": 3, "notes": "Demo lead. Offer accepted, option period this week."},
-    {"ref": "devon", "name": "Devon Dummy", "email": "devon.dummy@example.com", "phone": "512-555-0105",
+    {"ref": "devon", "name": "Devon Dummy", "email": "devon.dummy@mail.invalid", "phone": "512-555-0105",
      "property": "", "price_point": "Under $300,000", "owner_person": REVIEWER, "temperature": "Warm",
      "status": "No Response", "pipeline": "New", "due": -1, "notes": "Demo lead. Left a voicemail last week."},
-    {"ref": "quinn", "name": "Quinn Fictional", "email": "quinn.fictional@example.com", "phone": "512-555-0106",
+    {"ref": "quinn", "name": "Quinn Fictional", "email": "quinn.fictional@mail.invalid", "phone": "512-555-0106",
      "property": "3 Specimen Street", "price_point": "$640,000", "owner_person": "sam", "temperature": "Warm",
      "status": "Responded", "pipeline": "Touring", "due": 1, "notes": "Demo lead. Relocating in the spring."},
-    {"ref": "harper", "name": "Harper Imaginary", "email": "harper.imaginary@example.com", "phone": "512-555-0107",
+    {"ref": "harper", "name": "Harper Imaginary", "email": "harper.imaginary@mail.invalid", "phone": "512-555-0107",
      "property": "", "price_point": "$450,000", "owner_person": "sam", "temperature": "Cold",
      "status": "Not Interested", "pipeline": "Lost", "due": None, "notes": "Demo lead. Decided to keep renting."},
-    {"ref": "rowan", "name": "Rowan Example", "email": "rowan.example@example.com", "phone": "512-555-0108",
+    {"ref": "rowan", "name": "Rowan Pretend", "email": "rowan.pretend@mail.invalid", "phone": "512-555-0108",
      "property": "21 Template Trail", "price_point": "$475,000", "owner_person": "owner", "temperature": "Hot",
      "status": "Responded", "pipeline": "Contacted", "due": 0, "notes": "Demo lead. Referred by a past sample client."},
 ]
@@ -155,7 +158,7 @@ TASKS: List[Dict[str, Any]] = [
      "priority": "high", "deadline": 0, "source": "manual", "detail": "Demo task. Wednesday at 2 with the sample inspector."},
     {"ref": "jordan-call", "title": "Call Jordan Placeholder about a second showing", "by": REVIEWER, "assignee": REVIEWER,
      "priority": "high", "deadline": 0, "source": "manual", "detail": "Demo task."},
-    {"ref": "photos", "title": "Book listing photos for 48 Example Court", "by": "sam", "assignee": REVIEWER,
+    {"ref": "photos", "title": "Book listing photos for 48 Placeholder Court", "by": "sam", "assignee": REVIEWER,
      "priority": "medium", "deadline": 2, "source": "manual", "detail": "Demo task. Thursday at 10.", "then": "in_progress"},
     {"ref": "survey", "title": "Send the survey to the title company", "by": "owner", "assignee": REVIEWER,
      "priority": "medium", "deadline": 4, "source": "meeting", "detail": "Demo task from the Monday sample meeting."},
@@ -205,7 +208,7 @@ def check_tenant(manifest: Dict[str, Any]) -> None:
             raise Refused(f"the tenant's {key} is not the demo manifest's {key}")
         for address in person.get("email") or []:
             if not reserved(address):
-                raise Refused(f"the tenant's {key} has an address that is not a reserved example address")
+                raise Refused(f"the tenant's {key} has an address that is not a reserved address")
 
 
 def at(days: int, clock: str) -> str:

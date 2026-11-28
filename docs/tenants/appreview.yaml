@@ -1,41 +1,50 @@
-# appreview: the App Store review demo tenant. NOT PROVISIONED ANYWHERE. Every
-# person, address and record in it is invented; nothing here is a real team's.
+# appreview: the App Store review demo tenant. Every person, address and
+# record in it is invented; nothing here is a real team's.
 #
 # It exists so an App Review reviewer can sign in to the iPhone app with a PIN
 # (no Google account needed) and find a team, channels, leads and tasks.
 # Stamp it and fill it:   ios/APP_STORE.md, "Demo tenant".
 #
-# Before stamping, a person decides:
-#   public_origin     the phone only talks HTTPS, so this needs a real hostname
-#                     and its tunnel. appreview.yamin.io is a proposal.
-#   app_origin_sha    must be a commit that has app/apple_signin.py and
-#                     scripts/seed_demo_tenant.py. Omitted here: the provisioner
-#                     then uses the HEAD of the repo it is run from.
-#   apple_signin      add team_id, key_id and key_file once the Sign in with
-#                     Apple key (.p8) exists and is on the host. Without them a
-#                     removed link is not revoked at Apple (the app says so).
+# Addresses end in .invalid, like every other placeholder address under
+# docs/tenants. That top-level domain is reserved (RFC 2606): mail to it is
+# never delivered. Do not use .example here: a blocked or live tenant's
+# start-up check (scripts/templates/preflight.sh) refuses to start with
+# .example anywhere in its config, because on a real tenant that is a leftover
+# from a test stamp. docs/mobile/verify_demo_preflight.py runs that check on
+# this file.
 #
 # writes_posture is blocked and no Google account is connected: this tenant
 # cannot send mail or write a calendar. Leave it that way.
+#
+# Sign in with Apple is off here (no apple_signin block), so the demo offers
+# PIN only. To turn it on, add
+#     apple_signin:
+#       bundle_ids:
+#       - com.34dev.jarvis
+# and, once the Sign in with Apple key (.p8) is on the host, team_id, key_id
+# and key_file beside bundle_ids. Signing in needs only bundle_ids; the key is
+# what lets the server revoke a removed link at Apple.
+#
+# app_origin_sha is the commit the tenant's app tree is cloned at. It must have
+# scripts/seed_demo_tenant.py and this file's people; verify_demo_seed.py
+# checks that. public_origin is the address a reviewer types; a person makes
+# its route.
 # Discord ids are fixture values; no guild is connected.
 slug: appreview
 display_name: Maple Street Realty (Demo)
 business_description: an invented brokerage shown to App Store reviewers; all of its data is fake
 timezone: America/Chicago
-assistant_address: maple@maplestreet.example
+assistant_address: maple@maplestreet.invalid
 agent_display_name: Maple
 mailbox_strategy: dedicated_account
 ports:
-  app: 8790
-  gateway: 8792
-  hooks: 18799
+  app: 8830
+  gateway: 8832
+  hooks: 18830
 public_origin: https://appreview.yamin.io
-apple_signin:
-  bundle_ids:
-  - com.34dev.jarvis
 sheet_id: ''
 boundary_domains:
-- maplestreet.example
+- maplestreet.invalid
 outbound_suffix_policy: production
 skill_loadout: base
 skill_loadout_optional: []
@@ -83,7 +92,7 @@ email_router:
 email_monitor:
   lookback_days: 14
 gmail_push_trigger:
-  webhook_port: 18799
+  webhook_port: 18830
   mailbox: ''
   gcp_project: ''
   pubsub_topic: ''
@@ -124,7 +133,7 @@ safety:
   outbound_recipient_suffix: []
   allow_writes: false
 gateway:
-  base_url: http://127.0.0.1:8792
+  base_url: http://127.0.0.1:8832
 paths:
   app_root: /opt/appreview/jarvis-app
 platform:
@@ -140,7 +149,7 @@ people:
     - owner
     - internal
     email:
-    - morgan@maplestreet.example
+    - morgan@maplestreet.invalid
     platform_ids:
       discord:
       - '888555666777444999'
@@ -152,7 +161,7 @@ people:
     - internal
     - admin
     email:
-    - riley@maplestreet.example
+    - riley@maplestreet.invalid
     platform_ids:
       discord: []
   sam:
@@ -162,7 +171,7 @@ people:
     roles:
     - internal
     email:
-    - sam@maplestreet.example
+    - sam@maplestreet.invalid
     platform_ids:
       discord: []
   reviewer:
@@ -172,7 +181,7 @@ people:
     roles:
     - internal
     email:
-    - reviewer@maplestreet.example
+    - reviewer@maplestreet.invalid
     platform_ids:
       discord: []
   assistant:
@@ -182,7 +191,7 @@ people:
     roles:
     - assistant
     email:
-    - maple@maplestreet.example
+    - maple@maplestreet.invalid
     platform_ids:
       discord: []
 destinations:
