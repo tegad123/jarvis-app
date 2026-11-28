@@ -15,6 +15,9 @@ RestartSec=5
 # HOME=/opt/{slug} — never HOME=/root (live-fallback hazard).
 Environment=HERMES_HOME={{HERMES_HOME}}
 Environment=HOME={{OPT}}
+# The one directory this tenant's files are in. Team deletion
+# (app/tenant_delete.py) removes this tenant's records inside it, nowhere else.
+Environment=JARVIS_TENANT_HOME={{OPT}}
 Environment=PYTHONUNBUFFERED=1
 Environment=APP_HOST=127.0.0.1
 Environment=APP_PORT={{APP_PORT}}
