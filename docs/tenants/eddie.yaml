@@ -17,6 +17,9 @@ ports:
 public_origin: https://eddie.yamin.io
 signin: google
 oauth_front: https://join.yamin.io
+apple_signin:
+  bundle_ids:
+  - com.34dev.jarvis
 sheet_id: ''
 boundary_domains:
 - assistant.invalid

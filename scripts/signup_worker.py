@@ -9,8 +9,8 @@ ledger and, under the agent lock:
   2. writes a manifest from scripts/templates/selfserve-manifest.yaml, with the
      app and skills pins of the practice template (docs/tenants/eddie.yaml);
   3. runs provision_tenant.py --manifest on it;
-  4. makes the owner's login: their Google address, role owner (and a PIN in a
-     root-only file under /root/onboarding for loopback proofs);
+  4. makes the owner's login: their Google address, role owner. They sign in
+     with Google; there is no PIN;
   5. opens the route, so <slug>.yamin.io reaches the new app.
 
 Anything that fails leaves the sign-up `failed`, counted and logged, and the
@@ -173,7 +173,7 @@ def provision(slug: str, manifest: Path) -> int:
     return r.returncode
 
 
-def as_app_user(slug: str, *args: str, out_file: Path = None) -> int:
+def as_app_user(slug: str, *args: str) -> int:
     opt = f"/opt/{slug}"
     cmd = ["/usr/sbin/runuser", "-u", f"jarvis-{slug}", "--", "env", "-i", "PATH=/usr/bin:/bin",
            "PYTHONDONTWRITEBYTECODE=1", f"HOME={opt}/app-private",
@@ -182,10 +182,7 @@ def as_app_user(slug: str, *args: str, out_file: Path = None) -> int:
            f"JARVIS_IDENTITY_CONFIG={opt}/skills/openclaw-imports/_shared/identity.json",
            f"JARVIS_RUNTIME_CONFIG={opt}/skills/openclaw-imports/_shared/runtime.json",
            PYTHON, "-m", "app.accounts_cli", *args]
-    r = subprocess.run(cmd, cwd=f"{opt}/jarvis-app", capture_output=True, text=True)
-    if out_file is not None and r.returncode == 0:
-        _write_secret(out_file, r.stdout)
-    return r.returncode
+    return subprocess.run(cmd, cwd=f"{opt}/jarvis-app", capture_output=True, text=True).returncode
 
 
 def make_owner(su: dict) -> None:
@@ -194,9 +191,6 @@ def make_owner(su: dict) -> None:
         raise RuntimeError("set-email failed")
     if as_app_user(slug, "promote", "owner", "--role", "owner"):
         raise RuntimeError("promote failed")
-    pin_file = ONBOARDING / f"{slug}-owner-pin.txt"
-    if not pin_file.exists() and as_app_user(slug, "set-pin", "owner", "--role", "owner", out_file=pin_file):
-        raise RuntimeError("set-pin failed")
 
 
 def healthy(port: int) -> bool:

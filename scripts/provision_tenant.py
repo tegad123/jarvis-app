@@ -281,6 +281,38 @@ def preflight_owner_addresses(manifest: dict) -> List[str]:
     return out
 
 
+def preflight_person_addresses(manifest: dict) -> List[str]:
+    """`preflight_person_addresses`: the sign-in address of a person who is not
+    an owner, when it carries a prior-tenant term (the App Review reviewer signs
+    in to the demo tenant with a 34 DEV Google account). Preflight ignores
+    exactly these addresses and nothing else. Each must be the one address of
+    a person in this manifest who is neither an owner nor the assistant; an
+    owner's goes in preflight_owner_addresses."""
+    want = manifest.get("preflight_person_addresses") or []
+    if not isinstance(want, list):
+        die("preflight_person_addresses must be a list of addresses")
+    people = {}
+    for p in (manifest.get("people") or {}).values():
+        roles = p.get("roles") or []
+        if "owner" in roles or "assistant" in roles:
+            continue
+        addresses = [str(e).strip().lower() for e in (p.get("email") or [])]
+        if len(addresses) == 1:
+            people[addresses[0]] = p
+    out = []
+    for a in want:
+        a = str(a).strip().lower()
+        if not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", a):
+            die("preflight_person_addresses: not an email address")
+        if a not in people:
+            die("preflight_person_addresses: every address must be the one email of a person in this manifest "
+                "who is not an owner and not the assistant")
+        if a in out:
+            die("preflight_person_addresses: an address is listed twice")
+        out.append(a)
+    return out
+
+
 def imessage_history_days(manifest: dict) -> int:
     """How far before pairing a Mac's texts may reach. `imessage: {history_days: 0}`
     is new messages only; absent keeps the 30-day window."""
@@ -630,7 +662,7 @@ def posture_rules(manifest: dict) -> Dict[str, Any]:
         if not https:
             die("writes_posture=live requires https public_origin")
 
-    # Scratch (captured + loopback HTTP): cookie 0 so PIN login works.
+    # Scratch (captured + loopback HTTP): cookie 0 so a session cookie is kept over plain HTTP.
     # Production templates (blocked | live): cookie 1 even on a loopback drill.
     if posture == "captured":
         cookie = "0"
@@ -1038,7 +1070,7 @@ def common_map(manifest: dict, posture: dict, fernet: str, force: str,
         "HERMES_HOME": f"{opt}/hermes",
         "SKILLS": f"{opt}/skills/openclaw-imports",
         "PREFLIGHT": f"{opt}/{slug}_preflight.sh",
-        "OWNER_ADDRS": " ".join(preflight_owner_addresses(manifest)),
+        "OWNER_ADDRS": " ".join(preflight_owner_addresses(manifest) + preflight_person_addresses(manifest)),
         "VENV_PYTHON": str(venv_python(manifest)),
         "HERMES_PYTHON": str(HERMES_PYTHON),
         "APP_PORT": str(int(manifest["ports"]["app"])),
@@ -1416,22 +1448,32 @@ def render_skill_config(manifest: dict, posture: dict, opt: Path, skills_clone: 
 
 
 def signin_lines(manifest: dict) -> str:
-    """`signin: google` (absent = pin) makes the public side Google-only.
+    """People sign in with Google or with Apple. There is no PIN.
+    `signin: google` makes the public side Google-only: the operator
+    passphrase is refused there. Absent, the passphrase is taken on the public
+    side too, unless `operator_access: host` says otherwise. `signin: pin` was
+    the old name for absent and is refused, so a manifest that still asks for
+    a PIN is not stamped as if it had one.
     `oauth_front: https://join.yamin.io` has Google answer the front door,
     which hands the browser back here by slug; one redirect URI for all.
     `google: off` (absent = on) is a tenant with no Google at all: the sign-in
     screen does not offer it and nothing can be connected, for an address
-    Google has not been given. `operator_access: host` (absent = public) keeps
-    the operator passphrase to requests made on the host itself."""
-    signin = str(manifest.get("signin") or "pin").strip().lower()
-    if signin not in ("pin", "google"):
-        die("signin must be pin | google (absent = pin)")
+    Google has not been given. It needs apple_signin, or nobody can sign in.
+    `operator_access: host` (absent = public) keeps the operator passphrase
+    to requests made on the host itself."""
+    signin = str(manifest.get("signin") or "").strip().lower()
+    if signin == "pin":
+        die("signin: pin was removed with PIN sign-in. Use signin: google, or leave signin out")
+    if signin not in ("", "google"):
+        die("signin must be google, or left out")
     google = manifest.get("google", "on")
     google = {True: "on", False: "off"}[google] if isinstance(google, bool) else str(google).strip().lower()
     if google not in ("on", "off"):
         die("google must be on | off (absent = on)")
     if google == "off" and signin == "google":
         die("google: off with signin: google leaves the public side no way to sign in")
+    if google == "off" and manifest.get("apple_signin") in (None, {}, ""):
+        die("google: off without apple_signin leaves nobody a way to sign in")
     operator = str(manifest.get("operator_access") or "public").strip().lower()
     if operator not in ("public", "host"):
         die("operator_access must be public | host (absent = public)")

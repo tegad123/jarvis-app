@@ -53,8 +53,10 @@ if [ "$POSTURE" = "live" ] || [ "$POSTURE" = "blocked" ]; then
 fi
 
 # The owner's own address may carry a term (the prior tenant's owner opening
-# their own account). Exactly those addresses are blanked before the check;
-# the term anywhere else still refuses.
+# their own account), and so may an address the manifest names in
+# preflight_person_addresses (the App Review reviewer's sign-in). Exactly
+# those addresses are blanked before the check; the term anywhere else
+# still refuses.
 OWNER_ADDRS='{{OWNER_ADDRS}}'
 for f in "$RUNTIME" "$SKILLS/_shared/identity.json" "$SKILLS/_shared/channels.json" \
          "$HERMES_HOME/config.yaml"; do

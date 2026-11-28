@@ -1,39 +1,50 @@
-# appreview: the App Store review demo tenant. Every person, address and
-# record in it is invented; nothing here is a real team's.
+# appreview: the App Store review demo tenant. Every person and record in it
+# is invented; nothing here is a real team's.
 #
-# It exists so an App Review reviewer can sign in to the iPhone app with a PIN
-# (no Google account needed) and find a team, channels, leads and tasks.
-# Stamp it and fill it:   ios/APP_STORE.md, "Demo tenant".
+# It exists so an App Review reviewer can sign in to the iPhone app and find a
+# team, channels, leads and tasks. Stamp it and fill it: ios/APP_STORE.md,
+# "Demo tenant".
 #
-# Addresses end in .invalid, like every other placeholder address under
-# docs/tenants. That top-level domain is reserved (RFC 2606): mail to it is
-# never delivered. Do not use .example here: a blocked or live tenant's
-# start-up check (scripts/templates/preflight.sh) refuses to start with
-# .example anywhere in its config, because on a real tenant that is a leftover
-# from a test stamp. docs/mobile/verify_demo_preflight.py runs that check on
-# this file.
-#
-# writes_posture is blocked and no Google account is connected: this tenant
-# cannot send mail or write a calendar. Leave it that way.
-#
-# PIN is the only way in from the public address:
-#   google: off            no "Continue with Google" and no Google account to
-#                          connect. appreview.yamin.io is not a redirect address
-#                          Google knows, so the button could only fail, and a
-#                          Google button without Sign in with Apple beside it is
-#                          what App Review guideline 4.8 is about.
+# How the reviewer signs in: with Google, as appreview@34dev.com. That is the
+# one real address in this file: a Google Workspace user a person at 34 DEV
+# makes. Its password goes in App Store Connect's sign-in fields and nowhere
+# else: not here, not in the repository, not on the host. There is no PIN.
+#   signin: google         the public address takes Google and Apple sign-in
+#                          only.
+#   oauth_front            Google answers the front door (join.yamin.io), which
+#                          hands the browser back here by slug. The front door
+#                          needs a route for this tenant: ios/APP_STORE.md.
+#   apple_signin           the iPhone app's Sign in with Apple button (App
+#                          Review guideline 4.8: it sits beside Google). An
+#                          Apple Account signs in once it is linked to a
+#                          person, which that person does in Settings after
+#                          signing in with Google. A new Apple Account that
+#                          nobody linked is refused, and the app says so.
+#                          Signing in needs only bundle_ids. Once the Sign in
+#                          with Apple key (.p8) is on the host, add team_id,
+#                          key_id and key_file beside bundle_ids: the key is
+#                          what lets the server revoke a removed link at Apple.
 #   operator_access: host  the operator passphrase is not offered or accepted
 #                          from the public address. On the host it still works
 #                          (http://127.0.0.1:8830).
-# docs/mobile/verify_demo_signin.py checks both on a stamped tenant.
+# docs/mobile/verify_demo_signin.py checks all of it on a stamped tenant.
 #
-# Sign in with Apple is off here (no apple_signin block). To turn it on, add
-#     apple_signin:
-#       bundle_ids:
-#       - com.34dev.jarvis
-# and, once the Sign in with Apple key (.p8) is on the host, team_id, key_id
-# and key_file beside bundle_ids. Signing in needs only bundle_ids; the key is
-# what lets the server revoke a removed link at Apple.
+# Every other address ends in .invalid, like every other placeholder address
+# under docs/tenants. That top-level domain is reserved (RFC 2606): mail to it
+# is never delivered. Do not use .example here: a blocked or live tenant's
+# start-up check (scripts/templates/preflight.sh) refuses to start with
+# .example anywhere in its config, because on a real tenant that is a leftover
+# from a test stamp. docs/mobile/verify_demo_preflight.py runs that check on
+# this file. scripts/seed_demo_tenant.py refuses any other real address.
+#   preflight_person_addresses  the same start-up check refuses a prior
+#                          tenant's name (34dev is one) anywhere in the config.
+#                          The reviewer's address is the one place it is meant
+#                          to be, so the check is told to skip exactly that
+#                          address. The name anywhere else still stops it.
+#
+# writes_posture is blocked and no mailbox is connected: this tenant cannot
+# send mail or write a calendar, so nothing is ever sent to the reviewer's
+# address either. Leave it that way.
 #
 # app_origin_sha is the commit the tenant's app tree is cloned at. It must have
 # scripts/seed_demo_tenant.py and this file's people; verify_demo_seed.py
@@ -52,8 +63,14 @@ ports:
   gateway: 8832
   hooks: 18830
 public_origin: https://appreview.yamin.io
-google: off
+signin: google
+oauth_front: https://join.yamin.io
+apple_signin:
+  bundle_ids:
+  - com.34dev.jarvis
 operator_access: host
+preflight_person_addresses:
+- appreview@34dev.com
 sheet_id: ''
 boundary_domains:
 - maplestreet.invalid
@@ -194,7 +211,7 @@ people:
     roles:
     - internal
     email:
-    - reviewer@maplestreet.invalid
+    - appreview@34dev.com
     platform_ids:
       discord: []
   assistant:

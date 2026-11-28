@@ -1,35 +1,43 @@
 #!/usr/bin/env python3
-"""Fill the App Review demo tenant with invented data and mint the reviewer's PIN.
+"""Fill the App Review demo tenant with invented data and set up the reviewer's sign-in.
 
-The demo tenant is docs/tenants/appreview.yaml: an invented brokerage whose
-people all have .invalid addresses. A person stamps it with
-scripts/provision_tenant.py; this script then gives it something to look at
-(channels with a conversation, leads, tasks) and one PIN login for the App
-Store reviewer. Nothing here is copied from any real team.
+The demo tenant is docs/tenants/appreview.yaml: an invented brokerage. A
+person stamps it with scripts/provision_tenant.py; this script then gives it
+something to look at (channels with a conversation, leads, tasks) and makes
+sure the App Store reviewer can sign in. Nothing here is copied from any real
+team.
 
 On the host, as root, after the tenant's app has started once:
 
     sudo /opt/jarvis/venv/bin/python /opt/appreview/jarvis-app/scripts/seed_demo_tenant.py
 
-That re-runs this file as the tenant's app user with the tenant's own paths,
-and writes the reviewer's PIN to /root/onboarding/appreview-reviewer-pin.txt
-(root only). The PIN is not printed and is not stored anywhere else: the
-database keeps a salted hash. Running it again adds nothing twice. It mints a
-new PIN only when the reviewer has none (for example after a reviewer tried
-"Turn off your sign-in"), or with --new-pin.
+That re-runs this file as the tenant's app user with the tenant's own paths.
+Running it again adds nothing twice.
+
+The reviewer signs in with Google, as the one address the manifest gives
+them (REVIEWER_ADDRESS). This script holds no password and makes none: the
+Google account is made by a person, and its password goes in App Store
+Connect's sign-in fields and nowhere else. What it does here is give the
+reviewer an account row with that address, turn their sign-in back on if a
+reviewer tried "Turn off your sign-in", and switch off the features a
+reviewer cannot finish.
+
+There is no PIN. A tenant seeded before PIN sign-in was removed may still
+hold PIN hashes and a PIN file; this empties the first and removes the
+second, and says so. Nothing reads either any more.
 
 It refuses to touch anything that is not the demo tenant: the tenant's slug
 and people must be the manifest's, every address must be a reserved one
-(RFC 2606), writes must be off, and the lead and task lists must hold demo rows
-only. --inside is the half that runs as the app user; a person does not
-normally call it.
+(RFC 2606) except the reviewer's, which must be exactly REVIEWER_ADDRESS,
+writes must be off, and the lead and task lists must hold demo rows only.
+--inside is the half that runs as the app user; a person does not normally
+call it.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -44,13 +52,15 @@ ONBOARDING = Path("/root/onboarding")
 
 REVIEWER = "reviewer"
 REVIEWER_ROLE = "member"
+# The one address in the demo tenant that is not a reserved one: the Google
+# account App Review signs in with. A person makes that account.
+REVIEWER_ADDRESS = "appreview@34dev.com"
 # Each of these opens on something a reviewer cannot finish: pairing a Mac,
 # saving a website password, sending mail from a mailbox nobody connected.
 REVIEWER_FEATURES_OFF = ("imessage", "browser", "send")
 MARK = "demo:"
-PIN_LINE = re.compile(r"^REVIEWER_PIN=(\S+)$", re.M)
 # Reserved for documentation and testing (RFC 2606): mail to them goes nowhere.
-# The manifest and the rows below use .invalid only: a blocked tenant's
+# Apart from the reviewer's, the manifest and the rows below use .invalid only: a blocked tenant's
 # start-up check (scripts/templates/preflight.sh) refuses .example in its
 # config, and nothing here should read like the thing that check looks for.
 RESERVED = (".example", ".test", ".invalid", ".localhost", "example.com", "example.net", "example.org")
@@ -72,15 +82,28 @@ def load_manifest() -> Dict[str, Any]:
     if REVIEWER not in people:
         raise Refused(f"{MANIFEST.name} has no person '{REVIEWER}'")
     for key, person in people.items():
-        for address in person.get("email") or []:
-            if not reserved(address):
-                raise Refused(f"{MANIFEST.name}: {key} has an address that is not a reserved address")
+        problem = address_problem(key, person)
+        if problem:
+            raise Refused(f"{MANIFEST.name}: {problem}")
     return manifest
 
 
 def reserved(address: str) -> bool:
     domain = str(address).strip().lower().rpartition("@")[2]
     return bool(domain) and any(domain == r or domain.endswith(r if r.startswith(".") else "." + r) for r in RESERVED)
+
+
+def address_problem(key: str, person: Dict[str, Any]) -> Optional[str]:
+    """Why this person's addresses are not the demo tenant's, or None. The
+    reviewer has exactly REVIEWER_ADDRESS; everyone else has reserved ones."""
+    addresses = [str(a).strip().lower() for a in person.get("email") or []]
+    if key == REVIEWER:
+        if addresses != [REVIEWER_ADDRESS]:
+            return f"{key}'s address must be {REVIEWER_ADDRESS} and nothing else"
+        return None
+    if any(not reserved(a) for a in addresses):
+        return f"{key} has an address that is not a reserved address"
+    return None
 
 
 # ── what a reviewer finds ────────────────────────────────────────────────────
@@ -206,9 +229,9 @@ def check_tenant(manifest: Dict[str, Any]) -> None:
     for key, person in have.items():
         if person.get("name") != want[key].get("name") and "assistant" not in (person.get("roles") or []):
             raise Refused(f"the tenant's {key} is not the demo manifest's {key}")
-        for address in person.get("email") or []:
-            if not reserved(address):
-                raise Refused(f"the tenant's {key} has an address that is not a reserved address")
+        problem = address_problem(key, person)
+        if problem:
+            raise Refused(f"the tenant's {problem}")
 
 
 def at(days: int, clock: str) -> str:
@@ -288,7 +311,20 @@ def demo(conn, table: str) -> int:
     return int(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE external_ref LIKE ?", (MARK + "%",)).fetchone()[0])
 
 
-def inside(new_pin: bool) -> int:
+def clear_old_pins(conn) -> int:
+    """Empty the PIN columns of a database made before PIN sign-in was
+    removed. Nothing reads them; this is so no hash is left lying there.
+    Returns how many accounts held one. A newer database has no such columns."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(accounts)")}
+    if not {"pin_hash", "pin_salt"} <= columns:
+        return 0
+    held = conn.execute("SELECT COUNT(*) FROM accounts WHERE pin_hash IS NOT NULL OR pin_salt IS NOT NULL").fetchone()[0]
+    conn.execute("UPDATE accounts SET pin_hash = NULL, pin_salt = NULL")
+    conn.commit()
+    return int(held)
+
+
+def inside() -> int:
     manifest = load_manifest()
     check_tenant(manifest)
     # The feed marks every event this process writes as demo-seeded
@@ -312,15 +348,25 @@ def inside(new_pin: bool) -> int:
     say(f"added {channels['channels']} channels, {channels['messages']} messages, {leads} leads, {tasks} tasks")
     say(f"now {len(CHANNELS)} demo channels, {demo(lead_db, 'leads')} demo leads, {demo(task_db, 'tasks')} demo tasks")
 
-    account = accounts.get(REVIEWER)
-    usable = bool(account and account.get("pin_hash") and not account.get("disabled"))
-    if usable and not new_pin:
-        say(f"{REVIEWER} already has a PIN; it is not shown again (--new-pin replaces it)")
-    else:
-        pin = accounts.set_pin(REVIEWER, REVIEWER_ROLE)
-        say(f"minted a PIN for {REVIEWER} (role {REVIEWER_ROLE})")
-        # The one line the root half takes out of the output.
-        print(f"REVIEWER_PIN={pin}", flush=True)
+    account = accounts.get(REVIEWER) or {}
+    if not account or account.get("role") != REVIEWER_ROLE:
+        accounts.add(REVIEWER, REVIEWER_ROLE)
+        say(f"{REVIEWER} has an account (role {REVIEWER_ROLE})")
+    if accounts.normalize_email((accounts.get(REVIEWER) or {}).get("email")) != REVIEWER_ADDRESS:
+        accounts.set_email(REVIEWER, REVIEWER_ADDRESS)
+        say(f"{REVIEWER}'s sign-in address is now {REVIEWER_ADDRESS}")
+    if (accounts.get(REVIEWER) or {}).get("disabled"):
+        accounts.set_disabled(REVIEWER, False)
+        say(f"{REVIEWER}'s sign-in was off and is on again")
+    account = accounts.get(REVIEWER) or {}
+    if account.get("disabled") or accounts.normalize_email(account.get("email")) != REVIEWER_ADDRESS \
+            or account.get("role") != REVIEWER_ROLE:
+        raise Refused("the reviewer's account is not what this script set")
+    say(f"{REVIEWER} signs in with Google as {REVIEWER_ADDRESS}. The password is not here: "
+        "it goes in App Store Connect's sign-in fields")
+    emptied = clear_old_pins(accounts._ensure())
+    if emptied:
+        say(f"emptied {emptied} PIN hashes left from before PIN sign-in was removed")
     for feature in REVIEWER_FEATURES_OFF:
         accounts.set_feature(REVIEWER, feature, False, by="demo-seed")
     off = sorted(f for f, on in accounts.features(REVIEWER).items() if not on)
@@ -357,22 +403,6 @@ def tenant_env(slug: str) -> Dict[str, str]:
     }
 
 
-def take_pin(output: str) -> tuple:
-    """(the output with the PIN taken out, the PIN or None)."""
-    found = PIN_LINE.search(output)
-    if not found:
-        return output, None
-    return PIN_LINE.sub("REVIEWER_PIN=<written to the PIN file, not shown>", output), found.group(1)
-
-
-def write_secret(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        fh.write(text)
-    os.chmod(path, 0o600)
-
-
 def outside(args) -> int:
     manifest = load_manifest()
     slug = manifest["slug"]
@@ -387,35 +417,36 @@ def outside(args) -> int:
     cmd = ["/usr/sbin/runuser", "-u", f"jarvis-{slug}", "--", "env", "-i",
            *[f"{k}={v}" for k, v in tenant_env(slug).items()],
            # The service's umask: what this makes stays readable by the tenant's group.
-           "sh", "-c", 'umask 0007 && exec "$@"', "seed", str(python), str(script), "--inside",
-           *(["--new-pin"] if args.new_pin else [])]
+           "sh", "-c", 'umask 0007 && exec "$@"', "seed", str(python), str(script), "--inside"]
     done = subprocess.run(cmd, cwd=f"/opt/{slug}/jarvis-app", capture_output=True, text=True)
-    out, pin = take_pin(done.stdout)
-    err, leaked = take_pin(done.stderr)
-    sys.stdout.write(out)
-    sys.stderr.write(err)
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
     if done.returncode != 0:
-        print(f"seed: FAILED (exit {done.returncode}); nothing was written to the PIN file", file=sys.stderr)
+        print(f"seed: FAILED (exit {done.returncode})", file=sys.stderr)
         return done.returncode
-    pin = pin or leaked
-    if pin:
-        pin_file = Path(args.pin_file or ONBOARDING / f"{slug}-reviewer-pin.txt")
-        origin = str(manifest.get("public_origin") or "")
-        write_secret(pin_file, f"App Review demo login ({datetime.now(timezone.utc):%Y-%m-%d})\n"
-                               f"address: {origin}\nperson: {manifest['people'][REVIEWER]['name']}\nPIN: {pin}\n")
-        say(f"the reviewer's PIN is in {pin_file} (root only). Put it in App Store Connect's sign-in fields, not in the repo.")
+    drop_old_pin_file(Path(args.old_pin_file or ONBOARDING / f"{slug}-reviewer-pin.txt"))
     return 0
+
+
+def drop_old_pin_file(path: Path) -> bool:
+    """Remove the PIN file an earlier seed wrote for a person to read. True
+    when there was one."""
+    if not path.is_file():
+        return False
+    path.unlink()
+    say(f"removed {path}: it held a PIN from before PIN sign-in was removed")
+    return True
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--inside", action="store_true", help="run as the tenant's app user (the root half does this)")
-    ap.add_argument("--new-pin", action="store_true", help="replace the reviewer's PIN even if one is set")
-    ap.add_argument("--pin-file", help=f"where the root half writes the PIN (default {ONBOARDING}/<slug>-reviewer-pin.txt)")
+    ap.add_argument("--old-pin-file", help="the PIN file an earlier seed wrote, removed if it is still there "
+                                           f"(default {ONBOARDING}/<slug>-reviewer-pin.txt)")
     ap.add_argument("--python", default=str(PLATFORM_PYTHON), help="the interpreter the tenant's app runs on")
     args = ap.parse_args(argv)
     try:
-        return inside(args.new_pin) if args.inside else outside(args)
+        return inside() if args.inside else outside(args)
     except Refused as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
