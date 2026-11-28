@@ -1,4 +1,4 @@
-# Privacy policy
+# Privacy policy: Yamin and Jarvis for Teams
 
 Last updated: 28 November 2026
 
@@ -12,7 +12,7 @@ Contact: support@yamin.io
 
 Yamin is an AI admin assistant for a real estate team. A tenant connects their own Google account so the app can watch that team's Gmail and calendar, keep a shared task list, track leads, and send mail the tenant has allowed.
 
-The team's staff use it through an app called Jarvis: a web app at the team's own address, and the Jarvis iPhone app, published on the App Store by 34 DEV, LLC. Both show the same team's records from the same server. [The Jarvis app](#the-jarvis-app-web-and-iphone) below says what they handle.
+The team's staff use it through an app called Jarvis: a web app at the team's own address, and Jarvis for Teams, the iPhone app published on the App Store by 34 DEV, LLC. Both show the same team's records from the same server. [The Jarvis app](#the-jarvis-app-web-and-iphone) below says what they handle.
 
 This policy covers that service, the Jarvis app, and the public pages on yamin.io. It does not cover Google's own handling of Gmail, Calendar, Sheets, or Drive, or Apple's handling of an Apple Account. Their policies apply to those products directly.
 
