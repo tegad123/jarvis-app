@@ -126,7 +126,7 @@ class TwoUser(vdp.Stamped):
     def pythonpath(self) -> list:
         return [p for p in (*os.environ.get("LT_PYTHONPATH", "").split(os.pathsep), str(APP_ROOT)) if p]
 
-    def own_as_me(self) -> None:
+    def own_as_me(self, keep_private: bool = False) -> None:
         """apply_isolation with every owner change left out: this user stands
         for root, the app and the agent at once."""
         me, mine = pwd.getpwuid(os.getuid()).pw_name, grp.getgrgid(os.getgid()).gr_name
@@ -141,9 +141,24 @@ class TwoUser(vdp.Stamped):
 
         pt.run, pt.PLATFORM_OAUTH_CLIENT = run, self.client
         try:
-            pt.apply_isolation(self.root, {"app_user": me, "agent_user": me, "group": mine}, self.data_dirs)
+            pt.apply_isolation(self.root, {"app_user": me, "agent_user": me, "group": mine}, self.data_dirs,
+                               keep_private=keep_private)
         finally:
             pt.run = real
+
+    def reapply(self, manifest: dict, keep_private: bool = True) -> None:
+        """What `provision_tenant.py --upgrade` does to a tenant that already
+        has data, as far as the app can tell: the units are rendered again from
+        the manifest (install_units) and ownership is applied again with
+        keep_private (apply_isolation). The code swap, the snapshot and the
+        restart are the host's and are not here. Layout mode only."""
+        if self.sandbox:
+            raise NotImplementedError("reapply is for the layout mode")
+        self.manifest = manifest
+        mapping = pt.common_map(manifest, pt.posture_rules(manifest), "PENDING", "", self.box.shipped)
+        self.mapping = {k: str(v).replace(f"/opt/{self.slug}", str(self.root)) for k, v in mapping.items()}
+        self.env = {role: self.unit_env(names) for role, names in vdp.ROLES.items()}
+        self.own_as_me(keep_private=keep_private)
 
     def helper(self, verb: str, cmd=(), env=None, timeout=600):
         self.calls += 1

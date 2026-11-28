@@ -37,12 +37,21 @@ And that the checks can fire:
 
   as found      the same manifest without the two lines: Google and the
                 passphrase are offered and work, as ops saw on the host
+  re-applied    that tenant, seeded and running as ops found it, is then
+                given the manifest as it is now, the way --upgrade re-renders
+                the units and re-applies ownership (the code swap, snapshot
+                and restart are the host's and are not run here): it offers
+                the PIN only, the reviewer's PIN is the same PIN, every row
+                the seed wrote is still there, and a seed run after it adds
+                nothing and shows no PIN
   real tenant   docs/tenants/eddie.yaml still offers Google and still sends
                 the browser to Google
   refusals      the provisioner refuses a misspelt value and `google: off`
                 with `signin: google`; the app refuses to start on either
 
     --canary-open   the app ignores both settings; the demo checks must fail
+    --canary-wipe   ownership is re-applied without keep_private, as on a
+                    first stamp; the re-applied checks must fail
 
     LT_PYTHONPATH=/path/to/site-packages python3 docs/mobile/verify_demo_signin.py --skills DIR
 """
@@ -50,6 +59,7 @@ import copy
 import importlib.util
 import json
 import pathlib
+import sqlite3
 import sys
 import tempfile
 
@@ -166,6 +176,30 @@ def ask(tenant, pin=None):
                          JARVIS_PLATFORM_SQLITE=str(tenant.private / "platform.sqlite"), **EXTRA)
 
 
+def ledger(tenant) -> dict:
+    """{database: {table: rows}}, read from the files by this script. The
+    app's own counters are left out: they grow with every request."""
+    out = {}
+    for name in ("ACCOUNTS", "THREADS", "LEADS", "TASKS"):
+        con = sqlite3.connect(f"file:{tenant.env['app'][f'JARVIS_{name}_DB']}?mode=ro", uri=True)
+        try:
+            names = [n for (n,) in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            rows = {n: con.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0] for n in names}
+        finally:
+            con.close()
+        out[name.lower()] = {n: c for n, c in rows.items() if c and n not in ("counters", "counter_days")}
+    return out
+
+
+def pin_hash(tenant) -> list:
+    con = sqlite3.connect(f"file:{tenant.env['app']['JARVIS_ACCOUNTS_DB']}?mode=ro", uri=True)
+    try:
+        return con.execute("SELECT pin_hash, pin_salt, role, disabled FROM accounts WHERE person_key='reviewer'").fetchall()
+    finally:
+        con.close()
+
+
 def to_google(answer) -> bool:
     return answer[0] in (302, 307) and str(answer[1] or "").startswith(GOOGLE)
 
@@ -256,11 +290,16 @@ def as_found(tmp: pathlib.Path, manifest: dict) -> None:
     try:
         rc, _, err, pin = tenant.seed()
         got = ask(tenant, pin)
+        if "error" in got or rc != 0:
+            ck("the app answered", False, (got.get("error", "")[-1500:], err[-400:]))
+            return
+        found(got)
+        reapplied(tenant, manifest, pin)
     finally:
         tenant.close()
-    if "error" in got or rc != 0:
-        ck("the app answered", False, (got.get("error", "")[-1500:], err[-400:]))
-        return
+
+
+def found(got: dict) -> None:
     ck("the unit has neither setting", got["env"] == {"APP_GOOGLE": None, "APP_OPERATOR_ACCESS": None, "APP_SIGNIN": None},
        got["env"])
     ck("the public side is offered Google and the operator passphrase beside the PIN: what the host showed",
@@ -275,6 +314,39 @@ def as_found(tmp: pathlib.Path, manifest: dict) -> None:
     ck("the inbox offers to connect a mailbox", got["inbox"][0] == "disconnected", got["inbox"])
     ck("nothing was counted as refused", not any(got["counters"].values()), got["counters"])
     ck("the reviewer's PIN works there too", got["pin_web"] == [200, "reviewer", "member"], got["pin_web"])
+
+
+def reapplied(tenant, manifest: dict, pin: str) -> None:
+    print("\nre-applied: that tenant, with its data, given the manifest as it is now")
+    was, was_hash = ledger(tenant), pin_hash(tenant)
+    ck("before: the seed's rows are there (the reviewer's account, channels and messages, leads, tasks) "
+       "and the reviewer has a PIN",
+       was["accounts"].get("accounts", 0) >= 1 and was["threads"].get("messages", 0) > 0
+       and was["leads"].get("leads", 0) >= 8 and was["tasks"].get("tasks", 0) >= 8
+       and len(was_hash) == 1 and bool(was_hash[0][0]), was)
+    tenant.reapply(manifest, keep_private=CANARY != "wipe")
+    env = tenant.env["app"]
+    ck("the unit is rendered again with both settings",
+       env.get("APP_GOOGLE") == "off" and env.get("APP_OPERATOR_ACCESS") == "host", env)
+    got = ask(tenant, pin)
+    if "error" in got:
+        ck("the app answered", False, got["error"][-1500:])
+        return
+    ck("it now offers the PIN and nothing else from the public side",
+       got["methods_public"] == json.loads(FIXTURE.read_text()), got["methods_public"])
+    ck("the PIN minted before still signs the reviewer in, in a browser and on a phone",
+       got.get("pin_web") == [200, "reviewer", "member"] and got.get("pin_phone") == [200, "reviewer", True],
+       (got.get("pin_web"), got.get("pin_phone")))
+    ck("the reviewer's stored PIN hash is the one from before", pin_hash(tenant) == was_hash)
+    now = ledger(tenant)
+    grew = {"app_devices"}   # the phone sign-in this script just made
+    rest = lambda led: {db: {t: c for t, c in rows.items() if t not in grew} for db, rows in led.items()}  # noqa: E731
+    ck("every table has the rows it had (read from the files by this script; only this script's own "
+       "phone sign-in was added)", rest(now) == rest(was) and now != {},
+       {db: {t: (was[db].get(t), c) for t, c in rows.items() if was[db].get(t) != c} for db, rows in now.items()})
+    rc, out, err, shown = tenant.seed()
+    ck("a seed run after it adds nothing and shows no PIN",
+       rc == 0 and shown is None and rest(ledger(tenant)) == rest(now), (rc, err[-400:]))
 
 
 def real_tenant(tmp: pathlib.Path) -> None:
