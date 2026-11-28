@@ -26,6 +26,11 @@ export interface SignInProps {
   brand?: string
   /** Public address of a Google-only tenant: no PIN and no operator access offered. */
   googleOnly?: boolean
+  /** What /api/auth/methods offers at this address. Left out, each one is offered
+   *  unless googleOnly rules it out. The server refuses the rest whatever is drawn. */
+  google?: boolean
+  pin?: boolean
+  operatorAccess?: boolean
   className?: string
 }
 
@@ -46,7 +51,14 @@ export function SignIn(p: SignInProps) {
   const people = p.people ?? []
   const id = useId()
   const [who, setWho] = useState<string | null>(p.defaultPerson !== undefined ? p.defaultPerson : people.length === 1 ? people[0].id : null)
-  const [mode, setMode] = useState(p.googleOnly ? 'start' : (p.defaultMode ?? (people.length === 0 ? 'operator' : 'start')))
+  const offersGoogle = p.google ?? true
+  const offersPin = p.pin ?? !p.googleOnly
+  const offersOperator = p.operatorAccess ?? !p.googleOnly
+  // With no Google button there is nothing for the PIN form to hide behind.
+  const pinOnly = offersPin && !offersGoogle
+  const first = !offersPin ? (offersGoogle || !offersOperator ? 'start' : 'operator') : pinOnly ? 'pin' : people.length === 0 && offersOperator ? 'operator' : 'start'
+  const wanted = p.defaultMode === 'operator' ? offersOperator : p.defaultMode === 'pin' ? offersPin : p.defaultMode === 'start' ? !pinOnly : false
+  const [mode, setMode] = useState(wanted && p.defaultMode ? p.defaultMode : first)
   const [secret, setSecret] = useState(p.defaultSecret ?? '')
   const [reveal, setReveal] = useState(false)
   const operator = mode === 'operator'
@@ -70,9 +82,11 @@ export function SignIn(p: SignInProps) {
       ? who
         ? 'Enter your PIN to continue.'
         : 'Choose who you are.'
-      : p.googleOnly
-        ? 'Continue with Google.'
-        : 'Continue with Google, or sign in with a PIN.'
+      : !offersGoogle
+        ? 'Nobody can sign in at this address.'
+        : !offersPin
+          ? 'Continue with Google.'
+          : 'Continue with Google, or sign in with a PIN.'
 
   return (
     <main className={cx('box-border grid min-h-full place-items-center bg-jm-bg px-jm-4 py-jm-12 text-jm-fg', p.className)}>
@@ -82,13 +96,13 @@ export function SignIn(p: SignInProps) {
           <p className="m-0 mt-jm-2 text-jm-body-sm text-jm-fg-secondary">{subtitle}</p>
         </header>
 
-        {!operator && (
+        {!operator && offersGoogle && (
           // One primary at a time: once the PIN form is open, its Continue is.
           <Button variant={mode === 'pin' ? 'secondary' : 'primary'} className="min-h-jm-touch w-full" onClick={p.onGoogle}>
             Continue with Google
           </Button>
         )}
-        {!operator && !p.googleOnly && (
+        {!operator && offersPin && offersGoogle && (
           <button type="button" aria-expanded={mode === 'pin'} onClick={() => go(mode === 'pin' ? 'start' : 'pin')} className={cx(link, 'text-jm-label text-jm-accent-text')}>
             {mode === 'pin' ? 'Hide PIN sign-in' : 'Sign in with PIN'}
           </button>
@@ -174,8 +188,8 @@ export function SignIn(p: SignInProps) {
 
         {mode === 'start' && p.error && <ErrorLine id={`${id}-error`}>{p.error}</ErrorLine>}
 
-        {!p.googleOnly && (
-          <button type="button" onClick={() => go(operator ? 'start' : 'operator')} className={cx(link, 'mt-jm-4 text-jm-caption text-jm-fg-secondary')}>
+        {offersOperator && (
+          <button type="button" onClick={() => go(operator ? first === 'operator' ? 'start' : first : 'operator')} className={cx(link, 'mt-jm-4 text-jm-caption text-jm-fg-secondary')}>
             {operator ? 'Back to sign in' : 'Operator access'}
           </button>
         )}

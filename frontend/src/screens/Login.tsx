@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
-import { ApiError, Unauthorized, login, getAuthMethods, getPeople, type Person } from '../lib/api'
+import { ApiError, Unauthorized, login, getAuthMethods, getPeople, type AuthMethods, type Person } from '../lib/api'
 import { SignIn } from '../jm'
 
 /**
  * Sign in: Google first, a PIN for a named person, and the operator
  * passphrase as a quiet link — it is for support and recovery, and a login
- * screen that offers it first teaches everyone to share one secret. On the
- * public address of a Google-only tenant, Google is the only way in.
+ * screen that offers it first teaches everyone to share one secret. Only
+ * what /api/auth/methods offers at this address is drawn: Google alone on
+ * the public address of a Google-only tenant, the PIN alone on a tenant
+ * with no Google whose operator access is kept to the host.
  */
 interface Props {
   onAuthenticated: () => void
@@ -20,7 +22,7 @@ export default function Login({ onAuthenticated }: Props) {
   // The roster is fetched unauthenticated so the picker can render before
   // anyone has proved anything; it carries names and titles only.
   const [people, setPeople] = useState<Person[] | null>(null)
-  const [googleOnly, setGoogleOnly] = useState(false)
+  const [methods, setMethods] = useState<AuthMethods>({ pin: true, passphrase: true, google: true })
   const [error, setError] = useState<string | null>(() =>
     new URLSearchParams(window.location.search).get('signin') === 'failed' ? GOOGLE_FAILED : null,
   )
@@ -32,8 +34,8 @@ export default function Login({ onAuthenticated }: Props) {
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has('signin')) window.history.replaceState(null, '', '/')
-    void Promise.all([getAuthMethods(), getPeople()]).then(([methods, roster]) => {
-      setGoogleOnly(!methods.pin && !methods.passphrase)
+    void Promise.all([getAuthMethods(), getPeople()]).then(([offered, roster]) => {
+      setMethods(offered)
       setPeople(roster)
     })
   }, [])
@@ -70,7 +72,9 @@ export default function Login({ onAuthenticated }: Props) {
     <SignIn
       key={attempt}
       className="min-h-[100dvh]"
-      googleOnly={googleOnly}
+      google={methods.google}
+      pin={methods.pin}
+      operatorAccess={methods.passphrase}
       people={people.map((p) => ({ id: p.person_key, name: p.name, title: p.title }))}
       onGoogle={() => {
         window.location.href = '/api/auth/google/start'

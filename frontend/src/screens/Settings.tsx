@@ -7,6 +7,7 @@ import {
   deleteWebsiteLogin,
   disconnectGoogleConnection,
   disconnectMac,
+  getAuthMethods,
   sendReplyReminder,
   getBrowserStatus,
   getChannelSettings,
@@ -87,8 +88,11 @@ export default function Settings({ role, personKey, features = {}, onUnauthorize
   const [error, setError] = useState<{ message: string; detail?: string } | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [confirm, setConfirm] = useState(false)
+  // False on a Jarvis with no Google: Connect would open a page that can only say so.
+  const [googleOffered, setGoogleOffered] = useState(true)
 
   const load = useCallback(async () => {
+    setGoogleOffered((await getAuthMethods()).google)
     try {
       const next = await getGoogleConnection()
       setConn(next)
@@ -120,7 +124,7 @@ export default function Settings({ role, personKey, features = {}, onUnauthorize
   const copy = statusCopy(conn, phase)
   const mailbox = conn?.google_email
   const connected = conn?.status === 'connected' || conn?.status === 'needs_reauth'
-  const showConnect = !connected && phase !== 'disconnecting'
+  const showConnect = !connected && phase !== 'disconnecting' && googleOffered
   const showDisconnect = connected && phase !== 'disconnecting'
 
   async function onDisconnect() {
@@ -153,7 +157,11 @@ export default function Settings({ role, personKey, features = {}, onUnauthorize
 
       <SettingsSection
         title="Your Google account"
-        description="Your assistant uses it to check your calendar and email."
+        description={
+          connected || googleOffered
+            ? 'Your assistant uses it to check your calendar and email.'
+            : 'Your assistant can use it to check your calendar and email. Google is not set up for this team yet.'
+        }
         status={conn || phase !== 'idle' ? copy.status : undefined}
         rows={
           mailbox && phase !== 'disconnected'
