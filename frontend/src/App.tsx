@@ -163,8 +163,8 @@ function Shell({
 
   // The roster is needed by ANYONE who can open the members sheet, not just
   // by someone who can edit it: without it the sheet renders raw person keys
-  // instead of names. The signed-in directory, not the login picker's list:
-  // that one leaves out everyone invited by email (no PIN).
+  // instead of names. The directory includes people invited by email who
+  // have not signed in yet.
   useEffect(() => {
     void getDirectory().then(setPeople).catch(() => setPeople([]))
   }, [])

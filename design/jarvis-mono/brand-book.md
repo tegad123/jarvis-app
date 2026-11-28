@@ -51,7 +51,7 @@ Plain, calm, second person. In interface copy Jarvis is "Jarvis", in the third p
   - the focus ring.
 
   Hovered and pressed fills are `accent-hover`.
-- **Blue text**, `accent-text`: links ("Sign in with PIN"), and the done check (finished steps, receipts, Approved, Connected, a paired Mac, All clear).
+- **Blue text**, `accent-text`: links ("Back to sign in"), and the done check (finished steps, receipts, Approved, Connected, a paired Mac, All clear).
 - **The tint**, `accent-soft`:
   - selected rows: the open conversation, the current destination, the chosen person, the selected filter chip;
   - the **Action needed** pill, the one form for anything that needs you: "2 things need you", an overdue date, a lead with no response, "Microphone blocked".
@@ -205,7 +205,7 @@ The interface shows what the API allows. Every hidden control has a server-side 
 
 | Screen | In Jarvis Mono |
 |---|---|
-| Sign in | `SignIn`: "Continue with Google" (primary), "Sign in with PIN" (link), the people picker, the PIN field, and "Operator access" as a quiet link at the bottom. |
+| Sign in | `SignIn`: "Continue with Google" (primary), and "Operator access" as a quiet link at the bottom. No PIN. |
 | Conversations | `Sidebar` (the direct line, then channels as `ConversationRow`s) and the chat column (`MessageBubble`, `StepList`, `SystemLine`, `ComputerCard`, `ApprovalCard`, `Composer`). The conversation header has the `title` and a members button with the count, which opens `MembersSheet`. The compose button and the row menu's Rename open `NewChannelSheet`. |
 | Activity | `TodaySummary`, then `FilterChips` (Kind, Skill), then `ActivityRow`s. Operators also get the `OutboxRow` list on desktop. |
 | Approvals | `ApprovalCard`s, pending first. Decided ones are below a "Decided" label and stay quiet. Empty: `EmptyState`, "Nothing waiting on you." |

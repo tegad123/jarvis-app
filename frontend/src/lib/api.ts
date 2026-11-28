@@ -147,13 +147,15 @@ async function requestOk<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 /* ------------------------------------------------------------------ session */
 
-/** Sign-in roster for the picker. Unauthenticated by design. */
+/** A person on the team: a name and a title, no address and no role. */
 export interface Person { person_key: string; name: string; title?: string }
 
+/** People sign in with Google, or with Apple in the iPhone app. `passphrase`
+ *  is operator access. */
 export interface AuthMethods {
-  pin: boolean
   passphrase: boolean
   google: boolean
+  apple?: boolean
 }
 
 /** What this address offers. The server refuses the rest in /api/login. */
@@ -162,31 +164,16 @@ export async function getAuthMethods(): Promise<AuthMethods> {
     const { ok, body } = await request<AuthMethods>('/api/auth/methods')
     if (ok && body) return body
   } catch {
-    // An older server has no such route; it offers everything.
+    // An older server has no such route; it offers both.
   }
-  return { pin: true, passphrase: true, google: true }
+  return { passphrase: true, google: true }
 }
 
-export async function getPeople(): Promise<Person[]> {
-  try {
-    const { ok, body } = await request<{ people: Person[] }>('/api/people')
-    return ok && body ? body.people : []
-  } catch {
-    // A roster we cannot read is not fatal — the operator break-glass field
-    // still works, which is the whole point of keeping it.
-    return []
-  }
-}
-
-/** Per-person sign-in. `person_key` empty means the break-glass passphrase. */
-export async function login(
-  secret: string,
-  personKey?: string,
-): Promise<LoginResponse> {
-  const payload = personKey ? { person_key: personKey, pin: secret } : { passphrase: secret }
+/** Operator access: the break-glass passphrase. A person signs in with Google. */
+export async function login(passphrase: string): Promise<LoginResponse> {
   const { ok, status, body } = await request<LoginResponse>('/api/login', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ passphrase }),
   })
   if (ok && body) return body
 
@@ -789,8 +776,8 @@ export function markThreadRead(threadId: string, lastId: number): Promise<{ ok: 
 }
 
 /** Everyone on the team, for a signed-in session (names in channels, the
- *  members sheet, @mentions). Unlike getPeople it includes people invited by
- *  email, who sign in with Google and have no PIN. */
+ *  members sheet, @mentions). It includes people invited by email who have
+ *  not signed in yet. */
 export async function getDirectory(): Promise<Person[]> {
   return (await requestOk<{ people: Person[] }>('/api/team/directory')).people
 }

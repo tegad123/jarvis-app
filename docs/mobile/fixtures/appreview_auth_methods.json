@@ -1,1 +1,1 @@
-{"pin": true, "passphrase": false, "google": false, "apple": false}
+{"pin": false, "passphrase": false, "google": true, "apple": true}

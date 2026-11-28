@@ -1,70 +1,39 @@
 import { useId, useState, type FormEvent } from 'react'
 import { Button } from '../Button/Button'
-import { Icon } from '../shared/Icon'
-import { Avatar, ErrorLine, Field, cx, focus, press, truncate } from '../shared/primitives'
-
-export interface Person {
-  id: string
-  name: string
-  /** Shown under the name; a bracketed note is cut from the row and kept as the tooltip. */
-  title?: string
-}
+import { ErrorLine, Field, cx, focus } from '../shared/primitives'
 
 export interface SignInProps {
-  /** The roster from /api/people. Names and titles only. */
-  people?: Person[]
   onGoogle?: () => void
-  /** person is null on operator access. */
-  onSubmit?: (input: { person: string | null; secret: string; operator: boolean }) => void
+  /** The operator passphrase, submitted. */
+  onSubmit?: (input: { secret: string }) => void
   busy?: boolean
-  /** The sentence to show, e.g. "That PIN is not right." */
+  /** The sentence to show, e.g. "That passphrase didn't work." */
   error?: string | null
-  onModeChange?: (mode: 'start' | 'pin' | 'operator') => void
-  defaultMode?: 'start' | 'pin' | 'operator'
-  defaultPerson?: string | null
+  onModeChange?: (mode: 'start' | 'operator') => void
+  defaultMode?: 'start' | 'operator'
   defaultSecret?: string
   brand?: string
-  /** Public address of a Google-only tenant: no PIN and no operator access offered. */
-  googleOnly?: boolean
-  /** What /api/auth/methods offers at this address. Left out, each one is offered
-   *  unless googleOnly rules it out. The server refuses the rest whatever is drawn. */
+  /** What /api/auth/methods offers at this address. Left out, Google and operator
+   *  access are offered. The server refuses the rest whatever is drawn. */
   google?: boolean
-  pin?: boolean
   operatorAccess?: boolean
+  /** Sign in with Apple is on for this team. It is the iPhone app's; the web has no Apple button. */
+  apple?: boolean
   className?: string
-}
-
-/** Minted PINs are three groups of four: 12 characters and 2 dashes. */
-const PIN_GROUPS = 3
-const PIN_GROUP_LEN = 4
-const PIN_LEN = PIN_GROUPS * PIN_GROUP_LEN + (PIN_GROUPS - 1)
-
-/** "abcd1234wxyz", "ABCD 1234" or "abcd-1234-wxyz" -> "abcd-1234-wxyz". */
-export function formatPin(raw: string): string {
-  const bare = raw.replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, PIN_GROUPS * PIN_GROUP_LEN)
-  return (bare.match(new RegExp(`.{1,${PIN_GROUP_LEN}}`, 'g')) ?? []).join('-')
 }
 
 const link = cx('cursor-pointer appearance-none justify-self-center rounded-jm-sm border-0 bg-transparent px-jm-1 py-0.5 font-jm underline-offset-[3px] hover:underline', focus)
 
 export function SignIn(p: SignInProps) {
-  const people = p.people ?? []
   const id = useId()
-  const [who, setWho] = useState<string | null>(p.defaultPerson !== undefined ? p.defaultPerson : people.length === 1 ? people[0].id : null)
   const offersGoogle = p.google ?? true
-  const offersPin = p.pin ?? !p.googleOnly
-  const offersOperator = p.operatorAccess ?? !p.googleOnly
-  // With no Google button there is nothing for the PIN form to hide behind.
-  const pinOnly = offersPin && !offersGoogle
-  const first = !offersPin ? (offersGoogle || !offersOperator ? 'start' : 'operator') : pinOnly ? 'pin' : people.length === 0 && offersOperator ? 'operator' : 'start'
-  const wanted = p.defaultMode === 'operator' ? offersOperator : p.defaultMode === 'pin' ? offersPin : p.defaultMode === 'start' ? !pinOnly : false
-  const [mode, setMode] = useState(wanted && p.defaultMode ? p.defaultMode : first)
+  const offersOperator = p.operatorAccess ?? true
+  const [mode, setMode] = useState<'start' | 'operator'>(p.defaultMode === 'operator' && offersOperator ? 'operator' : 'start')
   const [secret, setSecret] = useState(p.defaultSecret ?? '')
   const [reveal, setReveal] = useState(false)
   const operator = mode === 'operator'
-  const complete = operator ? secret.length > 0 : secret.length === PIN_LEN
 
-  const go = (next: 'start' | 'pin' | 'operator') => {
+  const go = (next: 'start' | 'operator') => {
     setMode(next)
     setSecret('')
     p.onModeChange?.(next)
@@ -72,21 +41,17 @@ export function SignIn(p: SignInProps) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (p.busy || !complete || (!operator && !who)) return
-    p.onSubmit?.({ person: operator ? null : who, secret, operator })
+    if (p.busy || !secret) return
+    p.onSubmit?.({ secret })
   }
 
   const subtitle = operator
     ? 'Operator access — for support and recovery.'
-    : mode === 'pin'
-      ? who
-        ? 'Enter your PIN to continue.'
-        : 'Choose who you are.'
-      : !offersGoogle
-        ? 'Nobody can sign in at this address.'
-        : !offersPin
-          ? 'Continue with Google.'
-          : 'Continue with Google, or sign in with a PIN.'
+    : offersGoogle
+      ? 'Use the Google account your team added.'
+      : p.apple
+        ? 'This team signs in with Apple, in the Jarvis iPhone app.'
+        : 'Nobody can sign in at this address.'
 
   return (
     <main className={cx('box-border grid min-h-full place-items-center bg-jm-bg px-jm-4 py-jm-12 text-jm-fg', p.className)}>
@@ -97,60 +62,15 @@ export function SignIn(p: SignInProps) {
         </header>
 
         {!operator && offersGoogle && (
-          // One primary at a time: once the PIN form is open, its Continue is.
-          <Button variant={mode === 'pin' ? 'secondary' : 'primary'} className="min-h-jm-touch w-full" onClick={p.onGoogle}>
+          <Button variant="primary" className="min-h-jm-touch w-full" onClick={p.onGoogle}>
             Continue with Google
           </Button>
         )}
-        {!operator && offersPin && offersGoogle && (
-          <button type="button" aria-expanded={mode === 'pin'} onClick={() => go(mode === 'pin' ? 'start' : 'pin')} className={cx(link, 'text-jm-label text-jm-accent-text')}>
-            {mode === 'pin' ? 'Hide PIN sign-in' : 'Sign in with PIN'}
-          </button>
-        )}
 
-        {mode === 'pin' && people.length > 0 && (
-          <ul aria-label="Who is signing in" className="m-0 mt-jm-2 grid list-none gap-jm-2 p-0">
-            {people.map((person) => {
-              const on = person.id === who
-              const role = person.title?.split(' (')[0]
-              return (
-                <li key={person.id}>
-                  <button
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => setWho(person.id)}
-                    className={cx(
-                      'box-border flex min-h-jm-touch w-full cursor-pointer appearance-none items-center gap-jm-3 rounded-jm-md border px-jm-3 py-jm-2 text-left font-jm text-jm-fg',
-                      on ? 'border-jm-accent bg-jm-accent-soft' : 'border-jm-border bg-transparent hover:bg-jm-panel',
-                      press,
-                      focus,
-                    )}
-                  >
-                    <Avatar name={person.name} />
-                    <span className="grid min-w-0 flex-1">
-                      <span className={cx('text-jm-label text-jm-fg', truncate)}>{person.name}</span>
-                      {role && (
-                        <span title={person.title} className={cx('text-jm-caption text-jm-fg-secondary', truncate)}>
-                          {role}
-                        </span>
-                      )}
-                    </span>
-                    {on && (
-                      <span className="text-jm-accent-text">
-                        <Icon name="check" size={18} />
-                      </span>
-                    )}
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-
-        {(mode === 'pin' || operator) && (
+        {operator && (
           <form onSubmit={submit} className="mt-jm-2 grid gap-jm-3">
             <label htmlFor={id} className="sr-only">
-              {operator ? 'Operator passphrase' : 'PIN'}
+              Operator passphrase
             </label>
             <div className="relative">
               <Field
@@ -162,34 +82,33 @@ export function SignIn(p: SignInProps) {
                 autoCorrect="off"
                 spellCheck={false}
                 value={secret}
-                placeholder={operator ? 'Operator passphrase' : 'PIN'}
+                placeholder="Operator passphrase"
                 aria-invalid={p.error ? true : undefined}
                 aria-describedby={p.error ? `${id}-error` : undefined}
-                onChange={(e) => setSecret(operator ? e.target.value : formatPin(e.target.value))}
-                className={cx(!operator && 'px-jm-12 text-center tabular-nums tracking-[0.12em] placeholder:tracking-normal')}
+                onChange={(e) => setSecret(e.target.value)}
               />
               <Button
                 variant="ghost"
                 size="sm"
                 icon={reveal ? 'eye-off' : 'eye'}
                 tabIndex={-1}
-                aria-label={`${reveal ? 'Hide' : 'Show'} ${operator ? 'passphrase' : 'PIN'}`}
+                aria-label={`${reveal ? 'Hide' : 'Show'} passphrase`}
                 aria-pressed={reveal}
                 onClick={() => setReveal(!reveal)}
                 className="absolute right-jm-2 top-1/2 -translate-y-1/2"
               />
             </div>
-            <Button type="submit" variant="primary" className="min-h-jm-touch w-full" disabled={p.busy || !complete || (!operator && !who)}>
+            <Button type="submit" variant="primary" className="min-h-jm-touch w-full" disabled={p.busy || !secret}>
               {p.busy ? 'Checking…' : 'Continue'}
             </Button>
             {p.error && <ErrorLine id={`${id}-error`}>{p.error}</ErrorLine>}
           </form>
         )}
 
-        {mode === 'start' && p.error && <ErrorLine id={`${id}-error`}>{p.error}</ErrorLine>}
+        {!operator && p.error && <ErrorLine id={`${id}-error`}>{p.error}</ErrorLine>}
 
         {offersOperator && (
-          <button type="button" onClick={() => go(operator ? first === 'operator' ? 'start' : first : 'operator')} className={cx(link, 'mt-jm-4 text-jm-caption text-jm-fg-secondary')}>
+          <button type="button" onClick={() => go(operator ? 'start' : 'operator')} className={cx(link, 'mt-jm-4 text-jm-caption text-jm-fg-secondary')}>
             {operator ? 'Back to sign in' : 'Operator access'}
           </button>
         )}

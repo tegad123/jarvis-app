@@ -511,7 +511,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
             // OPERATOR: STRUCTURE, NOT BODIES. The channel and its membership
             // are here; the conversation is not, and the screen says why.
             <SystemLine
-              detail="Reading messages needs the account owner to sign in. If that is genuinely required, reset their PIN with them on the call."
+              detail="Reading messages needs the account owner to sign in and show you."
               action={thread.is_direct ? undefined : { label: 'See who is in this channel', onClick: () => setMembersOpen(true) }}
             >
               Operator access shows this channel and who is in it — not what was said in it.

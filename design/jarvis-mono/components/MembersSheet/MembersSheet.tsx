@@ -1,8 +1,14 @@
 import { useState } from 'react'
 import { Button } from '../Button/Button'
-import type { Person } from '../SignIn/SignIn'
 import { Icon } from '../shared/Icon'
 import { Avatar, ErrorLine, Sheet, cx, focus, press, srOnly, truncate } from '../shared/primitives'
+
+export interface Person {
+  id: string
+  name: string
+  /** Shown under the name; a bracketed note is cut from the row and kept as the tooltip. */
+  title?: string
+}
 
 export interface MembersSheetProps {
   channelName: string
