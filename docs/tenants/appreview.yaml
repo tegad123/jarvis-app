@@ -16,8 +16,18 @@
 # writes_posture is blocked and no Google account is connected: this tenant
 # cannot send mail or write a calendar. Leave it that way.
 #
-# Sign in with Apple is off here (no apple_signin block), so the demo offers
-# PIN only. To turn it on, add
+# PIN is the only way in from the public address:
+#   google: off            no "Continue with Google" and no Google account to
+#                          connect. appreview.yamin.io is not a redirect address
+#                          Google knows, so the button could only fail, and a
+#                          Google button without Sign in with Apple beside it is
+#                          what App Review guideline 4.8 is about.
+#   operator_access: host  the operator passphrase is not offered or accepted
+#                          from the public address. On the host it still works
+#                          (http://127.0.0.1:8830).
+# docs/mobile/verify_demo_signin.py checks both on a stamped tenant.
+#
+# Sign in with Apple is off here (no apple_signin block). To turn it on, add
 #     apple_signin:
 #       bundle_ids:
 #       - com.34dev.jarvis
@@ -42,6 +52,8 @@ ports:
   gateway: 8832
   hooks: 18830
 public_origin: https://appreview.yamin.io
+google: off
+operator_access: host
 sheet_id: ''
 boundary_domains:
 - maplestreet.invalid

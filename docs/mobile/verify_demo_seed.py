@@ -322,6 +322,10 @@ def manifest_checks(manifest: dict) -> None:
        [line for line in lines if "APP_APPLE_AUDIENCES" in line] == want
        and (not block or block["bundle_ids"] == ["com.34dev.jarvis"]) and ok, lines)
     ck("sign-in is by PIN (not Google-only)", "Environment=APP_SIGNIN=google" not in lines and ok)
+    ck("and by PIN only: Google is off and operator access is kept to the host "
+       "(docs/mobile/verify_demo_signin.py asks the stamped tenant)",
+       manifest.get("google") is False and manifest.get("operator_access") == "host"
+       and "Environment=APP_GOOGLE=off" in lines and "Environment=APP_OPERATOR_ACCESS=host" in lines, lines)
     ck("no Apple key or key path is in the manifest", not any("APP_APPLE_KEY" in line for line in lines) and ok)
     ck("writes are blocked and never armed",
        manifest["writes_posture"] == "blocked" and posture.get("writes_armed") is False
