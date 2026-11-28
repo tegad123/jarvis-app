@@ -22,6 +22,15 @@ before and after:
   personal broker route files an approval for a mail to her own address).
 - the Settings route sends one now; the status says where reminders go.
 - the provisioner's text_followup block: defaults, and refusals.
+- spam and automated texts are left off (cold pitches, short codes, an
+  8-digit suspension notice, "Booked:", a valet booth saved under a place
+  name). Real people stay, including an unknown number, a short "Ok" /
+  "Thanks" / "Got it", and an attachment with no caption. The skip counter
+  rises by exactly the number left off. An unnamed group's 32-character id
+  is shown as its participants.
+
+--rules-only: the same filter fixtures against an in-memory database, with
+no sandbox. The full run exercises them on the sandbox's database too.
 
 --canary: the 2-hour floor is set to 0, so the 30-minute-old conversation is
 listed; "not the 30-minute-old one" must FAIL.
@@ -52,6 +61,225 @@ ok = []
 def ck(name, cond, extra=""):
     ok.append(bool(cond))
     print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" ({extra})" if extra and not cond else ""))
+
+
+# Direct is_automated cases: (name, sender, text, chat, automated?).
+# Stored rows drive waiting() and the skip counter. "older" is an earlier
+# text in a group whose newest row is what the digest lists. "ignore" is
+# outside the window or from me, so it is neither listed nor counted.
+FILTER_RULES = [
+    ("short code verification", "543210", "Your verification code is 448812. Do not share this code.", "", True),
+    ("short code Ok is still a short code", "543210", "Ok.", "", True),
+    ("8-digit carrier suspension", "87654321",
+     "Your wireless service will be suspended unless the past due payment is received.", "", True),
+    ("OpenTable from a 10-digit number", "+15555550110",
+     "Booked: Harbor Grill on Friday at 7:00 PM. Party of 2.", "", True),
+    ("OpenTable saved as a contact", "OpenTable (+15555550110)",
+     "Booked: Harbor Grill on Friday at 7:00 PM. Party of 2.", "OpenTable (+15555550110)", True),
+    ("valet booth saved under a place name", "CAR- Hanover BLVD (+15555550177)",
+     "Your car will be ready at the Hanover entrance in 5 minutes.",
+     "CAR- Hanover BLVD (+15555550177)", True),
+    ("all-caps place, car-ready line", "HANOVER BLVD",
+     "Your car will be ready in 5 minutes.", "HANOVER BLVD", True),
+    ("Karla cold call from an unknown number", "+15555550181",
+     "Hey Spencer, it's Karla. Do you have a minute to hop on a call?", "", True),
+    ("Ava gutter pitch", "+15555550182",
+     "Hi, it's Ava. We do gutter cleaning and installation across Houston.", "", True),
+    ("gutter pitch mentioning a garage still drops", "+15555550182",
+     "Hi it's Ava. Gutter cleaning special, and we can look at the garage too.", "", True),
+    ("Tiffany off-market wholesale", "+15555550183",
+     "Hey Spencer, off-market flip in Pecan Grove. Asking $232K. ARV $380K. Want pics?", "", True),
+    ("blast with reply STOP", "+15555550184",
+     "Inventory blowout, 40% off. Reply STOP to unsubscribe.", "", True),
+    ("reply YES for info", "+15555550185", "Reply YES for info, DELETE to opt-out.", "", True),
+    ("GoPuff delivery", "+15555550186", "Your order from GoPuff is outside.", "", True),
+    ("saved contact, verification code", "Bank Alert (+15555550187)",
+     "Your verification code is 448812.", "", True),
+    ("Bryan the inspector, even with hop on a call", "+15555550191",
+     "Hi Spencer, this is Bryan with Bryan Inspections. Thursday at 10 still works, "
+     "and I can hop on a call from the driveway if the lockbox sticks.", "", False),
+    ("neighbor about a garage door", "+15555550192",
+     "Hey, it's Pete from next door. Your garage door has been open all morning.", "", False),
+    ("neighbor who says hop on a call", "+15555550192",
+     "Hey, it's the neighbor. Your garage door is open. Hop on a call if you want me to close it.", "", False),
+    ("Rotary birthday note", "+15555550193",
+     "Happy birthday from the Rotary club. Hope you have a great day.", "", False),
+    ("unknown number Ok.", "+15555550194", "Ok.", "", False),
+    ("unknown number Thanks", "+15555550195", "Thanks", "", False),
+    ("unknown number Got it", "+15555550196", "Got it", "", False),
+    ("Thanks!", "+15555550195", "Thanks!", "", False),
+    ("Got it.", "+15555550196", "Got it.", "", False),
+    ("Ok thanks", "+15555550194", "Ok thanks", "", False),
+    ("attachment only, saved person", "Blake Dennis (+15555550197)", "\uFFFC",
+     "Blake Dennis (+15555550197)", False),
+    ("attachment only, unknown number", "+15555550198", "\uFFFC", "+15555550198", False),
+    ("two attachments and nothing else", "+15555550198", "\uFFFC\uFFFC", "", False),
+    ("attachment plus a caption stays", "Blake Dennis (+15555550197)", "\uFFFC see you there", "", False),
+    ("8-digit Ok. stays", "87654321", "Ok.", "", False),
+    ("8-digit human text stays", "87654321", "See you at the house.", "", False),
+    ("10-digit person whose own service may be suspended", "+15555550199",
+     "My wireless service will be suspended tomorrow. Any advice?", "", False),
+    ("gutter fell off, not a gutter pitch", "+15555550170",
+     "The gutter by the garage pulled loose in the wind.", "", False),
+    ("off-market mention without a wholesale pitch", "+15555550171",
+     "Did you see that off-market house on Yale? Curious what you think.", "", False),
+    ("reply yes if Thursday works", "+15555550171",
+     "Reply yes if Thursday still works for the inspection.", "", False),
+    ("saved person, your car will be ready", "Mike Torres (+15555550150)",
+     "Your car will be ready at 5, I'll pull it around.", "Mike Torres (+15555550150)", False),
+    ("saved person, hop on a call", "Jane Buyer", "Hop on a call when you're free.", "Jane Buyer", False),
+    ("saved teammate talking ARV", "Priya",
+     "ARV on the Yale house is about $380K. Want pics?", "Land deals team", False),
+    ("person in a group, car-ready words", "Lauren King (+15555550123)",
+     "Your car will be ready for the showing.", "11 Tiel Way", False),
+    ("valet contact, ordinary text", "CAR- Hanover BLVD (+15555550177)",
+     "Come to the booth when you arrive.", "CAR- Hanover BLVD (+15555550177)", False),
+    ("OpenTable contact, ordinary text", "OpenTable (+15555550110)",
+     "Running late, grab the table without me.", "OpenTable (+15555550110)", False),
+    ("Booked without the confirmation colon", "+15555550172",
+     "Booked the inspector, not a restaurant.", "", False),
+    ("Cartier is a person", "Cartier (+15555550173)", "The bracelet is ready.",
+     "Cartier (+15555550173)", False),
+    ("11 Tiel Way is a chat name, not a booth", "11 Tiel Way",
+     "The amendment is in your email.", "11 Tiel Way", False),
+    ("Thanks Henry is not only the word thanks", "Henry (+15555550141)", "Thanks Henry!", "", False),
+    ("unknown number Yes", "+15555550174", "Yes", "", False),
+]
+
+# (guid, chat, sender, from_me, hours_ago, text, role)
+HENRY_GUID = "3e32f299c0ba4649ae01d5f32dd35556"
+PHONE_GUID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+FIVE_GUID = "0123456789abcdeffedcba9876543210"
+FILTER_MESSAGES = [
+    ("tf-filter-code", "543210", "543210", False, 5,
+     "Your verification code is 448812. Do not share this code.", "drop"),
+    ("tf-filter-short-ok", "654321", "654321", False, 5, "Ok.", "drop"),
+    ("tf-filter-att", "87654321", "87654321", False, 5,
+     "Your wireless service will be suspended unless the past due payment is received.", "drop"),
+    ("tf-filter-att-ok", "12345678", "12345678", False, 5, "Ok.", "keep"),
+    ("tf-filter-booked", "+15555550110", "+15555550110", False, 5,
+     "Booked: Harbor Grill on Friday at 7:00 PM. Party of 2.", "drop"),
+    ("tf-filter-valet", "CAR- Hanover BLVD (+15555550177)", "CAR- Hanover BLVD (+15555550177)", False, 5,
+     "Your car will be ready at the Hanover entrance in 5 minutes.", "drop"),
+    ("tf-filter-karla", "+15555550181", "+15555550181", False, 5,
+     "Hey Spencer, it's Karla. Do you have a minute to hop on a call?", "drop"),
+    ("tf-filter-ava", "+15555550182", "+15555550182", False, 5,
+     "Hi, it's Ava. We do gutter cleaning and installation across Houston.", "drop"),
+    ("tf-filter-tiffany", "+15555550183", "+15555550183", False, 5,
+     "Hey Spencer, off-market flip in Pecan Grove. Asking $232K. ARV $380K. Want pics?", "drop"),
+    ("tf-filter-bryan", "+15555550191", "+15555550191", False, 5,
+     "Bryan, Bryan Inspections. I can hop on a call from the driveway if the lockbox sticks.", "keep"),
+    ("tf-filter-garage", "+15555550192", "+15555550192", False, 5,
+     "Hey, it's Pete from next door. Your garage door has been open all morning.", "keep"),
+    ("tf-filter-rotary", "+15555550193", "+15555550193", False, 5,
+     "Happy birthday from the Rotary club. Hope you have a great day.", "keep"),
+    ("tf-filter-ok", "+15555550194", "+15555550194", False, 5, "Ok.", "keep"),
+    ("tf-filter-thanks", "+15555550195", "+15555550195", False, 5, "Thanks", "keep"),
+    ("tf-filter-gotit", "+15555550196", "+15555550196", False, 5, "Got it", "keep"),
+    ("tf-filter-photo", "Blake Dennis (+15555550197)", "Blake Dennis (+15555550197)", False, 5, "\uFFFC", "keep"),
+    ("tf-filter-photo-unknown", "+15555550198", "+15555550198", False, 5, "\uFFFC\uFFFC", "keep"),
+    ("tf-filter-mom", HENRY_GUID, "Mom (+15555550140)", False, 8, "See you Sunday", "older"),
+    ("tf-filter-henry", HENRY_GUID, "Henry (+15555550141)", False, 5, "Thanks Henry!", "keep"),
+    ("tf-filter-phone", PHONE_GUID, "+15555550142", False, 5, "On my way", "keep"),
+    ("tf-filter-eve", FIVE_GUID, "Eve (+15555550205)", False, 9, "Eve here", "older"),
+    ("tf-filter-dee", FIVE_GUID, "Dee (+15555550204)", False, 8, "Dee here", "older"),
+    ("tf-filter-cy", FIVE_GUID, "Cy (+15555550203)", False, 7, "Cy here", "older"),
+    ("tf-filter-bea", FIVE_GUID, "Bea (+15555550202)", False, 6, "Bea here", "older"),
+    ("tf-filter-ada", FIVE_GUID, "Ada (+15555550201)", False, 5, "Checking in", "keep"),
+    ("tf-filter-old", "+15555550999", "+15555550999", False, 24 * 10,
+     "Hey Spencer, off-market flip. Asking $232K. ARV $380K. Want pics?", "ignore"),
+    ("tf-filter-mine", "Answered Spam", "me", True, 4,
+     "ARV $380K. Want pics?", "ignore"),
+]
+
+
+def exercise(tf, insert, now, read_counter, tz):
+    """Run the filter fixtures. insert(items) stores them for `tf-filter`."""
+    from datetime import timedelta
+    failed = []
+    for name, sender, text, chat, want in FILTER_RULES:
+        got = tf.is_automated(sender, text, chat)
+        if got is not want:
+            failed.append({"name": name, "got": got, "want": want})
+    items = []
+    for guid, chat, sender, mine, hours, text, _role in FILTER_MESSAGES:
+        items.append({"guid": guid, "chat": chat, "sender": sender, "is_from_me": mine,
+                      "sent_at": (now - timedelta(hours=hours)).isoformat(), "text": text})
+    insert(items)
+    cfg = {"enabled": True, "times_local": ["07:00", "17:00"], "older_than_hours": 2, "lookback_days": 7}
+    before = read_counter("text_followup_spam_skipped")
+    rows = tf.waiting("tf-filter", now, cfg)
+    after = read_counter("text_followup_spam_skipped")
+    lines = [row["line"] for row in rows]
+    chats = [row["chat"] for row in rows]
+    by_line = {row["line"]: row for row in rows}
+    missing, present, ignored = [], [], []
+    for _guid, chat, _sender, _mine, _hours, text, role in FILTER_MESSAGES:
+        if role == "keep" and text not in lines:
+            missing.append(text[:80])
+        elif role == "drop" and chat in chats:
+            present.append(chat)
+        elif role in ("ignore", "older") and text in lines:
+            ignored.append(text[:80])
+    raws = (HENRY_GUID, PHONE_GUID, FIVE_GUID)
+    _subject, plain, html = tf.compose(rows, "7 AM", now, tz)
+    blob = plain + html
+    fb_before = read_counter("text_followup_group_title_failed")
+    real_db = tf.imessage._db
+    sample = [{"chat": HENRY_GUID, "sender": "Mom (+15555550140)", "line": "hi"}]
+    try:
+        def _down():
+            raise RuntimeError("db down")
+        tf.imessage._db = _down
+        tf._relabel_groups("tf-filter", sample)
+    finally:
+        tf.imessage._db = real_db
+    fb_after = read_counter("text_followup_group_title_failed")
+    henry = by_line.get("Thanks Henry!") or {}
+    return {
+        "failed": failed,
+        "rules": len(FILTER_RULES),
+        "delta": after - before,
+        "expected_delta": sum(1 for row in FILTER_MESSAGES if row[-1] == "drop"),
+        "missing_keeps": missing,
+        "present_drops": present,
+        "ignored_present": ignored,
+        "guid_title": henry.get("chat"),
+        "henry_sender": henry.get("sender"),
+        "phone_title": (by_line.get("On my way") or {}).get("chat"),
+        "capped_title": (by_line.get("Checking in") or {}).get("chat"),
+        "guid_raw_absent": all(g not in chats for g in raws),
+        "compose_has_group": "group chat" in html and "Henry, Mom" in html and "Henry, Mom" in plain,
+        "compose_has_hex": any(g in blob for g in raws),
+        "title_fallback": {"delta": fb_after - fb_before, "chat_unchanged": sample[0]["chat"] == HENRY_GUID},
+    }
+
+
+def filter_checks(f):
+    if not f:
+        ck("the spam fixtures ran", False)
+        return
+    failed = f.get("failed") or []
+    ck(f"filter rules ({f.get('rules')} cases): pitches and machine notices drop, "
+       f"real people and short replies stay",
+       not failed and f.get("rules", 0) > 0,
+       [(x["name"], "got", x["got"]) for x in failed])
+    ck(f"skip counter +{f.get('expected_delta')} for the in-window drops only "
+       f"(got {f.get('delta')}; too-old and from-me are not counted)",
+       f.get("delta") == f.get("expected_delta") and (f.get("expected_delta") or 0) > 0)
+    ck("kept texts are on the digest and dropped texts are not",
+       not f.get("missing_keeps") and not f.get("present_drops") and not f.get("ignored_present"),
+       {"missing": f.get("missing_keeps"), "dropped still listed": f.get("present_drops"),
+        "ignored listed": f.get("ignored_present")})
+    ck("unnamed groups show participants, not the 32-character id",
+       f.get("guid_title") == "Henry, Mom" and f.get("henry_sender") == "Henry (+15555550141)"
+       and f.get("phone_title") == "+15555550142" and f.get("capped_title") == "Ada, Bea, Cy, Dee +1"
+       and f.get("guid_raw_absent") is True and f.get("compose_has_group") is True
+       and f.get("compose_has_hex") is False,
+       {k: f.get(k) for k in ("guid_title", "henry_sender", "phone_title", "capped_title",
+                              "guid_raw_absent", "compose_has_group", "compose_has_hex")})
+    ck("a failed participant lookup is counted and the stored id stays",
+       f.get("title_fallback") == {"delta": 1, "chat_unchanged": True}, f.get("title_fallback"))
 
 
 CHILD = r'''
@@ -88,6 +316,7 @@ def clean():
         conn.execute("DELETE FROM imessages WHERE person_key=? AND guid LIKE 'tf-%'", (p,))
         conn.execute("DELETE FROM mac_devices WHERE device_id LIKE 'tf-%'")
         conn.execute("DELETE FROM person_google WHERE person_key=? AND (google_email = ? OR google_email = 'omar.own@example.com')", (p, OWN))
+    conn.execute("DELETE FROM imessages WHERE person_key='tf-filter'")
     conn.commit()
     text_followup.STATE_PATH.unlink(missing_ok=True)
 clean()
@@ -239,6 +468,15 @@ api.dependency_overrides[auth.current_session] = lambda: {"person_key": "priya",
 r = c.post("/api/imessage/reminder/email")
 out["send_route_unconnected"] = [r.status_code, len(sent) - before - 1]
 
+import importlib.util
+_spec = importlib.util.spec_from_file_location("tf_verify_mod", os.environ["VERIFY_FILE"])
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+def _insert(items):
+    imessage.store_batch("tf-filter", "tf-filter", items)
+def _read(name):
+    return threads_mod.bump_counter(name, 0)
+out["filter"] = _mod.exercise(text_followup, _insert, now, _read, tz)
 clean()
 out["post_person_google"] = [r[0] for r in conn.execute("SELECT person_key FROM person_google")]
 print("RESULT " + json.dumps(out, default=str))
@@ -268,6 +506,7 @@ def child() -> dict:
         "JARVIS_SWITCH_BROKER": "on", "JARVIS_SWITCH_SENTINEL": "on",
         "JARVIS_SENTINEL_MODE": "enforce", "JARVIS_ALLOW_WRITES": "1",
         "JARVIS_TEAM_FILE": str(SB / "hermes" / "state" / "team.json"), "OWN": OWN,
+        "VERIFY_FILE": str(pathlib.Path(__file__).resolve()),
     })
     if "--canary" in sys.argv:
         env["CANARY"] = "1"
@@ -310,6 +549,8 @@ print(json.dumps(out))
 
 
 def main() -> int:
+    if "--rules-only" in sys.argv:
+        return rules_only()
     r = child()
     if not r:
         ck("the child ran", False)
@@ -409,6 +650,81 @@ def main() -> int:
        {k: p.get(k) for k in ("time", "key", "days")})
     ck("enabled: 'yes' (not true) stays off", (p.get("yes_string") or {}).get("enabled") is False)
 
+    print("\n── spam, automated, and group titles ──")
+    filter_checks(r.get("filter"))
+
+    print(f"\n{sum(ok)}/{len(ok)} passed")
+    return 0 if ok and all(ok) else 1
+
+
+def _load_text_followup():
+    """The real filter, with the rest of the app stubbed, so --rules-only
+    needs no sandbox and no installed server packages."""
+    import importlib
+    import sqlite3
+    import types
+    root = pathlib.Path(__file__).resolve().parents[2]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    if "app.text_followup" in sys.modules:
+        return sys.modules["app.text_followup"]
+    app = types.ModuleType("app")
+    app.__path__ = [str(root / "app")]
+    app.__package__ = "app"
+    sys.modules["app"] = app
+    for name in ("accounts", "broker", "config", "imessage", "threads"):
+        mod = types.ModuleType(f"app.{name}")
+        mod.__package__ = "app"
+        sys.modules[f"app.{name}"] = mod
+    sys.modules["app.accounts"].DB_PATH = pathlib.Path("/tmp/text-followup-rules/accounts.db")
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE imessages (person_key TEXT NOT NULL, guid TEXT NOT NULL, chat TEXT, "
+        "sender TEXT, is_from_me INTEGER NOT NULL, sent_at TEXT NOT NULL, text_cipher BLOB NOT NULL, "
+        "PRIMARY KEY (person_key, guid))")
+    im = sys.modules["app.imessage"]
+    im._db = lambda: conn
+
+    class _Fernet:
+        def encrypt(self, raw):
+            return raw
+
+        def decrypt(self, raw):
+            return raw
+
+    im._fernet = lambda: _Fernet()
+    counters = {}
+
+    def bump(name, by=1):
+        counters[name] = counters.get(name, 0) + by
+        return counters[name]
+
+    sys.modules["app.threads"].bump_counter = bump
+    return importlib.import_module("app.text_followup")
+
+
+def rules_only() -> int:
+    from datetime import datetime, timezone
+    tf = _load_text_followup()
+    conn = tf.imessage._db()
+
+    def insert(items):
+        for m in items:
+            conn.execute(
+                "INSERT INTO imessages (person_key, guid, chat, sender, is_from_me, sent_at, text_cipher) "
+                "VALUES (?,?,?,?,?,?,?)",
+                ("tf-filter", m["guid"], m["chat"], m["sender"], 1 if m["is_from_me"] else 0,
+                 m["sent_at"], m["text"].encode()))
+        conn.commit()
+
+    threads = sys.modules["app.threads"]
+
+    def read_counter(name):
+        return threads.bump_counter(name, 0)
+
+    print("── rules only (in memory, no sandbox) ──")
+    filter_checks(exercise(tf, insert, datetime.now(timezone.utc), read_counter, timezone.utc))
     print(f"\n{sum(ok)}/{len(ok)} passed")
     return 0 if ok and all(ok) else 1
 
