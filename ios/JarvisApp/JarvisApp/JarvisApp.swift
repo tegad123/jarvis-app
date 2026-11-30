@@ -135,7 +135,7 @@ final class AppModel: ObservableObject {
         do {
             let start = try client.appStartURL(challenge: proof.challenge)
             let callback = try await Platform.webSignIn(
-                url: start, callbackScheme: JarvisClient.appCallbackScheme, owner: webSignIn)
+                url: start, callbackScheme: JarvisClient.appCallbackScheme, ephemeral: true, owner: webSignIn)
             guard let code = PKCE.code(fromCallback: callback) else { return Self.googleFailed }
             try await client.exchange(code: code, verifier: proof.verifier, deviceName: Platform.deviceName)
             session = try await client.session()
@@ -204,7 +204,8 @@ final class AppModel: ObservableObject {
             case .google:
                 let start = try await client.googleConfirmation(for: purpose)
                 let callback = try await Platform.webSignIn(
-                    url: start, callbackScheme: JarvisClient.appCallbackScheme, ephemeral: true, owner: webSignIn)
+                    url: start, callbackScheme: JarvisClient.appCallbackScheme,
+                    ephemeral: true, announceInterruption: false, owner: webSignIn)
                 return .google(try GoogleConfirmation.read(callback: callback, asked: purpose).get())
             case .apple:
                 guard let (credential, nonce) = try await appleProof() else { return nil }

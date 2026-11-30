@@ -335,6 +335,26 @@ def main() -> int:
     r = web.get("/", follow_redirects=False)
     check(f"the web app itself still loads ({r.status_code})", r.status_code == 200)
 
+    print("── 10b. a cookie from the last sign-in does not choose the account")
+    # `sheet` still holds dana's session from the round trip above.
+    v3, ch3 = pkce()
+    r = sheet.get("/app/start", params={"challenge": ch3, "redirect": "jarvis://auth"},
+                  follow_redirects=False)
+    loc = r.headers.get("location") or ""
+    check("a new Sign in with Google still goes to Google",
+          r.status_code == 302 and loc == "/api/auth/google/start" and not loc.startswith("jarvis:"))
+    r = sheet.get("/api/auth/google/start", follow_redirects=False)
+    mock = urlparse(r.headers.get("location", ""))
+    r = sheet.get(mock.path, params={**{k: v[0] for k, v in parse_qs(mock.query).items()},
+                                     "email": emails["omar"]}, follow_redirects=False)
+    cb = urlparse(r.headers.get("location", ""))
+    r = sheet.get(cb.path, params={k: v[0] for k, v in parse_qs(cb.query).items()}, follow_redirects=False)
+    r = sheet.get("/app/start", follow_redirects=False)
+    chosen = {k: v[0] for k, v in parse_qs(urlparse(r.headers.get("location", "")).query).items()}
+    r = phone.post("/api/app/exchange", json={"code": chosen.get("code", ""), "verifier": v3, "platform": "ios"})
+    check(f"the account they pick is the one that signs in ({r.status_code})",
+          r.status_code == 200 and r.json().get("person_key") == "omar")
+
     print("── 11. a Google-only tenant answers the old PIN sign-in the same way")
     os.environ["APP_SIGNIN"] = "google"
     got = pin_door({"person_key": "dana", "pin": "zzzz-zzzz-zzzz", "platform": "ios"}, True)
@@ -350,13 +370,13 @@ def main() -> int:
     c1 = {n: ctr(n) for n in names}
     delta = {n: c1[n] - c0[n] for n in names}
     print(f"   counters: {delta}")
-    want = {"app_login_pin_refused_removed": 6, "app_device_signed_in": 7, "app_device_signed_out": 3, "app_refreshed": 2, "app_refresh_refused": 2,
+    want = {"app_login_pin_refused_removed": 6, "app_device_signed_in": 8, "app_device_signed_out": 3, "app_refreshed": 2, "app_refresh_refused": 2,
             "app_refresh_account_off": 1, "app_token_device_revoked": 2, "app_code_refused": 2,
-            "app_code_verifier_refused": 1, "app_start_code_sent": 8}
+            "app_code_verifier_refused": 1, "app_start_code_sent": 9}
     check("each counter moved by exactly what this run did", delta == want)
     total, revoked = rows()
     print(f"   app_devices: {total} rows, {revoked or 0} signed out")
-    check("app_devices has the 7 phones signed in and the 3 signed out", (total, revoked or 0) == (7, 3))
+    check("app_devices has the 8 phones this run signed in and the 3 signed out", (total, revoked or 0) == (8, 3))
 
     shutil.rmtree(box, ignore_errors=True)
     print(f"\n{PASS}/{PASS + FAIL} passed")

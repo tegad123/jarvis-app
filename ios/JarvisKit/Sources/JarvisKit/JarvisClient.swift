@@ -285,9 +285,10 @@ public final class JarvisClient {
         return methods
     }
 
-    /// The page to open in the system sign-in sheet. It signs the person in
-    /// with Google (or the web session they already have) and comes back to
-    /// `appRedirect` with a one-time code.
+    /// The page to open in the system sign-in sheet. It sends the person to
+    /// Google to choose an account and comes back to `appRedirect` with a
+    /// one-time code. A cookie left in the sheet from last time is not a
+    /// sign-in.
     public func appStartURL(challenge: String) throws -> URL {
         guard let origin else { throw JarvisError.noOrigin }
         return origin.endpoint("/app/start", query: [

@@ -250,7 +250,8 @@ final class AppStoreReadinessTests: XCTestCase {
 
         // The Google confirmation opens as a private sheet, and only there.
         let model = try text("JarvisApp/JarvisApp.swift").filter { !$0.isWhitespace }
-        XCTAssertEqual(model.components(separatedBy: "ephemeral:true").count - 1, 1)
+        XCTAssertEqual(model.components(separatedBy: "ephemeral:true").count - 1, 2)
+        XCTAssertEqual(model.components(separatedBy: "announceInterruption:false").count - 1, 1)
         XCTAssertTrue(model.contains("client.googleConfirmation(for:purpose)"))
         let platform = try text("JarvisApp/Platform/Platform.swift")
         XCTAssertTrue(platform.contains("session.prefersEphemeralWebBrowserSession = ephemeral"))

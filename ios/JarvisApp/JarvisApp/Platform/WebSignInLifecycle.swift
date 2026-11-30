@@ -43,8 +43,8 @@ enum WebSignInFailure: Equatable {
     case cancelled
     case interrupted
 
-    static func forSheet(_ end: WebSignInEnd, ephemeral: Bool) -> WebSignInFailure {
-        if end == .interrupted && !ephemeral { return .interrupted }
+    static func forSheet(_ end: WebSignInEnd, announceInterruption: Bool) -> WebSignInFailure {
+        if end == .interrupted && announceInterruption { return .interrupted }
         return .cancelled
     }
 

@@ -202,9 +202,16 @@ def everything():
     _, phone_url = leave(TestClient(main.app),
                          "/app/start?" + urlencode({"challenge": challenge_of(verifier), "redirect": "jarvis://auth"}))
     ck("the phone's sign-in sends no claims and no max_age", plain(phone_url), phone_url)
+    ck("the phone's sign-in asks Google to show the account chooser",
+       asked(phone_url).get("prompt") == ["select_account"] and "login_hint" not in asked(phone_url),
+       asked(phone_url).get("prompt"))
 
     _, connect_url = leave(dana, "/api/google/connect/start")
+    cq = asked(connect_url)
     ck("connecting Google sends no claims and no max_age", plain(connect_url), connect_url)
+    ck("connecting a mailbox still asks for offline access and consent, and for an account choice",
+       cq.get("access_type") == ["offline"] and cq.get("prompt") == ["select_account consent"],
+       [cq.get("access_type"), cq.get("prompt")])
 
     sent = {}
     for purpose, label in ((ACC, "closing a sign-in"), (TEAM, "deleting a team")):
@@ -226,10 +233,14 @@ def everything():
        in urlsplit(acc_url or "").query, urlsplit(acc_url or "").query)
     ck("a confirmation names the person's own Google account", a.get("login_hint") == [mail("dana")],
        a.get("login_hint"))
-    ck("beyond that and the claims parameter, a confirmation asks for exactly what a sign-in asks",
+    ck("a sign-in asks Google to show the account chooser", s.get("prompt") == ["select_account"], s.get("prompt"))
+    ck("a confirmation asks for that chooser and a real sign-in as this person",
+       a.get("prompt") == ["select_account login"] and a.get("login_hint") == [mail("dana")],
+       [a.get("prompt"), a.get("login_hint")])
+    ck("beyond the chooser, the claims and the hinted account, a confirmation asks for exactly what a sign-in asks",
        set(a) - set(s) == {"claims", "login_hint"} and set(s) - set(a) == set()
-       and all(a[k] == s[k] for k in s if k not in ("state", "code_challenge")),
-       [sorted(set(a) ^ set(s)), {k: (a.get(k), s[k]) for k in s if a.get(k) != s[k]}])
+       and all(a[k] == s[k] for k in s if k not in ("state", "code_challenge", "prompt")),
+       [sorted(set(a) ^ set(s)), {k: (a.get(k), s[k]) for k in s if k not in ("state", "code_challenge", "prompt") and a.get(k) != s[k]}])
     ck("a confirmation sends no max_age (Google documents no such parameter)", "max_age" not in a, sorted(a))
 
     # ── the same, through the front door ──────────────────────────────────────────
@@ -239,7 +250,7 @@ def everything():
         fs = asked(f_signin)
         ck("through the front door a sign-in still sends no claims, and Google answers at the front door",
            plain(f_signin) and fs.get("redirect_uri") == ["https://join.yamin.io/oauth/callback"]
-           and fs["state"][0].startswith("lt."), f_signin)
+           and fs.get("prompt") == ["select_account"] and fs["state"][0].startswith("lt."), f_signin)
         _, f_url, _ = confirm_url(dana, TEAM)
         fq = asked(f_url)
         ck("through the front door a confirmation still asks for auth_time",
