@@ -60,9 +60,19 @@ struct TasksScreen: View {
         return seen
     }
 
-    /// The page the server already filtered. Due text is `due_label` from that
-    /// response, so a row does not build a date formatter.
-    private var visible: [TaskItem] { data?.tasks ?? [] }
+    /// The page, then the tab. Open drops done tasks even when a response
+    /// still contains them.
+    private var visible: [TaskItem] {
+        (data?.tasks ?? []).filter { task in
+            let status = task.status ?? "open"
+            if inProgress { return status == "in_progress" }
+            switch segment {
+            case "Done": return status == "done"
+            case "All": return status != "archived"
+            default: return status != "done" && status != "archived"
+            }
+        }
+    }
 
     /// Open is the tasks that are still open. In progress is a filter on top
     /// of that, so the page the server returns is still one status.

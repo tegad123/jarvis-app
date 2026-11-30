@@ -1205,8 +1205,30 @@ enum PreviewFixtures {
 """#,
     ]
 
-    /// What a member sees differently.
+    /// What a member sees differently. Their own Google account and none of
+    /// the owner's mailbox, website logins, or Mac.
     static let member: [String: String] = [
+        "/api/google/connection": #"""
+{
+ "status": "connected",
+ "google_email": "omar@sample-brokerage.example",
+ "connected_at": "@@AGO:28800@@",
+ "refreshed_at": "@@AGO:120@@"
+}
+"""#,
+        "/api/browser/logins": #"""
+{
+ "logins": []
+}
+"""#,
+        "/api/imessage/status": #"""
+{
+ "devices": [],
+ "messages": 0,
+ "retention_days": 30,
+ "mac_app": true
+}
+"""#,
         "/api/session": #"""
 {
  "ok": true,

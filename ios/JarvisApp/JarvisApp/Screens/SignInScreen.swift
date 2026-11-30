@@ -15,24 +15,19 @@ import JarvisKit
 struct SignInScreen: View {
     @EnvironmentObject private var model: AppModel
 
-    @State private var methods = AuthMethods()
-    /// False until the server has said what it offers, so a button it does
-    /// not offer is never drawn first and then taken away.
-    @State private var loaded = false
+    /// Apple is on from the first frame. A slow or failed methods call must
+    /// not leave a blank screen, and App Review expects Apple beside Google.
+    @State private var methods = AuthMethods(passphrase: false, google: true, apple: true)
     @State private var busy = false
     @State private var error: String?
 
     private var choices: SignInChoices { SignInChoices(methods) }
 
     var body: some View {
-        Group {
-            if loaded {
-                column
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.cfBg.ignoresSafeArea())
-        .task { await load() }
+        column
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.cfBg.ignoresSafeArea())
+            .task { await load() }
     }
 
     @ViewBuilder
@@ -108,12 +103,39 @@ struct SignInScreen: View {
     }
 
     private func load() async {
-        methods = await model.client.authMethods()
+        #if DEBUG
+        if let stub = model.client.previewAuthMethods() {
+            methods = stub.showingApple()
+            applyStatus()
+            return
+        }
+        #endif
+        if let fetched = await Self.within(seconds: 2, { await model.client.authMethods() }) {
+            methods = fetched.showingApple()
+        }
+        applyStatus()
+    }
+
+    private func applyStatus() {
         if let status = model.status {
             error = status
             model.status = nil
         }
-        loaded = true
+    }
+
+    /// The methods call, or nil when it has not answered in time. The column
+    /// is already on screen; a timeout leaves the Apple button up.
+    private static func within(seconds: Double, _ work: @escaping () async -> AuthMethods) async -> AuthMethods? {
+        await withTaskGroup(of: AuthMethods?.self) { group in
+            group.addTask { await work() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     private func google() async {

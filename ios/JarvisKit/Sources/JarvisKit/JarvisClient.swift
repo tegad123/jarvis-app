@@ -275,6 +275,15 @@ public final class JarvisClient {
 
     // MARK: Sign-in
 
+    #if DEBUG
+    /// The sign-in methods the preview fixture answers, without a request.
+    /// Nil for a live client. The signed-out preview draws from this so the
+    /// screen is not blank while a task is still starting.
+    public func previewAuthMethods() -> AuthMethods? {
+        (transport as? PreviewTransport)?.offeredMethods()
+    }
+    #endif
+
     /// What this address offers the phone. When the answer cannot be read,
     /// the Google button is shown and the Apple one is not.
     public func authMethods() async -> AuthMethods {

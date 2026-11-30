@@ -1,4 +1,5 @@
 import SwiftUI
+import JarvisKit
 
 // Chat-first tokens from ios/design/chat-first/DESIGN_NOTES.md.
 // The Jarvis Mono scale (JM, Geist) stays for the bubble wrap measurements.
@@ -63,7 +64,26 @@ private struct CFShape: Shape {
         let scale = min(rect.width, rect.height) / 24
         let ox = rect.minX + (rect.width - 24 * scale) / 2
         let oy = rect.minY + (rect.height - 24 * scale) / 2
-        return CFShape.svg(CFShape.specs[name] ?? "", scale: scale, ox: ox, oy: oy)
+        func point(_ x: Double, _ y: Double) -> CGPoint {
+            CGPoint(x: ox + CGFloat(x) * scale, y: oy + CGFloat(y) * scale)
+        }
+        var path = Path()
+        // SVGPath reads the compact arc flags (a… 0 013 3). A number parser
+        // that swallows "013" as thirteen stops after the first stroke, which
+        // is the dash the compose icon was drawing.
+        for step in SVGPath.steps(CFShape.specs[name] ?? "") {
+            switch step {
+            case .move(let x, let y):
+                path.move(to: point(x, y))
+            case .line(let x, let y):
+                path.addLine(to: point(x, y))
+            case .curve(let x, let y, let c1x, let c1y, let c2x, let c2y):
+                path.addCurve(to: point(x, y), control1: point(c1x, c1y), control2: point(c2x, c2y))
+            case .close:
+                path.closeSubpath()
+            }
+        }
+        return path
     }
 
     private static let specs: [CFIcon.Name: String] = [
@@ -93,90 +113,6 @@ private struct CFShape: Shape {
         .check: "M5 12l5 5L20 7",
         .warning: "M12 4l9 16H3zM12 10v4M12 17h.01",
     ]
-
-    /// The subset of SVG path data the mockup icons use.
-    static func svg(_ d: String, scale: CGFloat = 1, ox: CGFloat = 0, oy: CGFloat = 0) -> Path {
-        var path = Path()
-        var i = d.startIndex
-        var command: Character = "M"
-        var current = CGPoint.zero
-        var start = CGPoint.zero
-        func number() -> CGFloat? {
-            while i < d.endIndex, d[i] == " " || d[i] == "," { i = d.index(after: i) }
-            guard i < d.endIndex else { return nil }
-            let sign: CGFloat = d[i] == "-" ? -1 : 1
-            if d[i] == "-" || d[i] == "+" { i = d.index(after: i) }
-            var saw = false
-            var value: CGFloat = 0
-            while i < d.endIndex, d[i].isNumber {
-                saw = true
-                value = value * 10 + CGFloat(d[i].wholeNumberValue ?? 0)
-                i = d.index(after: i)
-            }
-            if i < d.endIndex, d[i] == "." {
-                i = d.index(after: i)
-                var place: CGFloat = 0.1
-                while i < d.endIndex, d[i].isNumber {
-                    saw = true
-                    value += CGFloat(d[i].wholeNumberValue ?? 0) * place
-                    place *= 0.1
-                    i = d.index(after: i)
-                }
-            }
-            return saw ? sign * value : nil
-        }
-        func mapped(_ point: CGPoint) -> CGPoint {
-            CGPoint(x: ox + point.x * scale, y: oy + point.y * scale)
-        }
-        func point(relative: Bool) -> CGPoint? {
-            guard let x = number(), let y = number() else { return nil }
-            return relative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-        }
-        while i < d.endIndex {
-            let ch = d[i]
-            if ch.isLetter {
-                command = ch
-                i = d.index(after: i)
-            }
-            switch command {
-            case "M", "m":
-                guard let p = point(relative: command == "m") else { return path }
-                path.move(to: mapped(p))
-                current = p
-                start = p
-                command = command == "m" ? "l" : "L"
-            case "L", "l":
-                guard let p = point(relative: command == "l") else { return path }
-                path.addLine(to: mapped(p))
-                current = p
-            case "H", "h":
-                guard let x = number() else { return path }
-                current.x = command == "h" ? current.x + x : x
-                path.addLine(to: mapped(current))
-            case "V", "v":
-                guard let y = number() else { return path }
-                current.y = command == "v" ? current.y + y : y
-                path.addLine(to: mapped(current))
-            case "C", "c":
-                let relative = command == "c"
-                guard let c1 = point(relative: relative), let c2 = point(relative: relative), let end = point(relative: relative) else { return path }
-                path.addCurve(to: mapped(end), control1: mapped(c1), control2: mapped(c2))
-                current = end
-            case "A", "a":
-                // Endpoint of the arc. The radii make a circle; a line keeps the stroke readable.
-                _ = number(); _ = number(); _ = number(); _ = number(); _ = number()
-                guard let end = point(relative: command == "a") else { return path }
-                path.addLine(to: mapped(end))
-                current = end
-            case "Z", "z":
-                path.closeSubpath()
-                current = start
-            default:
-                i = d.index(after: i)
-            }
-        }
-        return path
-    }
 }
 
 struct CFIconButton: View {

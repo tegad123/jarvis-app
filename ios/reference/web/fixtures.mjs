@@ -567,16 +567,17 @@ export function lead(id) {
   }
 }
 
-export function googleConnection() {
+export function googleConnection(role) {
   return {
     status: 'connected',
-    google_email: 'dana@sample-brokerage.example',
+    google_email: role === 'member' ? 'omar@sample-brokerage.example' : 'dana@sample-brokerage.example',
     connected_at: ago(60 * 24 * 20),
     refreshed_at: ago(60 * 2),
   }
 }
 
-export function websiteLogins() {
+export function websiteLogins(role) {
+  if (role === 'member') return { logins: [] }
   return {
     logins: [
       { site: 'mls.example', username: 'dana@sample-brokerage.example', updated_at: ago(60 * 24 * 14), last_used_at: ago(60 * 24 * 2) },
@@ -585,7 +586,10 @@ export function websiteLogins() {
   }
 }
 
-export function macStatus() {
+export function macStatus(role) {
+  if (role === 'member') {
+    return { devices: [], messages: 0, retention_days: 30, mac_app: true }
+  }
   return {
     devices: [{ device_id: 'mac-1', name: "Dana's MacBook Air", created_at: ago(60 * 24 * 9), last_sync_at: ago(1) }],
     messages: 1284,

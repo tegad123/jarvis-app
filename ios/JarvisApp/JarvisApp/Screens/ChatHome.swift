@@ -40,18 +40,28 @@ struct ChatHome: View {
         }
     }
 
-    private var suggestions: [(CFIcon.Name, String)] {
+    /// SF Symbols that exist on iOS 17. The lead row is a paper plane, not the
+    /// compose pencil: that pencil is the new-chat control.
+    private var suggestions: [(String, String)] {
         [
-            (.mail, "Which emails need me today?"),
-            (.calendar, "What's on my calendar this week?"),
-            (.compose, "Draft a follow-up to my newest lead"),
+            ("envelope", "Which emails need me today?"),
+            ("calendar", "What's on my calendar this week?"),
+            ("paperplane", "Draft a follow-up to my newest lead"),
         ]
     }
 
     var body: some View {
         VStack(spacing: 0) {
             CFBar(title: "Yamin", titleTracking: -0.17, onLeading: onMenu) {
-                CFIconButton(name: .compose, label: "New chat", action: onCompose)
+                Button(action: onCompose) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(Color.cfFg)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(JMPlainStyle())
+                .accessibilityLabel("New chat")
             }
             VStack(spacing: 14) {
                 Spacer(minLength: 0)
@@ -85,12 +95,14 @@ struct ChatHome: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: 0) {
-                ForEach(suggestions, id: \.1) { icon, line in
+                ForEach(suggestions, id: \.1) { symbol, line in
                     Button {
                         onSend(line)
                     } label: {
                         HStack(spacing: 12) {
-                            CFIcon(name: icon, size: 18)
+                            Image(systemName: symbol)
+                                .font(.system(size: 18, weight: .regular))
+                                .frame(width: 18, height: 18)
                             Text(line)
                                 .font(CFType.font(15, .regular))
                                 .multilineTextAlignment(.leading)

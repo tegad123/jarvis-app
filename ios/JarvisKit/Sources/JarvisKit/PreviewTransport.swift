@@ -58,8 +58,12 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         let path = request.url?.path ?? "/"
         let key = request.url?.query.map { "\(path)?\($0)" } ?? path
 
-        if method == "GET", let body = answer(key: key, path: path) {
-            return (Data(resolve(body).utf8), response(request, 200))
+        if method == "GET", let body = answer(key: key, path: path, query: request.url?.query) {
+            var text = resolve(body)
+            if path == "/api/tasks", let status = Self.queryValue("status", query: request.url?.query) {
+                text = Self.tasks(text, status: status)
+            }
+            return (Data(text.utf8), response(request, 200))
         }
         if method == "GET", scenario == .signedOut {
             return (Data(#"{"detail":"Not authenticated."}"#.utf8), response(request, 401))
@@ -89,19 +93,55 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
 
     private static let open = ["/api/auth/methods"]
 
-    private func answer(key: String, path: String) -> String? {
+    /// What the signed-out preview offers, read from the fixture with no request.
+    func offeredMethods() -> AuthMethods {
+        let raw = resolve(PreviewFixtures.owner["/api/auth/methods"] ?? "")
+        return (try? JSONDecoder().decode(AuthMethods.self, from: Data(raw.utf8)))
+            ?? AuthMethods(passphrase: false, google: true, apple: true)
+    }
+
+    private func answer(key: String, path: String, query: String?) -> String? {
+        func pick(_ table: [String: String]) -> String? {
+            if let exact = table[key] ?? table[path] { return exact }
+            // A page adds limit, after, or before. The fixture is keyed by thread.
+            if path == "/api/chat/history", let id = Self.queryValue("thread_id", query: query) {
+                return table["/api/chat/history?thread_id=\(id)"]
+            }
+            return nil
+        }
         switch scenario {
         case .signedOut:
             return Self.open.contains(path) ? PreviewFixtures.owner[path] : nil
         case .owner:
-            return PreviewFixtures.owner[key] ?? PreviewFixtures.owner[path]
+            return pick(PreviewFixtures.owner)
         case .member:
-            return PreviewFixtures.member[key] ?? PreviewFixtures.member[path]
-                ?? PreviewFixtures.owner[key] ?? PreviewFixtures.owner[path]
+            return pick(PreviewFixtures.member) ?? pick(PreviewFixtures.owner)
         case .empty:
             return Self.empty[path] ?? (path == "/api/chat/history" ? Self.emptyHistory : nil)
-                ?? PreviewFixtures.owner[key] ?? PreviewFixtures.owner[path]
+                ?? pick(PreviewFixtures.owner)
         }
+    }
+
+    private static func queryValue(_ name: String, query: String?) -> String? {
+        guard let query else { return nil }
+        for piece in query.split(separator: "&") {
+            let parts = piece.split(separator: "=", maxSplits: 1).map(String.init)
+            if parts.count == 2, parts[0] == name {
+                return parts[1].removingPercentEncoding ?? parts[1]
+            }
+        }
+        return nil
+    }
+
+    /// Drops tasks the Open or Done tab did not ask for. The full fixture is
+    /// what a request with no status gets.
+    private static func tasks(_ json: String, status: String) -> String {
+        guard var root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let rows = root["tasks"] as? [[String: Any]] else { return json }
+        root["tasks"] = rows.filter { ($0["status"] as? String ?? "open") == status }
+        guard let data = try? JSONSerialization.data(withJSONObject: root),
+              let text = String(data: data, encoding: .utf8) else { return json }
+        return text
     }
 
     // MARK: Deletions

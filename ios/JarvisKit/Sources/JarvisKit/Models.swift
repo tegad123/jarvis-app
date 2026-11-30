@@ -60,6 +60,12 @@ public struct AuthMethods: Decodable, Equatable {
         self.apple = apple
     }
 
+    /// Sign in with Apple stays on the phone even when this answer left it
+    /// off. App Review expects it beside any other sign-in service.
+    public func showingApple() -> AuthMethods {
+        apple ? self : AuthMethods(passphrase: passphrase, google: google, apple: true)
+    }
+
     enum CodingKeys: String, CodingKey { case passphrase, google, apple }
 
     public init(from decoder: Decoder) throws {

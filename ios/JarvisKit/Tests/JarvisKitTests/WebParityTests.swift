@@ -749,6 +749,12 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(emptyThreads.threads.count, 1)
         let emptyHistory = try await empty.chatHistory(threadID: "direct-dana")
         XCTAssertTrue(emptyHistory.messages.isEmpty)
+        let paged = try await PreviewTransport.client(.owner).chatHistory(threadID: "direct-dana", limit: 60)
+        XCTAssertFalse(paged.messages.isEmpty, "a paged history request still hits the fixture")
+        let openTasks = try await PreviewTransport.client(.owner).tasksResponse(limit: 40, status: "open")
+        XCTAssertFalse(openTasks.tasks.contains { $0.status == "done" })
+        let memberGoogle = try await member.googleConnection()
+        XCTAssertEqual(memberGoogle.googleEmail, "omar@sample-brokerage.example")
         let emptyLeads = try await empty.leadsResponse()
         XCTAssertEqual(emptyLeads.today, JarvisFormat.dayString(Date()))
 
