@@ -12,7 +12,7 @@ struct InboxScreen: View {
     private var messages: [InboxMessage] { data?.messages ?? [] }
 
     private var subtitle: String {
-        guard let mailbox = data?.mailbox, !mailbox.isEmpty else { return "Mail sent to Jarvis" }
+        guard let mailbox = data?.mailbox, !mailbox.isEmpty else { return "Mail sent to Yamin" }
         let waiting = data?.waiting ?? 0
         return waiting > 0 ? "\(mailbox) · \(waiting) unread" : mailbox
     }
@@ -28,8 +28,8 @@ struct InboxScreen: View {
             if let data, data.needsConnect {
                 EmptyState(
                     icon: .inbox,
-                    text: data.notice ?? "Jarvis's mailbox is not connected, so this list is empty.",
-                    actionLabel: "Connect Jarvis's mailbox", actionPrimary: true,
+                    text: data.notice ?? "Yamin's mailbox is not connected, so this list is empty.",
+                    actionLabel: "Connect Yamin's mailbox", actionPrimary: true,
                     action: {
                         if let url = model.client.webURL("/api/google/assistant/connect/start") {
                             Platform.open(url)
@@ -38,11 +38,11 @@ struct InboxScreen: View {
             }
 
             if let data, data.status == "unavailable", problem == nil {
-                EmptyState(icon: .inbox, text: data.notice ?? "Jarvis could not read his inbox just now.")
+                EmptyState(icon: .inbox, text: data.notice ?? "Yamin could not read the inbox just now.")
             }
 
             if let data, data.status == "connected", messages.isEmpty, problem == nil {
-                EmptyState(icon: .inbox, text: "Nothing is in Jarvis's inbox.")
+                EmptyState(icon: .inbox, text: "Nothing is in Yamin's inbox.")
             }
 
             if !messages.isEmpty {
@@ -64,7 +64,7 @@ struct InboxScreen: View {
             data = try await model.client.inbox()
             problem = nil
         } catch {
-            problem = model.problem(for: error, message: "Jarvis could not read his inbox.")
+            problem = model.problem(for: error, message: "Yamin could not read the inbox.")
         }
     }
 }

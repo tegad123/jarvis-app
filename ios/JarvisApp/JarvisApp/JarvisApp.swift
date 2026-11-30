@@ -148,7 +148,7 @@ final class AppModel: ObservableObject {
             if error.isUnauthorized { return Self.googleFailed }
             return error.serverMessage ?? "Something went wrong. Try again."
         } catch {
-            return "Could not reach Jarvis."
+            return "Could not reach Yamin."
         }
     }
 
@@ -171,7 +171,7 @@ final class AppModel: ObservableObject {
         } catch is AppleSignInFailed {
             return Self.appleFailed
         } catch {
-            return "Could not reach Jarvis."
+            return "Could not reach Yamin."
         }
     }
 
@@ -229,7 +229,7 @@ final class AppModel: ObservableObject {
     /// because the sign-in screen is the message. (JarvisKit has by then
     /// dropped the session it was holding, and the copy in the Keychain.)
     func words(for error: Error, fallback: String) -> String? {
-        guard let known = error as? JarvisError else { return "Could not reach Jarvis." }
+        guard let known = error as? JarvisError else { return "Could not reach Yamin." }
         if known.isUnauthorized {
             session = nil
             return nil
@@ -266,7 +266,7 @@ final class AppModel: ObservableObject {
 
     static let appleFailed = "Apple sign-in did not finish. Check that this iPhone is signed in to an Apple Account, then try again."
 
-    static let googleFailed = "That Google account isn't on this Jarvis. Ask the owner to add your email, or try another account."
+    static let googleFailed = "That Google account isn't on this Yamin. Ask the owner to add your email, or try another account."
 
     private static let originKey = "jarvis.tenantOrigin"
     private static let consentKey = "jarvis.aiConsent"

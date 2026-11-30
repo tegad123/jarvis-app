@@ -531,13 +531,13 @@ class TeamDeletionBody(FreshSignIn):
     nonce: str = Field(..., min_length=10, max_length=80)
 
 
-def _deletion_origin_ok(request: Request) -> None:
+def _deletion_origin_ok(request: Request, header_value: str = "delete-tenant") -> None:
     """A browser on another site cannot ride the cookie. SameSite=lax already
     drops it on a cross-site POST; the header and Origin check are the rest.
     A native client sends no Origin, which is allowed."""
     from urllib.parse import urlparse
     header = (request.headers.get("x-jarvis-confirm") or "").strip()
-    if header != "delete-tenant":
+    if header != header_value:
         raise HTTPException(status_code=403, detail="Missing confirmation header. Nothing was deleted.")
     origin = request.headers.get("origin")
     if origin:
@@ -602,6 +602,72 @@ def post_tenant_deletion(body: TeamDeletionBody, request: Request, response: Res
         result["still_exists"].append(
             f"{missed} of {len(apple_links)} Apple sign-in links were not revoked at Apple. Each person "
             "can remove Jarvis on their iPhone: Settings, their name, Sign in with Apple.")
+    auth.clear_cookie(response)
+    result["confirmed_with"] = confirmed
+    return result
+
+
+class SelfDeletionBody(FreshSignIn):
+    confirm: str = Field(..., max_length=80)
+    nonce: str = Field(..., min_length=10, max_length=80)
+
+
+def _self_delete_caller(sess: dict) -> str:
+    """The signed-in person, when they are not an owner. An owner is told
+    to delete the team or transfer ownership. Nothing is changed."""
+    auth.require_person(sess)
+    caller = auth.person_of(sess)
+    if auth.role_of(sess) == "owner":
+        from app import self_delete  # noqa: PLC0415
+        raise HTTPException(status_code=403, detail=self_delete.OWNER_REFUSAL)
+    return caller
+
+
+@app.get("/api/account/self-deletion")
+def get_self_deletion(sess: dict = Depends(auth.current_session)):
+    """What deleting the caller's own account would remove. Does not delete anything."""
+    caller = _self_delete_caller(sess)
+    from app import self_delete  # noqa: PLC0415
+    try:
+        return self_delete.impact(caller)
+    except self_delete.SelfDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.post("/api/account/self-deletion/challenge")
+def post_self_deletion_challenge(request: Request, sess: dict = Depends(auth.current_session)):
+    """Mint a one-time nonce. Does not delete anything."""
+    caller = _self_delete_caller(sess)
+    _deletion_origin_ok(request, "delete-my-account")
+    from app import self_delete  # noqa: PLC0415
+    try:
+        return self_delete.issue_challenge(caller)
+    except self_delete.SelfDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.post("/api/account/self-deletion")
+def post_self_deletion(body: SelfDeletionBody, request: Request, response: Response,
+                       sess: dict = Depends(auth.current_session)):
+    """Permanently delete the caller's own account and personal data.
+
+    A non-owner, a fresh sign-in by them (Google or Apple), the typed phrase
+    ``delete my account``, and the one-time nonce. Leads, tasks, and channel
+    messages stay. An owner gets 403. Not the pending deactivation request.
+    """
+    caller = _self_delete_caller(sess)
+    _deletion_origin_ok(request, "delete-my-account")
+    from app import self_delete  # noqa: PLC0415
+    if body.pin is not None:
+        auth.refuse_pin("/api/account/self-deletion")
+    # The phrase first: a typo must not spend the sign-in that confirms it.
+    if body.confirm != self_delete.PHRASE:
+        raise HTTPException(status_code=422, detail="Type delete my account exactly. Nothing was deleted.")
+    confirmed = _fresh_signin(request, caller, reauth_mod.SELF_DELETION, body, "/api/account/self-deletion")
+    try:
+        result = self_delete.erase(caller, body.nonce, body.confirm)
+    except self_delete.SelfDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
     auth.clear_cookie(response)
     result["confirmed_with"] = confirmed
     return result

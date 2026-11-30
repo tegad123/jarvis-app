@@ -10,6 +10,8 @@ import Foundation
 /// word for it.
 public enum ConfirmationPurpose: String, Equatable, Sendable {
     case accountDeletion = "account-deletion"
+    /// The signed-in person, when they are not an owner.
+    case selfDeletion = "self-deletion"
     /// Owner only.
     case teamDeletion = "team-deletion"
 }

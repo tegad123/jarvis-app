@@ -851,7 +851,7 @@ public enum JarvisError: Error, Equatable {
 /// What Ask tells the person before a turn is dispatched. Matches
 /// app/model_proxy.py: the server posts the turn to Anthropic.
 public enum AIDisclosure {
-    public static let text = "Messages you send in Ask go to this Jarvis server, which sends them to Anthropic to write the reply. Saying yes here covers only those messages. It does not change reminders, imports, or other jobs the server already runs."
+    public static let text = "Messages you send in Ask go to this Yamin server, which sends them to Anthropic to write the reply. Saying yes here covers only those messages. It does not change reminders, imports, or other jobs the server already runs."
     public static let confirmPhrase = "request-account-deletion"
 }
 
@@ -908,6 +908,52 @@ public struct TeamDeletionReceipt: Decodable, Equatable {
         case signInBlocked = "sign_in_blocked"
         case stillExists = "still_exists"
         case confirmedWith = "confirmed_with"
+    }
+}
+
+public struct SelfDeletionImpact: Decodable, Equatable {
+    public var action: String
+    public var phrase: String
+    public var removes: [String]
+    public var notRemoved: [String]
+    public var nonce: String?
+    public var expiresIn: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case action, phrase, removes, nonce
+        case notRemoved = "not_removed"
+        case expiresIn = "expires_in"
+    }
+}
+
+public struct SelfDeletionReceipt: Decodable, Equatable {
+    public var ok: Bool
+    public var action: String
+    public var deleted: Bool
+    public var removed: [String]
+    public var stillExists: [String]
+    public var detail: String
+    public var apple: DeletionReceipt.AppleClosure?
+    public var confirmedWith: ConfirmedWith?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, action, deleted, removed, detail, apple
+        case stillExists = "still_exists"
+        case confirmedWith = "confirmed_with"
+    }
+}
+
+extension SelfDeletionReceipt {
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try box.decode(Bool.self, forKey: .ok)
+        action = try box.decode(String.self, forKey: .action)
+        deleted = try box.decode(Bool.self, forKey: .deleted)
+        removed = try box.decode([String].self, forKey: .removed)
+        stillExists = try box.decode([String].self, forKey: .stillExists)
+        detail = try box.decode(String.self, forKey: .detail)
+        apple = try box.decodeIfPresent(DeletionReceipt.AppleClosure.self, forKey: .apple)
+        confirmedWith = try? box.decode(ConfirmedWith.self, forKey: .confirmedWith)
     }
 }
 

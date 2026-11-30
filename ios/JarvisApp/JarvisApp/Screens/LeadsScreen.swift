@@ -317,7 +317,7 @@ struct LeadRow: View {
                 }
                 name
                 if lead.createdBy == "jarvis" {
-                    SparkGlyph(label: "Added by Jarvis")
+                    SparkGlyph(label: "Added by Yamin")
                 }
                 pipelineTag
                 statusTag
@@ -554,7 +554,7 @@ struct LeadSheet: View {
                 VStack(alignment: .leading, spacing: JM.Space.s2) {
                     Text("Next follow-up").jmText(.bodySm).foregroundStyle(Color.jmFgSecondary)
                     JMDateField(label: "Next follow-up", day: $next)
-                    Text("Leave blank and Jarvis picks it.").jmText(.caption).foregroundStyle(Color.jmFgSecondary)
+                    Text("Leave blank and Yamin picks it.").jmText(.caption).foregroundStyle(Color.jmFgSecondary)
                 }
             }
             JMButton(kind == "note" ? "Save note" : "Log contact", kind: .primary) {

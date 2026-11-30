@@ -163,12 +163,31 @@ def init() -> None:
 
             -- A request that sign-in be removed later. status stays 'pending'.
             -- Writing a row does not delete leads, tasks, or messages.
+            -- A person's own permanent deletion is account_erasures, below.
             CREATE TABLE IF NOT EXISTS deletion_requests (
                 request_id    TEXT PRIMARY KEY,
                 person_key    TEXT NOT NULL,
                 requested_by  TEXT NOT NULL,
                 requested_at  TEXT NOT NULL,
                 status        TEXT NOT NULL CHECK (status = 'pending')
+            );
+
+            -- One-time nonce for deleting one's own account. Consumed first.
+            CREATE TABLE IF NOT EXISTS self_deletion_challenges (
+                nonce        TEXT PRIMARY KEY,
+                person_key   TEXT NOT NULL,
+                expires_at   INTEGER NOT NULL,
+                consumed_at  TEXT
+            );
+
+            -- The ledger row written after a person's own account is removed.
+            -- The account row is gone, so this is what remains of the fact.
+            CREATE TABLE IF NOT EXISTS account_erasures (
+                erasure_id    TEXT PRIMARY KEY,
+                person_key    TEXT NOT NULL,
+                erased_at     TEXT NOT NULL,
+                removed       TEXT NOT NULL,
+                still_exists  TEXT NOT NULL
             );
             """
         )
@@ -439,6 +458,30 @@ def set_disabled(person_key: str, disabled: bool = True) -> Dict[str, Any]:
     conn.commit()
     write_team_file()
     return get(person_key)
+
+
+def erase_account(person_key: str) -> None:
+    """Remove the account row and the rows that exist only for that person.
+
+    An owner is refused here as well as at the route. Leads, tasks and
+    channel messages are not in this database. The team file is rewritten
+    so an invited person leaves the roster identity.py reads.
+    """
+    acct = get(person_key)
+    if acct is None:
+        raise AccountError(f"'{person_key}' has no account.")
+    if acct.get("role") == "owner":
+        raise AccountError("Refusing to delete an owner's account.")
+    conn = _ensure()
+    with conn:
+        conn.execute("DELETE FROM person_features WHERE person_key=?", (person_key,))
+        conn.execute("DELETE FROM team_people WHERE person_key=?", (person_key,))
+        conn.execute("DELETE FROM deletion_requests WHERE person_key=?", (person_key,))
+        conn.execute("DELETE FROM person_google WHERE person_key=?", (person_key,))
+        removed = conn.execute("DELETE FROM accounts WHERE person_key=?", (person_key,)).rowcount
+    if removed != 1:
+        raise AccountError("The account row was not removed.")
+    write_team_file()
 
 
 def request_deletion(person_key: str, requested_by: str) -> Dict[str, Any]:

@@ -138,7 +138,7 @@ final class ConfirmationTests: XCTestCase {
         XCTAssertTrue(client.hasSession)
         XCTAssertEqual(
             ConfirmWording.notThisJarvis,
-            "This Jarvis sent a confirmation page that is not its own. Nothing was opened and nothing was changed.")
+            "This server sent a confirmation page that is not its own. Nothing was opened and nothing was changed.")
     }
 
     func testTheServersRefusalToStartAConfirmationIsShownInItsWords() async throws {
@@ -386,15 +386,19 @@ final class ConfirmationTests: XCTestCase {
             ConfirmWording.explanation(.accountDeletion),
             "You sign in again to confirm it is you. Nothing is changed until you do. Once you have, your sign-in is turned off.")
         XCTAssertEqual(
+            ConfirmWording.explanation(.selfDeletion),
+            "You sign in again to confirm it is you. Nothing is changed until you do. Once you have, your account is deleted. The team’s leads, tasks, and channel messages stay.")
+        XCTAssertEqual(
             ConfirmWording.explanation(.teamDeletion),
             "You sign in again to confirm it is you. Nothing is changed until you do. Once you have, the team is deleted.")
         XCTAssertEqual(
             ConfirmWording.none,
-            "This Jarvis has no Google or Apple sign-in to confirm with, so this is not available.")
+            "This server has no Google or Apple sign-in to confirm with, so this is not available.")
         let shown = [
             ConfirmWording.google, ConfirmWording.apple, ConfirmWording.none, ConfirmWording.googleFailed,
             ConfirmWording.notThisJarvis,
-            ConfirmWording.explanation(.accountDeletion), ConfirmWording.explanation(.teamDeletion),
+            ConfirmWording.explanation(.accountDeletion), ConfirmWording.explanation(.selfDeletion),
+            ConfirmWording.explanation(.teamDeletion),
         ]
         for words in shown {
             XCTAssertFalse(words.lowercased().contains("pin"), words)
@@ -462,6 +466,28 @@ final class ConfirmationTests: XCTestCase {
         await refused(403) { _ = try await other.teamDeletionChallenge() }
         await refused(403) {
             _ = try await other.deleteTeam(google: proof, phrase: PreviewTransport.teamPhrase, nonce: PreviewTransport.teamNonce)
+        }
+
+        let memberDelete = PreviewTransport.client(.member)
+        let selfImpact = try await memberDelete.selfDeletionChallenge()
+        XCTAssertEqual(selfImpact.phrase, PreviewTransport.selfPhrase)
+        XCTAssertEqual(selfImpact.nonce, PreviewTransport.selfNonce)
+        XCTAssertFalse(selfImpact.removes.isEmpty)
+        await refused(422) {
+            _ = try await memberDelete.deleteOwnAccount(google: proof, phrase: "please", nonce: PreviewTransport.selfNonce)
+        }
+        let erased = try await memberDelete.deleteOwnAccount(
+            google: proof, phrase: PreviewTransport.selfPhrase, nonce: PreviewTransport.selfNonce)
+        XCTAssertEqual(erased.action, "account-deleted")
+        XCTAssertTrue(erased.deleted)
+        XCTAssertFalse(erased.stillExists.isEmpty)
+        XCTAssertFalse(memberDelete.hasSession)
+
+        let ownerSelf = PreviewTransport.client(.owner)
+        await refused(403) { _ = try await ownerSelf.selfDeletionChallenge() }
+        await refused(403) {
+            _ = try await ownerSelf.deleteOwnAccount(
+                google: proof, phrase: PreviewTransport.selfPhrase, nonce: PreviewTransport.selfNonce)
         }
 
         let signedOut = PreviewTransport.client(.signedOut)

@@ -258,7 +258,7 @@ struct TaskRow: View {
                     Tag("High")
                 }
                 if task.createdBy == "jarvis" {
-                    SparkGlyph(label: "Filed by Jarvis")
+                    SparkGlyph(label: "Filed by Yamin")
                 }
             }
             if let detail = task.detail, !detail.isEmpty {

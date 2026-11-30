@@ -44,11 +44,11 @@ struct ConnectScreen: View {
         ScrollView {
             VStack(spacing: JM.Space.s3) {
                 VStack(spacing: JM.Space.s2) {
-                    Text("Jarvis")
+                    Text("Yamin")
                         .jmText(.display)
                         .foregroundStyle(Color.jmFg)
                         .accessibilityAddTraits(.isHeader)
-                    Text("Enter your team’s Jarvis address to continue.")
+                    Text("Enter your team’s Yamin address to continue.")
                         .jmText(.bodySm)
                         .foregroundStyle(Color.jmFgSecondary)
                         .multilineTextAlignment(.center)
@@ -63,7 +63,7 @@ struct ConnectScreen: View {
                 .keyboardType(.URL)
                 .textContentType(.URL)
                 .submitLabel(.continue)
-                .accessibilityLabel("Jarvis address, starting with https")
+                .accessibilityLabel("Yamin address, starting with https")
 
                 JMButton("Continue", kind: .primary, wide: true, tall: true) {
                     model.saveOrigin()
@@ -74,7 +74,7 @@ struct ConnectScreen: View {
                     ErrorLine(status)
                 }
 
-                Text("This phone talks to one Jarvis at a time. Nothing is filled in for you.")
+                Text("This phone talks to one Yamin at a time. Nothing is filled in for you.")
                     .jmText(.caption)
                     .foregroundStyle(Color.jmFgSecondary)
                     .multilineTextAlignment(.center)

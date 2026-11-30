@@ -413,6 +413,47 @@ public final class JarvisClient {
         return receipt
     }
 
+    /// What permanently deleting this person's own account would remove, and
+    /// a one-time nonce. Does not delete anything. Owner sessions are refused.
+    public func selfDeletionChallenge() async throws -> SelfDeletionImpact {
+        let data = try await send(
+            method: "POST", path: "/api/account/self-deletion/challenge", body: Data("{}".utf8),
+            headers: ["X-Jarvis-Confirm": "delete-my-account"])
+        return try APIDecoding.decode(SelfDeletionImpact.self, from: data)
+    }
+
+    /// Deletes the signed-in person's own account and personal data, confirmed
+    /// with a fresh Google sign-in. `nonce` is from `selfDeletionChallenge()`.
+    /// Refuses a reply that does not say the account was deleted.
+    public func deleteOwnAccount(google proof: GoogleProof, phrase: String, nonce: String) async throws -> SelfDeletionReceipt {
+        try await deleteOwnAccount(body: ["confirm": phrase, "nonce": nonce, "google_proof": proof.proof])
+    }
+
+    /// The same deletion, confirmed with a fresh Apple sign-in.
+    public func deleteOwnAccount(
+        apple credential: AppleCredential, appleNonce: AppleNonce, phrase: String, nonce: String
+    ) async throws -> SelfDeletionReceipt {
+        try await deleteOwnAccount(body: [
+            "confirm": phrase,
+            "nonce": nonce,
+            "apple_identity_token": credential.identityToken,
+            "apple_nonce": appleNonce.nonce,
+        ])
+    }
+
+    private func deleteOwnAccount(body fields: [String: Any]) async throws -> SelfDeletionReceipt {
+        let body = try Self.json(fields)
+        let data = try await send(
+            method: "POST", path: "/api/account/self-deletion", body: body,
+            headers: ["X-Jarvis-Confirm": "delete-my-account"])
+        let receipt = try APIDecoding.decode(SelfDeletionReceipt.self, from: data)
+        if receipt.action != "account-deleted" || !receipt.deleted {
+            throw JarvisError.http(502, "The server did not confirm that this account was deleted.")
+        }
+        endSession()
+        return receipt
+    }
+
     /// Owner-only. Describes full team deletion and does not perform it.
     public func teamDeletionImpact() async throws -> TeamDeletionImpact {
         let data = try await send(method: "GET", path: "/api/account/tenant-deletion")
@@ -914,7 +955,9 @@ public final class JarvisClient {
     /// a second time after a token refresh: a proof and an Apple nonce work
     /// once, and the server counts every refused one.
     private static func confirmsWithAFreshSignIn(method: String, path: String) -> Bool {
-        method == "POST" && ["/api/account/deletion-request", "/api/account/tenant-deletion"].contains(path)
+        method == "POST" && [
+            "/api/account/deletion-request", "/api/account/self-deletion", "/api/account/tenant-deletion",
+        ].contains(path)
     }
 
     private func perform(

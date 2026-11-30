@@ -2,7 +2,7 @@
 
 Yamin is an AI admin assistant for real estate agents and their teams. It watches the tenant's Gmail and Google Calendar and turns routine admin work into tasks, calendar events, and drafts. This page is the product description for people considering the service and for reviewers of our Google API access.
 
-[Privacy policy](privacy.md) · [Terms of service](terms.md)
+[Privacy policy](privacy.md) · [Terms of service](terms.md) · [Support](support.md)
 
 ## Who it is for
 

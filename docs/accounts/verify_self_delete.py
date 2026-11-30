@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""A non-owner can permanently delete their own account. The team's records stay.
+
+Runs in a child process against temp SQLite files, the lead-tracker stubs and
+the app's own mock of Google. Never a live tenant. Prints one RESULT line.
+
+The request is confirmed the same way as the other deletions: a fresh Google
+sign-in (app/reauth.py) plus the typed phrase. An undated Google sign-in is
+accepted, as it is for closing a sign-in, and counted. Confirming with Apple
+is the same proof shape as docs/mobile/verify_apple_signin.py.
+
+Checks:
+- a wrong phrase, a missing header, no fresh sign-in, a made-up one, or a PIN
+  changes nothing
+- a spent nonce changes nothing
+- the only owner is refused and stays signed in
+- the person's own request deletes the account row and personal rows, and
+  records an erasure
+- the other person's lead and task are still there, and so is the channel
+  message the deleted person wrote
+- their private Ask line and synced iMessage are gone
+- Google will not sign them in again
+- an admin, who is not an owner, can delete their own account the same way
+"""
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+APP_ROOT = pathlib.Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location(
+    "verify_lead_tracker", APP_ROOT / "docs" / "leads" / "verify_lead_tracker.py")
+vlt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vlt)
+
+CHILD = r'''
+import json
+from fastapi.testclient import TestClient
+from app import accounts, imessage, leads_store, reauth, self_delete, tasks_store, threads
+import app.main as main
+import signin_mock as sm
+
+mail = lambda who: f"{who}@example.com"
+for key in ("dana", "priya", "omar", "maya"):
+    accounts.add(key)
+    accounts.set_email(key, mail(key))
+leads_store.create("Omar Lead", owner_person="omar", emit=False)
+leads_store.create("Maya Lead", owner_person="maya", emit=False)
+tasks_store.create("Omar task", created_by="jarvis")
+tasks_store.create("Maya task", created_by="jarvis")
+channel = threads.create_thread("Alder", creator="omar")
+threads.append_messages(channel["thread_id"], {
+    "role": "user", "content": "Omar channel note", "author": "omar"})
+direct = threads.ensure_direct("omar")
+threads.append_messages(direct["thread_id"], {
+    "role": "user", "content": "Omar private note", "author": "omar"})
+accounts._ensure().execute(
+    "INSERT INTO person_google (person_key, google_email, scopes, token_cipher, status, connected_at) "
+    "VALUES (?,?,?,?,?,?)",
+    ("omar", mail("omar"), "", b"cipher", "connected", "2026-01-01T00:00:00+00:00"))
+accounts._ensure().commit()
+imessage._db().execute(
+    "INSERT INTO imessages (person_key, guid, chat, sender, is_from_me, sent_at, text_cipher) "
+    "VALUES (?,?,?,?,?,?,?)",
+    ("omar", "g1", "chat", "sam", 1, "2026-01-01T00:00:00+00:00", b"secret"))
+imessage._db().commit()
+
+c = TestClient(main.app)
+PHRASE = "delete my account"
+HEADER = {"x-jarvis-confirm": "delete-my-account"}
+
+def login(who):
+    c.cookies.clear()
+    sm.google_signin(c, mail(who))
+    return sm.signed_in(c)
+
+def proof(who, auth_time=None):
+    return sm.google_confirm(
+        c, mail(who), reauth.SELF_DELETION, auth_time=auth_time, sheet=TestClient(main.app)).get("proof")
+
+def challenge():
+    return c.post("/api/account/self-deletion/challenge", headers=HEADER, json={})
+
+def ask(nonce, google_proof=None, confirm=PHRASE, headers=None, **body):
+    body = {"confirm": confirm, "nonce": nonce, **body}
+    if google_proof:
+        body["google_proof"] = google_proof
+    return c.post("/api/account/self-deletion", headers=HEADER if headers is None else headers, json=body)
+
+def counter(name):
+    row = threads._ensure().execute("SELECT value FROM counters WHERE name=?", (name,)).fetchone()
+    return int(row["value"]) if row else 0
+
+out = {}
+out["signed_in"] = login("omar")
+fresh = proof("omar")
+ch = challenge()
+out["challenge"] = [ch.status_code, (ch.json() or {}).get("phrase")]
+nonce = (ch.json() or {}).get("nonce") or ""
+out["no_header"] = ask(nonce, google_proof=fresh, headers={}).status_code
+out["bad_confirm"] = ask(nonce, google_proof=fresh, confirm="please").status_code
+out["no_proof"] = ask(nonce).status_code
+out["bad_proof"] = ask(nonce, google_proof="made-up-" + "x" * 24).status_code
+out["pin"] = ask(nonce, pin="abcd-1234-wxyz").status_code
+out["omar_still"] = accounts.get("omar") is not None and accounts.get("omar")["disabled"] == 0
+self_delete._consume(nonce, "omar")
+out["spent_nonce"] = ask(nonce, google_proof=fresh).status_code
+out["omar_after_spent"] = accounts.get("omar") is not None
+
+ch = challenge()
+nonce = ch.json()["nonce"]
+undated = proof("omar", auth_time="none")
+before = counter("account_self_deleted")
+r = ask(nonce, google_proof=undated)
+body = r.json()
+out["self"] = [r.status_code, body.get("deleted"), body.get("action"),
+               (body.get("detail") or "").startswith("Your account")]
+out["confirmed_with"] = body.get("confirmed_with")
+out["counter"] = counter("account_self_deleted") - before
+out["session_after"] = c.get("/api/session").status_code
+out["login_after"] = login("omar")
+out["account_gone"] = accounts.get("omar") is None
+out["google_row"] = accounts._ensure().execute(
+    "SELECT count(*) FROM person_google WHERE person_key='omar'").fetchone()[0]
+out["imessage"] = imessage._db().execute(
+    "SELECT count(*) FROM imessages WHERE person_key='omar'").fetchone()[0]
+out["private"] = threads._ensure().execute(
+    "SELECT count(*) FROM messages WHERE content='Omar private note'").fetchone()[0]
+out["channel_msg"] = threads._ensure().execute(
+    "SELECT count(*) FROM messages WHERE content='Omar channel note'").fetchone()[0]
+out["direct_thread"] = threads._ensure().execute(
+    "SELECT count(*) FROM threads WHERE direct_for='omar'").fetchone()[0]
+out["leads"] = sorted(row["name"] for row in leads_store.query())
+out["tasks"] = sorted(row["title"] for row in tasks_store.query())
+out["erasure"] = [row["person_key"] for row in accounts._ensure().execute(
+    "SELECT person_key FROM account_erasures")]
+out["host_file_named"] = any("settings file" in line for line in (body.get("still_exists") or []))
+out["maya_session"] = login("maya")
+
+login("dana")
+ch = challenge()
+out["sole_owner"] = [ch.status_code, accounts.get("dana") is not None, c.get("/api/session").status_code]
+
+login("priya")
+ch = challenge()
+r = ask(ch.json()["nonce"], google_proof=proof("priya", auth_time="none"))
+out["admin_self"] = [r.status_code, r.json().get("deleted"), accounts.get("priya") is None]
+out["leads_after"] = sorted(row["name"] for row in leads_store.query())
+out["tasks_after"] = sorted(row["title"] for row in tasks_store.query())
+out["maya_lead_owner"] = accounts.get("maya") is not None
+print("RESULT " + json.dumps(out))
+'''
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="verify-self-delete-") as tmp:
+        box = pathlib.Path(tmp)
+        shared = box / "skills" / "_shared"
+        shared.mkdir(parents=True)
+        for name, src in vlt.SHARED.items():
+            (shared / name).write_text(src)
+        (box / "hermes" / "state").mkdir(parents=True)
+        team = {"people": {
+            "dana": {"name": "Dana Owner", "display_name": "Dana", "roles": ["owner"]},
+            "priya": {"name": "Priya Admin", "display_name": "Priya", "roles": ["admin"]},
+            "omar": {"name": "Omar Agent", "display_name": "Omar", "roles": ["member"]},
+            "maya": {"name": "Maya Agent", "display_name": "Maya", "roles": ["member"]},
+        }}
+        (box / "identity.json").write_text(json.dumps(team))
+        (box / "runtime.json").write_text(json.dumps(
+            {"client": {"timezone": "America/Chicago", "slug": "lt"},
+             "skills": {"leads": {"source": "store"}}}))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("JARVIS_", "APP_", "ANTHROPIC", "HERMES_"))}
+        extra = os.environ.get("LT_PYTHONPATH", "")
+        env.update({
+            "APP_ROOT": str(APP_ROOT),
+            "PYTHONPATH": os.pathsep.join(x for x in (extra, str(APP_ROOT), str(APP_ROOT / "docs")) if x),
+            "HERMES_HOME": str(box / "hermes"),
+            "JARVIS_SKILLS_ROOT": str(box / "skills"),
+            "LT_RUNTIME": str(box / "runtime.json"),
+            "LT_IDENTITY": str(box / "identity.json"),
+            "JARVIS_LEADS_DB": str(box / "leads.db"),
+            "JARVIS_ACCOUNTS_DB": str(box / "accounts.db"),
+            "JARVIS_THREADS_DB": str(box / "threads.db"),
+            "JARVIS_TASKS_DB": str(box / "tasks.db"),
+            "JARVIS_ACTIVITY_FEED": str(box / "feed.jsonl"),
+            "JARVIS_TEAM_FILE": str(box / "hermes" / "state" / "team.json"),
+            "JARVIS_SWITCH_SENTINEL": "off",
+            "APP_SESSION_SECRET": "verify-self-delete-session-secret",
+            "APP_COOKIE_SECURE": "0",
+            "APP_PUBLIC_ORIGIN": "http://testserver",
+            "APP_GOOGLE_OAUTH_MOCK": "1",
+            "APP_TENANT_SLUG": "lt",
+            "APP_LOGIN_MAX_FAILURES": "1000",
+        })
+        proc = subprocess.run([sys.executable, "-c", CHILD], env=env, cwd=str(APP_ROOT),
+                              capture_output=True, text=True, timeout=180)
+    line = [ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")]
+    if not line:
+        print(proc.stdout[-2000:], proc.stderr[-3000:])
+        return 1
+    r = json.loads(line[-1][7:])
+    ok = []
+
+    def ck(name, cond, extra=""):
+        ok.append(bool(cond))
+        print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" ({extra})" if extra and not cond else ""))
+
+    ck("a person signs in with Google", r["signed_in"] == "omar", r["signed_in"])
+    ck("the challenge names the phrase and does not delete",
+       r["challenge"] == [200, "delete my account"] and r["omar_still"] is True, r["challenge"])
+    ck("a missing confirmation header changes nothing", r["no_header"] == 403 and r["omar_still"] is True, r["no_header"])
+    ck("a wrong phrase changes nothing", r["bad_confirm"] == 422 and r["omar_still"] is True, r["bad_confirm"])
+    ck("no fresh sign-in changes nothing", r["no_proof"] == 422 and r["omar_still"] is True, r["no_proof"])
+    ck("a made-up Google confirmation changes nothing",
+       r["bad_proof"] == 401 and r["omar_still"] is True, r["bad_proof"])
+    ck("a PIN is answered 410 and changes nothing", r["pin"] == 410 and r["omar_still"] is True, r["pin"])
+    ck("a spent nonce changes nothing", r["spent_nonce"] == 409 and r["omar_after_spent"] is True,
+       r["spent_nonce"])
+    ck("an undated Google sign-in deletes the account",
+       r["self"] == [200, True, "account-deleted", True], r["self"])
+    ck("the answer says Google confirmed it and did not check a sign-in time",
+       r["confirmed_with"] == {"by": "google", "sign_in_time_checked": False}, r["confirmed_with"])
+    ck("the erasure counter moved by one", r["counter"] == 1, r["counter"])
+    ck("the old session is refused and Google will not sign them in again",
+       r["session_after"] == 401 and r["login_after"] is None, [r["session_after"], r["login_after"]])
+    ck("the account row and personal Google token are gone",
+       r["account_gone"] is True and r["google_row"] == 0, [r["account_gone"], r["google_row"]])
+    ck("the private Ask line and the synced text are gone",
+       r["private"] == 0 and r["direct_thread"] == 0 and r["imessage"] == 0,
+       [r["private"], r["direct_thread"], r["imessage"]])
+    ck("the channel message they wrote is still there", r["channel_msg"] == 1, r["channel_msg"])
+    ck("both people's leads and tasks are still there",
+       r["leads"] == ["Maya Lead", "Omar Lead"] and r["tasks"] == ["Maya task", "Omar task"],
+       [r["leads"], r["tasks"]])
+    ck("an erasure row names the person", r["erasure"] == ["omar"], r["erasure"])
+    ck("a name left in the host settings file is said so", r["host_file_named"] is True)
+    ck("the other person can still sign in", r["maya_session"] == "maya", r["maya_session"])
+    ck("the only owner is refused and stays signed in",
+       r["sole_owner"] == [403, True, 200], r["sole_owner"])
+    ck("an admin can delete their own account",
+       r["admin_self"] == [200, True, True], r["admin_self"])
+    ck("after that, the same leads and tasks are still there",
+       r["leads_after"] == ["Maya Lead", "Omar Lead"] and r["tasks_after"] == ["Maya task", "Omar task"],
+       [r["leads_after"], r["tasks_after"]])
+    ck("the other member's account was not removed", r["maya_lead_owner"] is True)
+    print(f"\n{sum(ok)}/{len(ok)} passed")
+    return 0 if ok and all(ok) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

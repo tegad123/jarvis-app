@@ -64,7 +64,7 @@ struct ApprovalsScreen: View {
             items = try await model.client.approvals()
             problem = nil
         } catch {
-            problem = model.problem(for: error, message: "Jarvis could not read the approvals queue.")
+            problem = model.problem(for: error, message: "Yamin could not read the approvals queue.")
         }
     }
 

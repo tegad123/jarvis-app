@@ -230,7 +230,7 @@ struct ShellView: View {
             } else if threads == nil && threadsError == nil {
                 Color.jmBg
             } else {
-                Page(title: "Jarvis") {
+                Page(title: "Yamin") {
                     EmptyState(icon: .chat, text: threadsError ?? "Pick a conversation.")
                 }
             }
@@ -431,7 +431,7 @@ struct HomeView: View {
     private func content(_ layout: HomeLayout) -> some View {
         VStack(alignment: .leading, spacing: layout.gap) {
             HStack {
-                Text("Jarvis")
+                Text("Yamin")
                     .jmText(.heading)
                     .foregroundStyle(Color.jmFg)
                     .accessibilityAddTraits(.isHeader)
@@ -484,7 +484,7 @@ struct HomeView: View {
                                     channelRow(thread)
                                 }
                             } else if !anyChannel {
-                                note(loaded ? (error ?? "When a new deal starts, Jarvis opens a channel for it.") : "Loading…")
+                                note(loaded ? (error ?? "When a new deal starts, Yamin opens a channel for it.") : "Loading…")
                             }
                         }
                     }
@@ -700,7 +700,7 @@ struct ConversationRow: View {
         }
         let who: String
         if thread.previewRole == "assistant" {
-            who = "Jarvis: "
+            who = "Yamin: "
         } else if thread.previewRole == "user", thread.previewMine == true || thread.direct {
             who = "You: "
         } else if thread.previewRole == "user", let author = thread.previewAuthorName, !author.isEmpty {
@@ -731,9 +731,9 @@ struct ConversationRow: View {
                         Icon(.spark, size: 14)
                             .foregroundStyle(Color.jmFgSecondary)
                             .accessibilityHidden(false)
-                            .accessibilityLabel("Opened by Jarvis")
+                            .accessibilityLabel("Opened by Yamin")
                     }
-                    Text(thread.name)
+                    Text(ProductName.conversationTitle(thread.name, direct: thread.direct))
                         .jmText(.label, weight: unread ? .semibold : nil)
                         .foregroundStyle(Color.jmFg)
                         .lineLimit(1)

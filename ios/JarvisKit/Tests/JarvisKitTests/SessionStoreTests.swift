@@ -46,7 +46,7 @@ private final class SessionServer: HTTPTransport {
             }
         case "/api/app/signout":
             break
-        case "/api/account/deletion-request", "/api/account/tenant-deletion":
+        case "/api/account/deletion-request", "/api/account/self-deletion", "/api/account/tenant-deletion":
             status = 401
             if !signed || !honours {
                 body = #"{"detail":"Not authenticated."}"#
@@ -437,6 +437,13 @@ final class SessionStoreTests: XCTestCase {
         await refused(SessionServer.wrongApple) {
             _ = try await client.deleteTeam(apple: apple, appleNonce: AppleNonce(nonce: "n2"), phrase: "delete team", nonce: "n")
         }
+        await refused(SessionServer.spentProof) {
+            _ = try await client.deleteOwnAccount(google: proof, phrase: "delete my account", nonce: "n")
+        }
+        await refused(SessionServer.wrongApple) {
+            _ = try await client.deleteOwnAccount(
+                apple: apple, appleNonce: AppleNonce(nonce: "n3"), phrase: "delete my account", nonce: "n")
+        }
 
         XCTAssertEqual(store.saved, saved)
         XCTAssertEqual(store.clears, 0)
@@ -447,6 +454,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(Array(server.paths().dropFirst()), [
             "/api/account/deletion-request", "/api/account/deletion-request",
             "/api/account/tenant-deletion", "/api/account/tenant-deletion",
+            "/api/account/self-deletion", "/api/account/self-deletion",
         ])
         _ = try await client.leads()
         XCTAssertEqual(server.last.value(forHTTPHeaderField: "Authorization"), "Bearer ja1.first")

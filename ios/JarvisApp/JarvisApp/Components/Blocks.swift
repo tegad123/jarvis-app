@@ -94,7 +94,7 @@ struct LoadingLine: View {
 struct EmptyState: View {
     var icon: JarvisIcon? = .inbox
     var title: String?
-    var text = "Jarvis is watching. Nothing needs you right now."
+    var text = "Yamin is watching. Nothing needs you right now."
     var actionLabel: String?
     var actionPrimary = false
     var action: () -> Void = {}
@@ -156,7 +156,7 @@ struct ErrorState: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if stale {
-                Text("What you see is the last thing Jarvis loaded. It may be out of date.")
+                Text("What you see is the last thing Yamin loaded. It may be out of date.")
                     .jmText(.bodySm)
                     .foregroundStyle(Color.jmFgSecondary)
                     .fixedSize(horizontal: false, vertical: true)

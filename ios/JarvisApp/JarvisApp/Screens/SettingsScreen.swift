@@ -96,7 +96,7 @@ struct SettingsScreen: View {
             if next.status != "disconnected" { phase = .idle }
         } catch {
             problem = model.problem(
-                for: error, message: "Jarvis could not read the Google connection.",
+                for: error, message: "Yamin could not read the Google connection.",
                 offline: "Something went wrong loading Settings.")
         }
     }
@@ -144,7 +144,7 @@ private struct WebsiteLoginsSection: View {
             if enabled {
                 SettingsSection(
                     title: "Website logins",
-                    description: "Jarvis signs in with these when you approve a task on that site. It never sees the password: the browser types it into the site’s own sign-in form.",
+                    description: "Yamin signs in with these when you approve a task on that site. It never sees the password: the browser types it into the site’s own sign-in form.",
                     rows: logins.map { login in
                         let used = (login.lastUsedAt ?? "").isEmpty
                             ? " · not used yet" : " · last used \(JarvisTime.relative(login.lastUsedAt))"
@@ -231,7 +231,7 @@ private struct MacMessagesSection: View {
                 let reminder = status.reminder.flatMap { $0.enabled && !devices.isEmpty ? $0 : nil }
                 SettingsSection(
                     title: "iMessage",
-                    description: "A small helper on your Mac lets Jarvis read your texts from the last \(status.retentionDays ?? 0) days. Reading only: Jarvis can’t send a text. Disconnecting deletes everything it synced.",
+                    description: "A small helper on your Mac lets Yamin read your texts from the last \(status.retentionDays ?? 0) days. Reading only: Yamin can’t send a text. Disconnecting deletes everything it synced.",
                     status: SettingsWording.macStatus(devices),
                     rows: devices.map { device in
                         SettingsRow(
@@ -359,9 +359,9 @@ private struct ReplyReminderNote: View {
         let when = SettingsWording.listLabel((reminder.timesLocal ?? []).map(SettingsWording.clockLabel))
         if reminder.sendOn != true { return "Reply reminders are paused: sending is switched off for you." }
         guard let to = reminder.to, !to.isEmpty else {
-            return "Connect your Google account above and Jarvis will email you at \(when) with the texts still waiting for your reply."
+            return "Connect your Google account above and Yamin will email you at \(when) with the texts still waiting for your reply."
         }
-        return "At \(when), Jarvis emails \(to) the texts still waiting for your reply."
+        return "At \(when), Yamin emails \(to) the texts still waiting for your reply."
     }
 
     var body: some View {
@@ -473,7 +473,7 @@ private struct TeamSection: View {
     @State private var notice: String?
 
     private static let description =
-        "Invite people by email. They sign in with Google using that address. Switch a feature off for one person and both the app and Jarvis stop offering it to them."
+        "Invite people by email. They sign in with Google using that address. Switch a feature off for one person and both the app and Yamin stop offering it to them."
 
     private var owner: Bool { model.role == "owner" }
 
@@ -682,8 +682,8 @@ private struct ChannelsSection: View {
     private static let choices = [
         Choice(
             id: "mention", label: "Only when someone types @jarvis",
-            detail: "People talk to each other; Jarvis joins in when it’s called."),
-        Choice(id: "every", label: "Every message", detail: "Jarvis answers everything anyone writes in a channel."),
+            detail: "People talk to each other; Yamin joins in when it’s called."),
+        Choice(id: "every", label: "Every message", detail: "Yamin answers everything anyone writes in a channel."),
     ]
 
     var body: some View {
@@ -692,7 +692,7 @@ private struct ChannelsSection: View {
                 let locked = busy || settings.canChange != true
                 SettingsSection(
                     title: "Channels",
-                    description: "When Jarvis answers in a team channel. Your own Ask Jarvis line always answers.",
+                    description: "When Yamin answers in a team channel. Your own Ask Yamin line always answers.",
                     error: error,
                     content: {
                         VStack(spacing: JM.Space.s2) {

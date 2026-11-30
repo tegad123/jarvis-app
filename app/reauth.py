@@ -30,10 +30,11 @@ HOW RECENT THE SIGN-IN IS
     - Google sent auth_time. It must be within MAX_AGE_SECONDS. A Google
       session left signed in is refused (google_reauth_stale).
     - Google sent none. The proof is marked undated. An undated proof closes a
-      person's own sign-in, which an owner or admin can turn back on, and each
-      one is counted (google_reauth_undated_accepted) and logged. It never
-      deletes a team: that is refused (google_reauth_undated_refused) and the
-      owner confirms with Apple instead.
+      person's own sign-in, and deletes that person's own account, and each
+      one is counted (google_reauth_undated_accepted) and logged. The phone
+      opens that sheet with no Google cookies, so the person signs in from
+      nothing. It never deletes a team: that is refused
+      (google_reauth_undated_refused) and the owner confirms with Apple instead.
 
     The iPhone app opens the sheet as a private session, with no Google
     cookies, so the person signs in to Google from nothing. That is the
@@ -63,10 +64,14 @@ from . import accounts, auth, config
 log = logging.getLogger("jarvis.reauth")
 
 ACCOUNT_DELETION = "account-deletion"
+SELF_DELETION = "self-deletion"
 TEAM_DELETION = "team-deletion"
-PURPOSES = (ACCOUNT_DELETION, TEAM_DELETION)
+PURPOSES = (ACCOUNT_DELETION, SELF_DELETION, TEAM_DELETION)
 # What an undated proof may confirm. Anything not listed needs auth_time.
-UNDATED_ALLOWED = (ACCOUNT_DELETION,)
+# Closing a sign-in and deleting one's own account both run from the phone's
+# private sheet, which signs in to Google from nothing. Deleting a team does
+# not: an undated proof is refused for that.
+UNDATED_ALLOWED = (ACCOUNT_DELETION, SELF_DELETION,)
 
 TICKET_SECONDS = 120
 PROOF_SECONDS = 300
@@ -236,9 +241,15 @@ def post_confirm_start(body: ConfirmStartBody, request: Request, sess: dict = De
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                             detail="Too many failed attempts. Try again shortly.")
     if body.purpose not in PURPOSES:
-        raise HTTPException(status_code=422, detail="purpose must be account-deletion or team-deletion.")
+        raise HTTPException(
+            status_code=422,
+            detail="purpose must be account-deletion, self-deletion, or team-deletion.",
+        )
     if body.purpose == TEAM_DELETION:
         auth.require_owner(sess)
+    if body.purpose == SELF_DELETION and auth.role_of(sess) == "owner":
+        from . import self_delete  # noqa: PLC0415
+        raise HTTPException(status_code=403, detail=self_delete.OWNER_REFUSAL)
     if not google_oauth.offered():
         raise HTTPException(status_code=404, detail="This team does not sign in with Google. Confirm with Apple.")
     target = body.redirect or (_redirects()[0] if _redirects() else "")

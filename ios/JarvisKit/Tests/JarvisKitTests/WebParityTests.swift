@@ -149,7 +149,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertFalse(LeadDates.isDue(next: "2026-08-10", today: "2026-08-16", status: "Not Interested"))
         XCTAssertEqual(
             LeadDates.firstFollowUp(LeadCadence(hot: 1, warm: 2, other: 5)),
-            "Jarvis sets the first follow-up: tomorrow if hot, in two days if warm, otherwise in 5 days.")
+            "Yamin sets the first follow-up: tomorrow if hot, in two days if warm, otherwise in 5 days.")
     }
 
     func testCyclesAndSmallWords() {
@@ -165,7 +165,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertTrue(LeadWording.statusCycle.contains("Dead? (confirm)"))
         XCTAssertEqual(Wording.initials("Dana Whitfield"), "DW")
         XCTAssertEqual(Wording.initials("priya"), "P")
-        XCTAssertEqual(Wording.initials(""), "J")
+        XCTAssertEqual(Wording.initials(""), "Y")
         XCTAssertEqual(Wording.humanSize(300), "1 KB")
         XCTAssertEqual(Wording.humanSize(1_572_864), "1.5 MB")
         XCTAssertEqual(SettingsWording.clockLabel("09:00"), "9 AM")

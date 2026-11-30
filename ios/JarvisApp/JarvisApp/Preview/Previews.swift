@@ -177,6 +177,10 @@ let previewPeople = [
     Stage { ShellView(route: .nav(.settings)) }
 }
 
+#Preview("19m Settings, member") {
+    Stage(.member) { ShellView(route: .nav(.settings)) }
+}
+
 #Preview("22 Leads, light") {
     Stage(light: true) { ShellView(route: .nav(.leads)) }
 }
@@ -228,7 +232,7 @@ let previewPeople = [
                     Tag("Needs you", tone: .action)
                 }
                 PairingCode(code: "4821-9037", expires: "3:40 PM")
-                ErrorState(message: "Jarvis could not read the feed.", detail: "HTTP 503", onRetry: {})
+                ErrorState(message: "Yamin could not read the feed.", detail: "HTTP 503", onRetry: {})
                 EmptyState()
                 LoadingLine()
             }

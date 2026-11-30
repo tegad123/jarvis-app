@@ -43,7 +43,7 @@ struct SignInScreen: View {
     private var column: some View {
         VStack(spacing: JM.Space.s3) {
             VStack(spacing: JM.Space.s2) {
-                Text("Jarvis")
+                Text("Yamin")
                     .jmText(.display)
                     .foregroundStyle(Color.jmFg)
                     .accessibilityAddTraits(.isHeader)

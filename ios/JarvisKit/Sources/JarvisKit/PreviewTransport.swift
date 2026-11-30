@@ -109,6 +109,8 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
     /// The phrase and nonce the stubbed team deletion asks for.
     static let teamPhrase = "delete whitfield"
     static let teamNonce = "preview-nonce-0001"
+    static let selfPhrase = "delete my account"
+    static let selfNonce = "preview-self-nonce"
 
     /// Answers the two deletions, and the two calls that prepare them, in
     /// the server's words (app/main.py, app/reauth.py, app/tenant_delete.py),
@@ -119,6 +121,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
     private func deletionAnswer(_ request: URLRequest, path: String) -> (Int, String)? {
         let paths = [
             "/api/account/confirm/google", "/api/account/deletion-request",
+            "/api/account/self-deletion/challenge", "/api/account/self-deletion",
             "/api/account/tenant-deletion/challenge", "/api/account/tenant-deletion",
         ]
         guard paths.contains(path) else { return nil }
@@ -142,9 +145,12 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         switch path {
         case "/api/account/confirm/google":
             guard let purpose = ConfirmationPurpose(rawValue: text("purpose")) else {
-                return refuse(422, "purpose must be account-deletion or team-deletion.")
+                return refuse(422, "purpose must be account-deletion, self-deletion, or team-deletion.")
             }
             if purpose == .teamDeletion && !owner { return ownerOnly }
+            if purpose == .selfDeletion && owner {
+                return refuse(403, "You own this team, so deleting only your account is refused. Nothing was deleted.")
+            }
             let host = request.url?.host ?? "jarvis.example"
             return (200, #"{"start_url":"https://\#(host)\#(GoogleConfirmation.path)?ticket=preview-ticket","expires_in":120}"#)
         case "/api/account/deletion-request":
@@ -154,6 +160,24 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             guard let confirmed else { return unconfirmed }
             let person = Self.session(scenario)?.personKey ?? "dana"
             return (200, #"{"ok":true,"deleted":false,"deactivated":true,"deletion":"pending","person_key":"\#(person)","request_id":"adr_preview","apple":null,"confirmed_with":\#(confirmed),"detail":"Sign-in is turned off and a deletion request is recorded. Leads, tasks, and messages were not deleted."}"#)
+        case "/api/account/self-deletion/challenge":
+            if owner {
+                return refuse(403, "You own this team, so deleting only your account is refused. Nothing was deleted.")
+            }
+            return (200, Self.selfDeletion)
+        case "/api/account/self-deletion":
+            if owner {
+                return refuse(403, "You own this team, so deleting only your account is refused. Nothing was deleted.")
+            }
+            if request.value(forHTTPHeaderField: "X-Jarvis-Confirm") != "delete-my-account" {
+                return refuse(403, "Missing confirmation header. Nothing was deleted.")
+            }
+            if text("confirm") != Self.selfPhrase { return refuse(422, "Type delete my account exactly. Nothing was deleted.") }
+            guard let confirmed else { return unconfirmed }
+            if text("nonce") != Self.selfNonce {
+                return refuse(409, "That confirmation has already been used or has expired. Nothing was deleted.")
+            }
+            return (200, #"{"ok":true,"action":"account-deleted","deleted":true,"removed":["account","ask_line"],"still_exists":["Leads, tasks, and channel messages stay with the team, including ones you wrote."],"apple":null,"confirmed_with":\#(confirmed),"detail":"Your account and the personal data stored for you on this team were deleted. Leads, tasks, and channel messages were not deleted."}"#)
         case "/api/account/tenant-deletion/challenge":
             return owner ? (200, Self.teamDeletion) : ownerOnly
         default:
@@ -169,6 +193,8 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             return (200, #"{"ok":true,"action":"team-deleted","deleted_local":true,"sign_in_blocked":true,"removed":["accounts","leads","tasks","threads"],"still_exists":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","A closure marker stays so sign-in remains off. It has no leads or messages."],"confirmed_with":\#(confirmed),"detail":"This team's records stored by this Jarvis were deleted, and sign-in is off. The list of what still exists is in still_exists. This is not a deletion of the Gmail mailbox, backups, or another tenant."}"#)
         }
     }
+
+    private static let selfDeletion = #"{"action":"delete-my-account","phrase":"\#(selfPhrase)","removes":["Your sign-in on this team","Your Apple link and this app's copy of your own Google connection","Saved website logins, the browser profile, and synced iMessages","Your private Ask conversation and the files attached to it","This phone's saved sign-in for this team"],"not_removed":["Leads, tasks, and channel messages stay with the team, including ones you wrote.","The team's shared Google mailbox is not disconnected.","Prompts already sent to the language-model provider are not deleted."],"nonce":"\#(selfNonce)","expires_in":600}"#
 
     private static let teamDeletion = #"{"action":"delete-team","slug":"whitfield","phrase":"\#(teamPhrase)","removes":["Every person's sign-in on this team","Leads, contact history, and the import send log stored here","Tasks and digest records stored here","Channels, messages, and files stored for this team","This app's copies of Google tokens, saved site logins, and iMessage text","The activity feed and follow-up schedules stored here"],"not_removed":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","Backups, host environment files, and prompts already sent to Anthropic are not deleted by this action.","A closure marker stays so sign-in remains off. It has no leads or messages."],"nonce":"\#(teamNonce)","expires_in":600}"#
 

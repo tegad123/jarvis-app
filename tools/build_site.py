@@ -14,12 +14,14 @@ PAGES = (
     ("index.md", "index.html"),
     ("privacy.md", "privacy.html"),
     ("terms.md", "terms.html"),
+    ("support.md", "support.html"),
 )
 
 INTERNAL = {
     "index.md": "/",
     "privacy.md": "/privacy",
     "terms.md": "/terms",
+    "support.md": "/support",
 }
 
 LEFTOVER_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")

@@ -1,7 +1,7 @@
 import SwiftUI
 import JarvisKit
 
-/// Activity: today's summary and what Jarvis has done, newest first.
+/// Activity: today's summary and what Yamin has done, newest first.
 /// Follows frontend/src/screens/Feed.tsx.
 struct ActivityScreen: View {
     @EnvironmentObject private var model: AppModel
@@ -54,7 +54,7 @@ struct ActivityScreen: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, JM.Space.s8)
             } else if visible.isEmpty && problem == nil {
-                EmptyState(icon: .activity, text: "Jarvis is watching. Nothing needs you right now.")
+                EmptyState(icon: .activity, text: "Yamin is watching. Nothing needs you right now.")
             } else {
                 JMList(items: visible.numbered, plain: true) { row in
                     ActivityRow(event: row.value)
@@ -81,8 +81,8 @@ struct ActivityScreen: View {
             _ = try? await today
             // What is already on screen stays there.
             problem = model.problem(
-                for: error, message: "Jarvis could not read the activity feed.",
-                offline: "Can't reach Jarvis right now.")
+                for: error, message: "Yamin could not read the activity feed.",
+                offline: "Can't reach Yamin right now.")
             return
         }
         do {

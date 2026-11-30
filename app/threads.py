@@ -13,9 +13,11 @@ is the entire point of this change, and it is already the local precedent —
 task-manager/data/tasks.db and _shared/thread_registry.py are both SQLite.
 WAL mode so a read during a write does not block.
 
-NEVER HARD-DELETE. There is no DELETE statement anywhere in this module, by
-design. Archiving sets a flag; messages are never removed. A conversation the
-user archived is still a record of what the assistant was asked to do.
+NEVER HARD-DELETE in ordinary use. Archiving sets a flag; channel messages
+are not removed. A conversation the user archived is still a record of what
+the assistant was asked to do. Two deletes are deliberate and named:
+remove_member drops a permission row, and erase_personal drops one person's
+private Ask line when they delete their own account. Both log.
 """
 
 import logging
@@ -711,6 +713,65 @@ def add_member(thread_id: str, person_key: str, added_by: Optional[str] = None) 
         if added:
             _set_read(conn, thread_id, person_key)
     return {"thread_id": thread_id, "person_key": person_key, "members": members(thread_id)}
+
+
+def erase_personal(person_key: str) -> Dict[str, Any]:
+    """Delete this person's private Ask line. Account erasure only.
+
+    Channel messages they wrote stay: those belong to the team. Membership
+    rows are permissions and go, the same as remove_member. This is the one
+    place message rows are deleted. It logs and counts every time it runs.
+    """
+    if not person_key:
+        return {"direct_thread": None, "direct_messages": 0, "attachments": 0, "memberships": 0}
+    conn = _ensure()
+    row = conn.execute(
+        "SELECT thread_id FROM threads WHERE direct_for = ?", (person_key,)
+    ).fetchone()
+    thread_id = row["thread_id"] if row else None
+    messages = attachments_n = 0
+    paths: List[str] = []
+    with conn:
+        if thread_id:
+            paths = [r["path"] for r in conn.execute(
+                "SELECT path FROM attachments WHERE thread_id = ?", (thread_id,))]
+            attachments_n = conn.execute(
+                "DELETE FROM attachments WHERE thread_id = ?", (thread_id,)
+            ).rowcount
+            messages = conn.execute(
+                "DELETE FROM messages WHERE thread_id = ?", (thread_id,)
+            ).rowcount
+            conn.execute("DELETE FROM thread_reads WHERE thread_id = ?", (thread_id,))
+            conn.execute(
+                "DELETE FROM threads WHERE thread_id = ? AND direct_for = ?",
+                (thread_id, person_key),
+            )
+        memberships = conn.execute(
+            "DELETE FROM thread_members WHERE person_key = ?", (person_key,)
+        ).rowcount
+        conn.execute("DELETE FROM thread_reads WHERE person_key = ?", (person_key,))
+    for path in paths:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            log.error("threads: could not remove an attachment file for %s", person_key)
+    if thread_id:
+        try:
+            from . import attachments as attachments_mod  # noqa: PLC0415
+            attachments_mod.erase_thread_dir(thread_id)
+        except Exception:
+            log.error("threads: could not remove the Ask attachment folder for %s", person_key)
+    bump_counter("account_self_direct_erased")
+    log.warning(
+        "threads: erased personal line for %s (thread=%s messages=%s attachments=%s memberships=%s)",
+        person_key, thread_id or "-", messages, attachments_n, memberships,
+    )
+    return {
+        "direct_thread": thread_id,
+        "direct_messages": messages,
+        "attachments": attachments_n,
+        "memberships": memberships,
+    }
 
 
 def remove_member(thread_id: str, person_key: str) -> Dict[str, Any]:

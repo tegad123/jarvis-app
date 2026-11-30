@@ -237,6 +237,25 @@ def refresh_tokens(device_id: str, refresh: str) -> Dict[str, Any]:
     return _tokens(row["person_key"], acct["role"], device_id, new)
 
 
+def revoke_person(person_key: str, by: str) -> int:
+    """End every phone signed in as this person, and drop unused handoffs.
+    Account erasure calls this. A later refresh is refused because the row
+    is revoked, and because the account row is gone."""
+    conn = _db()
+    now = _now().isoformat()
+    cur = conn.execute(
+        "UPDATE app_devices SET revoked_at = ?, revoked_by = ? "
+        "WHERE person_key = ? AND revoked_at IS NULL",
+        (now, by, person_key),
+    )
+    conn.execute("DELETE FROM app_handoffs WHERE person_key = ?", (person_key,))
+    conn.commit()
+    if cur.rowcount:
+        _bump("app_devices_revoked_for_erasure")
+        log.warning("devices: revoked %s phone(s) for %s", cur.rowcount, person_key)
+    return cur.rowcount
+
+
 def revoke(device_id: str, by: str) -> bool:
     conn = _db()
     row = conn.execute("SELECT person_key, name FROM app_devices WHERE device_id = ?", (device_id,)).fetchone()

@@ -105,12 +105,14 @@ struct ChatScreen: View {
                 let hint = (person.title ?? "").isEmpty ? nil : person.title
                 return Mentionable(id: member.personKey, name: person.name, hint: hint)
             }
-        return [Mentionable(id: "jarvis", name: "jarvis", hint: "Ask Jarvis")] + others
+        return [Mentionable(id: "jarvis", name: "jarvis", hint: "Ask Yamin")] + others
     }
 
+    private var title: String { ProductName.conversationTitle(thread.name, direct: thread.direct) }
+
     private var placeholder: String {
-        if !channel { return "Ask Jarvis…" }
-        return jarvisReplies == "mention" ? "Message \(thread.name) · @jarvis to ask Jarvis" : "Message \(thread.name)"
+        if !channel { return "Ask Yamin…" }
+        return jarvisReplies == "mention" ? "Message \(title) · @jarvis to ask Yamin" : "Message \(title)"
     }
 
     var body: some View {
@@ -121,7 +123,7 @@ struct ChatScreen: View {
                 Composer(
                     text: $draft,
                     placeholder: placeholder,
-                    label: channel ? "Message \(thread.name)" : "Message Jarvis",
+                    label: channel ? "Message \(title)" : "Message Yamin",
                     attachments: pending,
                     uploading: uploading,
                     streaming: streaming,
@@ -193,7 +195,7 @@ struct ChatScreen: View {
     private var header: some View {
         HStack(spacing: JM.Space.s2) {
             BackButton(label: "Back to conversations")
-            Text(thread.name)
+            Text(title)
                 .jmText(.heading)
                 .foregroundStyle(Color.jmFg)
                 .lineLimit(1)
@@ -290,14 +292,14 @@ struct ChatScreen: View {
                 action: { membersOpen = true })
         } else if messages.isEmpty && !streaming && channel {
             VStack(alignment: .leading, spacing: JM.Space.s2) {
-                Text("This is the start of \(thread.name).")
+                Text("This is the start of \(title).")
                     .jmText(.title)
                     .foregroundStyle(Color.jmFg)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(
                     "Everyone in this channel reads what is written here. "
                         + (jarvisReplies == "mention"
-                            ? "Type @jarvis when you want Jarvis to answer." : "Jarvis answers every message here.")
+                            ? "Type @jarvis when you want Yamin to answer." : "Yamin answers every message here.")
                 )
                 .jmText(.body)
                 .foregroundStyle(Color.jmFgSecondary)
@@ -306,7 +308,7 @@ struct ChatScreen: View {
             .padding(.vertical, JM.Space.s8)
         } else if messages.isEmpty && !streaming {
             VStack(alignment: .leading, spacing: JM.Space.s4) {
-                Text("Ask Jarvis anything about your leads, email, or schedule.")
+                Text("Ask Yamin anything about your leads, email, or schedule.")
                     .jmText(.title)
                     .foregroundStyle(Color.jmFg)
                     .fixedSize(horizontal: false, vertical: true)
@@ -333,7 +335,7 @@ struct ChatScreen: View {
                             text: message.content,
                             partial: message.partial == true || wasStopped,
                             partialLabel: wasStopped ? "You stopped this answer." : nil,
-                            from: channel ? "Jarvis" : nil,
+                            from: channel ? "Yamin" : nil,
                             width: width)
                         SavedActions(saved: message.actions ?? [], live: index == last ? chatActions : [])
                     } else {
@@ -362,8 +364,8 @@ struct ChatScreen: View {
             if channel && !streaming && !answering.isEmpty {
                 MessageBubble(
                     mine: false, typing: true,
-                    typingLabel: "Jarvis is answering \(answering.joined(separator: " and "))",
-                    from: "Jarvis", width: width)
+                    typingLabel: "Yamin is answering \(answering.joined(separator: " and "))",
+                    from: "Yamin", width: width)
             }
         }
     }
@@ -617,7 +619,7 @@ struct ChatScreen: View {
                 }
             } else {
                 settle(.error)
-                self.error = "Can't reach Jarvis right now."
+                self.error = "Can't reach Yamin right now."
                 restore(message, sending)
             }
         }
@@ -746,7 +748,7 @@ struct MessageBubble: View {
                     .padding(.horizontal, JM.Space.s4)
                     .frame(minHeight: 46)
                     .background(Color.jmPanel, in: shape)
-                    .accessibilityLabel(typingLabel ?? "Jarvis is thinking")
+                    .accessibilityLabel(typingLabel ?? "Yamin is thinking")
             } else if let text, !text.isEmpty {
                 Group {
                     if let words = chipped(text) {
