@@ -8,6 +8,7 @@ import JarvisKit
 struct SettingsScreen: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.jmMenu) private var menu
 
     @State private var connection: GoogleConnection?
     @State private var problem: LoadProblem?
@@ -26,14 +27,61 @@ struct SettingsScreen: View {
         return [SettingsRow(id: "mailbox", title: mailbox, detail: SettingsWording.googleStatus(connection, phase: phase).time)]
     }
 
+    private var profileEmail: String {
+        connection?.googleEmail ?? ""
+    }
+
+    private var profileRole: String {
+        let role = Roles.label(model.role)
+        return role.isEmpty ? "" : role
+    }
+
     var body: some View {
         let role = model.role
         let manager = Roles.canManageTeam(role)
-        Page(
-            title: "Settings",
-            subtitle: "Your own accounts. Your assistant uses them for you; nobody else on the team can."
-        ) {
-            CardColumn(spacing: JM.Space.s5) {
+        VStack(spacing: 0) {
+            CFBar(title: "Settings", onLeading: { menu?() }) {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            }
+            ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 14) {
+                Text(Wording.initials(model.session?.displayName))
+                    .font(CFType.font(19, .semibold))
+                    .foregroundStyle(Color.cfFg)
+                    .frame(width: 56, height: 56)
+                    .background(Color.cfRs, in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.session?.displayName ?? "Signed in")
+                        .font(CFType.font(19, .semibold))
+                        .foregroundStyle(Color.cfFg)
+                        .lineLimit(1)
+                    if !profileEmail.isEmpty {
+                        Text(profileEmail)
+                            .font(CFType.font(14, .regular))
+                            .foregroundStyle(Color.cfF2)
+                            .lineLimit(1)
+                    }
+                    if !profileRole.isEmpty {
+                        Text(profileRole)
+                            .font(CFType.font(13, .regular))
+                            .foregroundStyle(Color.cfF2)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+            CFSegment(
+                options: ["Light", "Dark"],
+                selected: model.light ? "Light" : "Dark",
+                uniformWeight: true
+            ) { choice in
+                model.light = choice == "Light"
+            }
+            CardColumn(spacing: 16) {
                 if let problem {
                     ErrorState(
                         label: "Settings unavailable", message: problem.message, detail: problem.detail,
@@ -78,8 +126,24 @@ struct SettingsScreen: View {
                 }
 
                 PhoneSettings(googleOffered: googleOffered)
+                Button {
+                    Task { await model.signOut() }
+                } label: {
+                    Text("Sign out")
+                        .font(CFType.font(16, .regular))
+                        .foregroundStyle(Color.cfFg)
+                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }
+                .buttonStyle(JMPlainStyle())
+            }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
             }
         }
+        .background(Color.cfBg.ignoresSafeArea())
         .task { await load() }
         .onChange(of: scenePhase) { _, next in
             // Back from the browser: the connection may have changed.
@@ -700,9 +764,11 @@ private struct ChannelsSection: View {
         CardSlot {
             if let settings {
                 let locked = busy || settings.canChange != true
+                let current = Self.choices.first { $0.id == settings.jarvisReplies }?.label
+                    ?? "Only when someone types @yamin"
                 SettingsSection(
                     title: "Channels",
-                    description: "When Yamin answers in a team channel. Your own Ask Yamin line always answers.",
+                    description: current,
                     error: error,
                     content: {
                         VStack(spacing: JM.Space.s2) {

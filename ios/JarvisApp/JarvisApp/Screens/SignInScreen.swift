@@ -25,17 +25,13 @@ struct SignInScreen: View {
     private var choices: SignInChoices { SignInChoices(methods) }
 
     var body: some View {
-        ScrollView {
+        Group {
             if loaded {
                 column
-                    .frame(maxWidth: JM.Size.signIn)
-                    .padding(.horizontal, JM.Space.s4)
-                    .padding(.vertical, JM.Space.s12)
-                    .frame(maxWidth: .infinity)
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .background(Color.jmBg.ignoresSafeArea())
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.cfBg.ignoresSafeArea())
         .task { await load() }
     }
 
@@ -68,7 +64,7 @@ struct SignInScreen: View {
                     .frame(height: 52)
                 }
                 if choices.google {
-                    JMButton("Continue with Google", kind: .primary, wide: true, tall: true) {
+                    JMButton("Continue with Google", wide: true, cfSignIn: true) {
                         Task { await google() }
                     }
                     .disabled(busy)
@@ -105,8 +101,8 @@ struct SignInScreen: View {
                 .font(CFType.font(13, .regular))
                 .underline()
                 .foregroundStyle(Color.cfF2)
-                .padding(.horizontal, JM.Space.s1)
-                .padding(.vertical, 2)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 44)
         }
         .buttonStyle(JMPlainStyle())
     }

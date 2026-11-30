@@ -36,6 +36,9 @@ struct ChatScreen: View {
     @State private var streaming = false
     @State private var steps: [ChatStep] = []
     @State private var stepsOpen = true
+    /// Steps kept on a reply after the turn, keyed by the reply's local id.
+    @State private var rememberedSteps: [String: [ChatStep]] = [:]
+    @State private var openSteps: Set<String> = []
     @State private var turn: Turn?
     @State private var stoppedKey: String?
     @State private var stopped = false
@@ -367,24 +370,41 @@ struct ChatScreen: View {
             }
             ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                 let live = turn != nil && message.localId == turn?.answer
-                VStack(alignment: .leading, spacing: JM.Space.s3) {
-                    if live && !steps.isEmpty {
-                        stepList(width: width)
-                    }
+                VStack(alignment: .leading, spacing: 10) {
                     if message.isAssistant {
                         let wasStopped = stoppedKey != nil && message.localId == stoppedKey
-                        HStack(alignment: .bottom, spacing: JM.Space.s2) {
+                        let carried = carriedSteps(message, live: live)
+                        let chip = StepWording.activityChip(carried.map { ($0.label, $0.detail) })
+                        let stepKey = message.localId ?? message.id
+                        let stepsShown = live ? stepsOpen : openSteps.contains(stepKey)
+                        HStack(alignment: .top, spacing: 10) {
                             if channel {
-                                Avatar(name: "Yamin")
+                                CFYaminAvatar()
                             }
-                            VStack(alignment: .leading, spacing: JM.Space.s2) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                if let chip {
+                                    CFActivityChip(title: chip, open: stepsShown) {
+                                        if live {
+                                            stepsOpen.toggle()
+                                        } else if stepsShown {
+                                            openSteps.remove(stepKey)
+                                        } else {
+                                            openSteps.insert(stepKey)
+                                        }
+                                    }
+                                    if stepsShown {
+                                        stepRows(carried)
+                                    }
+                                }
                                 MessageBubble(
                                     mine: false,
                                     text: message.content,
                                     partial: message.partial == true || wasStopped,
                                     partialLabel: wasStopped ? "You stopped this answer." : nil,
                                     from: channel ? "Yamin" : nil,
-                                    width: max(120, width - (channel ? 40 : 0)))
+                                    when: channel ? clock(message.ts) : nil,
+                                    mentions: channel ? names : nil,
+                                    width: max(120, width - (channel ? 42 : 0)))
                                 SavedActions(saved: message.actions ?? [], live: index == last ? chatActions : [])
                                 if let approval = draft(for: message) {
                                     CFDraftCard(
@@ -395,12 +415,17 @@ struct ChatScreen: View {
                                         showsWell: !channel,
                                         review: onApprovals)
                                 }
+                                if !channel && !message.content.isEmpty && !(live && streaming) {
+                                    CFReplyActions(
+                                        onCopy: { Platform.copy(message.content) },
+                                        onRetry: { retry(before: index) })
+                                }
                             }
                         }
                     } else {
                         let mine = !channel || message.author == model.personKey
                         let author = (message.authorName ?? "").isEmpty ? "Earlier message" : (message.authorName ?? "")
-                        HStack(alignment: .bottom, spacing: JM.Space.s2) {
+                        HStack(alignment: .top, spacing: 10) {
                             if channel && !mine {
                                 Avatar(name: author)
                             }
@@ -408,9 +433,10 @@ struct ChatScreen: View {
                                 mine: mine,
                                 text: message.content,
                                 attachments: message.attachments ?? [],
-                                from: mine ? nil : author,
+                                from: mine || !channel ? nil : author,
+                                when: channel && !mine ? clock(message.ts) : nil,
                                 mentions: channel ? names : nil,
-                                width: max(120, width - (channel && !mine ? 40 : 0)))
+                                width: max(120, width - (channel && !mine ? 42 : 0)))
                         }
                     }
                 }
@@ -418,12 +444,15 @@ struct ChatScreen: View {
             if waiting {
                 if steps.isEmpty {
                     MessageBubble(mine: false, typing: true, width: width)
-                } else {
-                    stepList(width: width)
+                } else if let chip = StepWording.activityChip(steps.map { ($0.label, $0.detail) }) {
+                    CFActivityChip(title: chip, open: stepsOpen) { stepsOpen.toggle() }
+                    if stepsOpen { stepRows(steps) }
                 }
             }
-            if !streaming && !waiting && turn != nil && !hasReply && !steps.isEmpty {
-                stepList(width: width)
+            if !streaming && !waiting && turn != nil && !hasReply && !steps.isEmpty,
+               let chip = StepWording.activityChip(steps.map { ($0.label, $0.detail) }) {
+                CFActivityChip(title: chip, open: stepsOpen) { stepsOpen.toggle() }
+                if stepsOpen { stepRows(steps) }
             }
             if channel && !streaming && !answering.isEmpty {
                 MessageBubble(
@@ -448,9 +477,42 @@ struct ChatScreen: View {
         }
     }
 
-    private func stepList(width: CGFloat) -> some View {
-        StepList(steps: steps, open: stepsOpen, onToggle: { stepsOpen.toggle() })
-            .frame(maxWidth: width * JM.Size.bubble, alignment: .leading)
+    private func clock(_ ts: Double?) -> String? {
+        guard let ts else { return nil }
+        let text = JarvisFormat.string(Date(timeIntervalSince1970: ts), template: "jmm")
+        return text.isEmpty ? nil : text
+    }
+
+    /// Tool steps on this reply. A reply with none returns an empty list and
+    /// the chip stays hidden.
+    private func carriedSteps(_ message: ChatMessage, live: Bool) -> [ChatStep] {
+        if live, !steps.isEmpty { return steps }
+        if let key = message.localId, let saved = rememberedSteps[key], !saved.isEmpty { return saved }
+        return (message.toolSteps ?? []).enumerated().map { index, step in
+            ChatStep(
+                id: "\(index)-\(step.tool ?? step.label ?? "step")",
+                label: step.label ?? StepWording.name(step.tool),
+                detail: step.detail,
+                status: .done)
+        }
+    }
+
+    private func retry(before index: Int) {
+        guard !streaming else { return }
+        let earlier = messages[..<index].last { !$0.isAssistant }
+        let text = earlier?.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !text.isEmpty { send(text) }
+    }
+
+    private func stepRows(_ rows: [ChatStep]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(rows) { step in
+                Text(step.detail.map { "\(step.label) · \($0)" } ?? step.label)
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     // MARK: Loading
@@ -678,6 +740,7 @@ struct ChatScreen: View {
                 case .done:
                     settle(.done)
                     stepsOpen = false
+                    if !steps.isEmpty { rememberedSteps[answer] = steps }
                 case .error(let words, _):
                     error = words
                     settle(.error)
@@ -786,33 +849,24 @@ struct MessageBubble: View {
     /// The turn ended before the model finished.
     var partial = false
     var partialLabel: String?
-    /// Channels: who wrote it, above the bubble.
+    /// Channels: who wrote it, above the words.
     var from: String?
+    /// Clock time beside a channel name. Outgoing pills have none.
+    var when: String?
     var mentions: MentionNames?
-    /// The width of the column; a bubble takes at most 80% of it.
+    /// The width of the column. An outgoing pill is at most 280pt.
     var width: CGFloat
 
-    private var limit: CGFloat { max(0, width * JM.Size.bubble) }
+    private var limit: CGFloat { mine ? min(280, max(0, width)) : max(0, width) }
     private var side: Alignment { mine ? .trailing : .leading }
 
-    private var shape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            topLeadingRadius: JM.Radius.xl,
-            bottomLeadingRadius: mine ? JM.Radius.xl : JM.Radius.tail,
-            bottomTrailingRadius: mine ? JM.Radius.tail : JM.Radius.xl,
-            topTrailingRadius: JM.Radius.xl,
-            style: .continuous)
-    }
-
-    /// The reader's own words, with each @name marked. Inside the blue
-    /// bubble a tinted chip would vanish: weight and an underline instead.
+    /// The reader's own words. An @name is 600, with no chip, inside the pill.
     private func marked(_ text: String, _ mentions: MentionNames) -> AttributedString {
         var out = AttributedString()
         for run in Mentions.runs(text, names: mentions.names + mentions.own, selfNames: mentions.own) {
             var part = AttributedString(run.text)
             if run.isMention {
-                part.swiftUI.font = JMTextStyle.body.font(.semibold)
-                part.swiftUI.underlineStyle = Text.LineStyle.single
+                part.swiftUI.font = Font.system(size: 16, weight: .semibold)
             }
             out += part
         }
@@ -829,13 +883,18 @@ struct MessageBubble: View {
     }
 
     var body: some View {
-        VStack(alignment: mine ? .trailing : .leading, spacing: JM.Space.s2) {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 8) {
             if let from {
-                Text(from)
-                    .jmText(.caption, weight: .semibold)
-                    .foregroundStyle(Color.jmFgSecondary)
-                    .padding(.horizontal, JM.Space.s1)
-                    .padding(.bottom, -JM.Space.s1)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(from)
+                        .font(CFType.font(15, .semibold))
+                        .foregroundStyle(Color.cfFg)
+                    if let when {
+                        Text(when)
+                            .font(CFType.font(12, .regular))
+                            .foregroundStyle(Color.cfF3)
+                    }
+                }
             }
             if !attachments.isEmpty {
                 FlowLayout(spacing: JM.Space.s2, lineSpacing: JM.Space.s2) {
@@ -847,9 +906,7 @@ struct MessageBubble: View {
             }
             if !mine && typing {
                 Dots()
-                    .padding(.horizontal, JM.Space.s4)
-                    .frame(minHeight: 46)
-                    .background(Color.jmPanel, in: shape)
+                    .frame(minHeight: 32, alignment: .leading)
                     .accessibilityLabel(typingLabel ?? "Yamin is thinking")
             } else if let text, !text.isEmpty {
                 Group {
@@ -863,22 +920,26 @@ struct MessageBubble: View {
                                 Text(text)
                             }
                         }
-                        .jmText(.body)
+                        .font(CFType.font(16, .regular))
+                        .lineSpacing(mine ? 3 : 5)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .foregroundStyle(mine ? Color.jmOnAccent : Color.jmFg)
-                .padding(.horizontal, JM.Space.s4)
-                .padding(.vertical, JM.Space.s3)
-                .background(mine ? Color.jmAccent : Color.jmPanel, in: shape)
-                .frame(maxWidth: limit, alignment: side)
+                .foregroundStyle(Color.cfFg)
+                .padding(.horizontal, mine ? 16 : 0)
+                .padding(.vertical, mine ? 11 : 0)
+                .background {
+                    if mine {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.cfRs)
+                    }
+                }
+                .frame(maxWidth: mine ? 280 : .infinity, alignment: side)
             }
             if partial {
                 Text(partialLabel ?? "This answer was cut short.")
-                    .jmText(.caption)
-                    .foregroundStyle(Color.jmFgSecondary)
-                    .padding(.horizontal, JM.Space.s1)
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
             }
         }
         .frame(maxWidth: .infinity, alignment: side)
@@ -908,7 +969,7 @@ private struct MentionFlow: View {
                         if piece.isMention {
                             chip(piece)
                         } else {
-                            Text(piece.text).jmText(.body)
+                            Text(piece.text).font(CFType.font(16, .regular)).lineSpacing(5)
                         }
                     }
                 }
@@ -925,14 +986,12 @@ private struct MentionFlow: View {
 
     private func chip(_ piece: MentionRun) -> some View {
         Text(piece.text)
-            .font(Self.style.font())
+            .font(CFType.font(16, .medium))
             .lineLimit(1)
-            .foregroundStyle(piece.isSelf ? Color.jmOnAccent : Color.jmAccentSoftText)
-            .padding(.horizontal, 2)
-            .background(
-                piece.isSelf ? Color.jmAccent : Color.jmAccentSoft,
-                in: RoundedRectangle(cornerRadius: JM.Radius.sm))
-            .padding(.vertical, Self.style.leading / 2)
+            .foregroundStyle(Color.cfFg)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Color.cfRs, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 

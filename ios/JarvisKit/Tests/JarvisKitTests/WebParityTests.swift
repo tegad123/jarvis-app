@@ -176,6 +176,21 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(ApprovalWording.fieldLabel("reply_to"), "Reply to")
     }
 
+    func testAnActivityChipNamesTheEmailsAReplyActuallyRead() {
+        let read = StepWording.activityChip([
+            ("Looking through your email", "14 emails"),
+            ("Writing the email", nil),
+            ("Checking your to-do list", nil),
+        ])
+        XCTAssertEqual(read, "Read 14 emails · 3 steps")
+        XCTAssertEqual(StepWording.activityChip([("Looking through your email", "1 email")]), "Read 1 email · 1 step")
+        XCTAssertEqual(
+            StepWording.activityChip([("Checking your to-do list", nil), ("Putting it on your calendar", nil)]),
+            "2 steps")
+        XCTAssertNil(StepWording.activityChip([]))
+        XCTAssertNil(StepWording.activityChip([("  ", nil)]))
+    }
+
     func testMentionsOnlyCountWholeNames() {
         let runs = Mentions.runs("@yamin ask @jarvis and @Dana, not dana@mail.example or @danab or @yaminbot", names: ["yamin", "jarvis", "Dana"], selfNames: ["dana"])
         XCTAssertEqual(runs.filter(\.isMention).map(\.text), ["@yamin", "@jarvis", "@Dana"])

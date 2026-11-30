@@ -5,11 +5,18 @@ import JarvisKit
 /// The server answers owners and admins only; this draws what it returns.
 struct InboxScreen: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.jmMenu) private var menu
+    @Environment(\.jmAsk) private var ask
+    @Environment(\.jmOpenNav) private var openNav
 
     @State private var data: InboxResponse?
     @State private var problem: LoadProblem?
+    @State private var unreadOnly = false
 
-    private var messages: [InboxMessage] { data?.messages ?? [] }
+    private var messages: [InboxMessage] {
+        let all = data?.messages ?? []
+        return unreadOnly ? all.filter { $0.unread == true } : all
+    }
 
     private var subtitle: String {
         guard let mailbox = data?.mailbox, !mailbox.isEmpty else { return "Mail sent to Yamin" }
@@ -18,9 +25,18 @@ struct InboxScreen: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: JM.Space.s5) {
-            PageHeader(title: "Inbox", subtitle: subtitle)
+        VStack(spacing: 0) {
+            CFBar(title: "Inbox", subtitle: subtitle, onLeading: { menu?() }) {
+                CFIconButton(name: .sparkle, label: "Ask Yamin", size: 20, filled: true) { ask?("") }
+            }
+            ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+            CFSegment(options: ["All", "Unread"], selected: unreadOnly ? "Unread" : "All") { choice in
+                unreadOnly = choice == "Unread"
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
             if let problem {
                 ErrorState(
                     label: "Inbox unavailable", message: problem.message, detail: problem.detail,
@@ -49,27 +65,22 @@ struct InboxScreen: View {
 
             if !messages.isEmpty {
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                    InboxRow(message: message)
-                        .padding(.horizontal, JM.Space.s4)
-                        .padding(.vertical, JM.Space.s3)
+                    InboxRow(message: message, onDraft: { openNav?(.approvals) })
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.jmPanel)
                         .overlay(alignment: .bottom) {
-                            if index < messages.count - 1 {
-                                Rectangle().fill(Color.jmBorder).frame(height: 1)
-                            }
+                            Rectangle().fill(Color.cfBd).frame(height: 1)
                         }
                 }
             }
             }
-            .padding(.horizontal, JM.Space.s4)
-            .padding(.top, JM.Space.s4)
-            .padding(.bottom, JM.Space.s12)
-            .frame(maxWidth: JM.Size.page, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .background(Color.jmBg.ignoresSafeArea())
+        .background(Color.cfBg.ignoresSafeArea())
         .task {
             while !Task.isCancelled {
                 await load()
@@ -93,52 +104,82 @@ struct InboxScreen: View {
 
 private struct InboxRow: View {
     var message: InboxMessage
+    var onDraft: () -> Void = {}
 
     private var unread: Bool { message.unread == true }
+    private var filed: Bool {
+        (message.handling ?? "").lowercased().hasPrefix("filed")
+    }
 
     var body: some View {
         let when = JarvisTime.relative(message.date)
-        VStack(alignment: .leading, spacing: JM.Space.s1) {
-            HStack(spacing: JM.Space.s2) {
+        HStack(alignment: .top, spacing: 10) {
+            Group {
                 if unread {
-                    Text("Unread")
-                        .jmText(.caption)
-                        .foregroundStyle(Color.jmAccentSoftText)
-                        .padding(.horizontal, JM.Space.s2)
-                        .padding(.vertical, 2)
-                        .background(Color.jmAccentSoft, in: Capsule())
-                        .fixedSize()
+                    Circle()
+                        .fill(Color.cfAc)
+                        .frame(width: 8, height: 8)
+                        .padding(.top, 7)
+                        .accessibilityLabel("Unread")
                 } else {
-                    Text("Read").jmText(.caption).foregroundStyle(Color.jmFgSecondary).fixedSize()
+                    Color.clear.frame(width: 8, height: 8)
                 }
-                Text((message.from ?? "").isEmpty ? "Unknown sender" : (message.from ?? ""))
-                    .font(CFType.font(16, unread ? .bold : .medium))
+            }
+            .frame(width: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text((message.from ?? "").isEmpty ? "Unknown sender" : (message.from ?? ""))
+                        .font(CFType.font(16, unread ? .bold : .medium))
+                        .foregroundStyle(Color.cfFg)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if !when.isEmpty {
+                        Text(when)
+                            .font(CFType.font(13, .regular))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.cfF3)
+                            .fixedSize()
+                            .accessibilityLabel(JarvisTime.absolute(message.date))
+                    }
+                }
+                Text(message.subject ?? "")
+                    .font(CFType.font(15, .regular))
                     .foregroundStyle(Color.cfFg)
                     .lineLimit(1)
-                Spacer(minLength: 0)
-                if !when.isEmpty {
-                    Text(when)
-                        .jmText(.caption)
-                        .foregroundStyle(Color.jmFgSecondary)
-                        .fixedSize()
-                        .accessibilityLabel(JarvisTime.absolute(message.date))
+                if let snippet = message.snippet, !snippet.isEmpty {
+                    Text(snippet)
+                        .font(CFType.font(14, .regular))
+                        .foregroundStyle(Color.cfF2)
+                        .lineLimit(2)
                 }
-            }
-            Text(message.subject ?? "")
-                .font(CFType.font(15, .regular))
-                .foregroundStyle(Color.cfFg)
-                .lineLimit(1)
-            if let snippet = message.snippet, !snippet.isEmpty {
-                Text(snippet)
-                    .font(CFType.font(14, .regular))
-                    .foregroundStyle(Color.cfF2)
-                    .lineLimit(2)
-            }
-            if let handling = message.handling, !handling.isEmpty {
-                Text(handling)
-                    .jmText(.caption)
-                    .foregroundStyle(Color.jmFg)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let handling = message.handling, !handling.isEmpty {
+                    if filed {
+                        HStack(spacing: 6) {
+                            CFIcon(name: .folder, size: 14)
+                            Text(handling)
+                                .font(CFType.font(13, .regular))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Color.cfF2)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(Color.cfSf, in: Capsule())
+                        .padding(.top, 4)
+                    } else {
+                        Button(action: onDraft) {
+                            HStack(spacing: 6) {
+                                CFIcon(name: .sparkle, size: 15)
+                                Text(handling)
+                                    .font(CFType.font(14, .medium))
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .foregroundStyle(Color.cfFg)
+                            .frame(minHeight: 32, alignment: .leading)
+                        }
+                        .buttonStyle(JMPlainStyle())
+                        .padding(.top, 4)
+                    }
+                }
             }
         }
     }

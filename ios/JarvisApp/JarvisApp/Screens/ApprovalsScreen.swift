@@ -6,6 +6,8 @@ import JarvisKit
 /// as far as the server's can_approve / can_reject allow.
 struct ApprovalsScreen: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.jmMenu) private var menu
+    @Environment(\.jmAsk) private var ask
 
     /// Lets the home list's count follow a decision without waiting for its poll.
     var onDecided: () -> Void = {}
@@ -13,14 +15,23 @@ struct ApprovalsScreen: View {
     @State private var items: [ApprovalItem]?
     @State private var problem: LoadProblem?
     @State private var busyID: String?
+    @State private var decidedOpen = true
 
     private var pending: [ApprovalItem] { (items ?? []).filter(\.isPending) }
     private var resolved: [ApprovalItem] { (items ?? []).filter { !$0.isPending } }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: JM.Space.s5) {
-            PageHeader(title: "Approvals", subtitle: "Nothing goes out without your say-so")
+        VStack(spacing: 0) {
+            CFBar(title: "Approvals", onLeading: { menu?() }) {
+                CFIconButton(name: .sparkle, label: "Ask Yamin", size: 20, filled: true) { ask?("") }
+            }
+            ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+            Text("Nothing goes out without your say-so")
+                .font(CFType.font(14, .regular))
+                .foregroundStyle(Color.cfF2)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 2)
             if let problem {
                 ErrorState(
                     label: "Approvals unavailable", message: problem.message, detail: problem.detail,
@@ -44,24 +55,38 @@ struct ApprovalsScreen: View {
                     }
                 }
                 if !resolved.isEmpty {
-                    Text("Decided")
-                        .jmText(.caption)
-                        .foregroundStyle(Color.jmFgSecondary)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(resolved) { approval in
-                        ApprovalCard(approval: approval, busy: false, onApprove: {}, onReject: {})
+                    Button {
+                        decidedOpen.toggle()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("Decided · \(resolved.count)")
+                                .font(CFType.font(14, .medium))
+                                .foregroundStyle(Color.cfF2)
+                            Spacer(minLength: 0)
+                            CFIcon(name: .chevronDown, size: 16, weight: 2)
+                                .foregroundStyle(Color.cfF2)
+                                .rotationEffect(.degrees(decidedOpen ? 0 : -90))
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .buttonStyle(JMPlainStyle())
+                    .accessibilityValue(decidedOpen ? "Expanded" : "Collapsed")
+                    if decidedOpen {
+                        ForEach(resolved) { approval in
+                            DecidedRow(approval: approval)
+                        }
                     }
                 }
             }
             }
-            .padding(.horizontal, JM.Space.s4)
-            .padding(.top, JM.Space.s4)
-            .padding(.bottom, JM.Space.s12)
-            .frame(maxWidth: JM.Size.page, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .background(Color.jmBg.ignoresSafeArea())
+        .background(Color.cfBg.ignoresSafeArea())
         .task { await load() }
     }
 
@@ -117,81 +142,92 @@ struct ApprovalCard: View {
     private var canApprove: Bool { approval.canApprove != false }
     private var canReject: Bool { approval.canReject != false }
 
+    private var metaIcon: CFIcon.Name {
+        let kind = (approval.kind ?? "").lowercased()
+        let skill = (approval.skill ?? "").lowercased()
+        if kind.contains("config") || skill.contains("digest") || skill.contains("calendar") { return .clock }
+        return .mail
+    }
+
+    /// A long draft (the message) sits in its own well. Short fields stay in the grid.
+    private func isBody(_ key: String, _ value: String) -> Bool {
+        let name = key.lowercased()
+        if name == "message" || name == "body" || name == "draft" || name == "text" { return true }
+        return value.contains("\n")
+    }
+
     var body: some View {
         let fields = approval.fields
         let changes = approval.changes ?? []
-        JMCard(filled: pending) {
-            HStack(spacing: JM.Space.s2) {
-                if pending {
-                    Tag("Action needed", tone: .action)
-                }
+        let rows = fields.filter { !isBody($0.key, $0.value.display) }
+        let bodies = fields.filter { isBody($0.key, $0.value.display) }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                CFIcon(name: metaIcon, size: 16)
+                    .foregroundStyle(Color.cfF2)
                 if let skill = approval.skill, !skill.isEmpty {
-                    Text(skill).jmText(.caption).foregroundStyle(Color.jmFgSecondary).lineLimit(1)
+                    Text(skill)
+                        .font(CFType.font(13, .regular))
+                        .foregroundStyle(Color.cfF2)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Text(JarvisTime.relative(approval.ts))
-                    .jmText(.caption)
-                    .foregroundStyle(Color.jmFgSecondary)
+                    .font(CFType.font(13, .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.cfF2)
                     .fixedSize()
             }
 
             Text(approval.summary)
-                .jmText(.heading, weight: pending ? nil : .medium)
-                .foregroundStyle(Color.jmFg)
+                .font(CFType.font(17, .semibold))
+                .foregroundStyle(Color.cfFg)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if !fields.isEmpty {
-                VStack(alignment: .leading, spacing: JM.Space.s2) {
-                    ForEach(fields.map { FieldRow(key: $0.key, value: $0.value.display) }) { field in
-                        HStack(alignment: .top, spacing: JM.Space.s3) {
+            if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(rows.map { FieldRow(key: $0.key, value: $0.value.display) }) { field in
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
                             Text(ApprovalWording.fieldLabel(field.key))
-                                .jmText(.caption)
-                                .foregroundStyle(Color.jmFgSecondary)
-                                .padding(.top, 2)
-                                .frame(width: 88, alignment: .leading)
+                                .font(CFType.font(14, .regular))
+                                .foregroundStyle(Color.cfF2)
+                                .frame(width: 64, alignment: .leading)
                             Text(field.value)
-                                .jmText(.bodySm)
-                                .foregroundStyle(Color.jmFg)
-                                .fixedSize(horizontal: false, vertical: true)
+                                .font(CFType.font(14, .regular))
+                                .foregroundStyle(Color.cfFg)
+                                .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
             }
 
+            ForEach(bodies.map { FieldRow(key: $0.key, value: $0.value.display) }) { field in
+                Text(field.value)
+                    .font(CFType.font(15, .regular))
+                    .foregroundStyle(Color.cfFg)
+                    .lineSpacing(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(Color.cfBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
             if !changes.isEmpty {
-                VStack(spacing: JM.Space.s2) {
-                    ForEach(changes) { change in
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(change.label ?? change.key).jmText(.bodySm).foregroundStyle(Color.jmFg)
-                            if change.label != nil {
-                                Text(change.key)
-                                    .jmText(.caption)
-                                    .foregroundStyle(Color.jmFgSecondary)
-                                    .padding(.top, 2)
-                            }
-                            FlowLayout(spacing: JM.Space.s2, lineSpacing: 0) {
-                                Text(change.current.display)
-                                    .jmText(.bodySm)
-                                    .strikethrough()
-                                    .foregroundStyle(Color.jmFgSecondary)
-                                    .accessibilityLabel("From \(change.current.display)")
-                                Text("→")
-                                    .jmText(.bodySm)
-                                    .foregroundStyle(Color.jmFgSecondary)
-                                    .accessibilityHidden(true)
-                                Text(change.proposed.display)
-                                    .jmText(.bodySm, weight: .medium)
-                                    .foregroundStyle(Color.jmFg)
-                                    .accessibilityLabel("to \(change.proposed.display)")
-                            }
-                            .padding(.top, JM.Space.s2)
-                        }
-                        .padding(JM.Space.s3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: JM.Radius.md, style: .continuous)
-                                .strokeBorder(Color.jmBorder, lineWidth: 1))
+                ForEach(changes) { change in
+                    HStack(spacing: 8) {
+                        Text(change.current.display)
+                            .font(CFType.font(14, .regular))
+                            .strikethrough()
+                            .foregroundStyle(Color.cfF2)
+                            .accessibilityLabel("From \(change.current.display)")
+                        CFIcon(name: .arrowRight, size: 14, weight: 2)
+                            .foregroundStyle(Color.cfFg)
+                            .accessibilityHidden(true)
+                        Text(change.proposed.display)
+                            .font(CFType.font(14, .semibold))
+                            .foregroundStyle(Color.cfFg)
+                            .accessibilityLabel("to \(change.proposed.display)")
                     }
                 }
             }
@@ -230,17 +266,33 @@ struct ApprovalCard: View {
                     }
                     .disabled(busy)
                 }
-            } else {
-                HStack(spacing: JM.Space.s2) {
-                    if approval.status == "approved" {
-                        Tick(size: 14)
-                    } else {
-                        Icon(.close, size: 14)
-                    }
-                    Text(ApprovalWording.decided(approval)).jmText(.caption)
-                }
-                .foregroundStyle(Color.jmFgSecondary)
             }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+}
+
+/// A decided approval, one line under the disclosure.
+private struct DecidedRow: View {
+    var approval: ApprovalItem
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            CFIcon(name: .checkCircle, size: 20)
+                .foregroundStyle(approval.status == "approved" ? Color.cfOk : Color.cfDg)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(approval.summary)
+                    .font(CFType.font(15, .regular))
+                    .foregroundStyle(Color.cfFg)
+                    .lineLimit(1)
+                Text(ApprovalWording.decided(approval))
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

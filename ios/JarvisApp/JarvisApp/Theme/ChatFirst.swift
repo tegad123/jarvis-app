@@ -286,3 +286,151 @@ struct CFDraftCard: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.cfBd, lineWidth: 1))
     }
 }
+
+/// The 22pt accent count used on drawer rows and mention badges.
+struct CFCount: View {
+    var text: String
+
+    var body: some View {
+        Text(text)
+            .font(CFType.font(12, .semibold))
+            .monospacedDigit()
+            .foregroundStyle(Color.cfOn)
+            .padding(.horizontal, 7)
+            .frame(minWidth: 22, minHeight: 22)
+            .background(Color.cfAc, in: Capsule())
+            .fixedSize()
+    }
+}
+
+/// Inbox and Tasks: a 44pt track with equal segments. Settings keeps both
+/// labels at 600; the others drop the unselected label to 500.
+struct CFSegment: View {
+    var options: [String]
+    var selected: String
+    var uniformWeight = false
+    var onSelect: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.self) { option in
+                let on = option == selected
+                Button {
+                    onSelect(option)
+                } label: {
+                    Text(option)
+                        .font(CFType.font(14, on || uniformWeight ? .semibold : .medium))
+                        .foregroundStyle(on ? Color.cfFg : Color.cfF2)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .background(
+                            on ? Color.cfRs : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .buttonStyle(JMPlainStyle())
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .frame(height: 44)
+        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+struct CFChoice: Identifiable, Equatable {
+    var id: String
+    var title: String
+}
+
+/// Leads and Activity: a horizontal row of 36pt chips. Selected is the accent.
+/// The row scrolls so the last chip is reachable; the board clips it.
+struct CFChipRow: View {
+    var choices: [CFChoice]
+    var selected: String
+    var onSelect: (String) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(choices) { choice in
+                    let on = choice.id == selected
+                    Button {
+                        onSelect(choice.id)
+                    } label: {
+                        Text(choice.title)
+                            .font(CFType.font(14, on ? .semibold : .medium))
+                            .foregroundStyle(on ? Color.cfOn : Color.cfFg)
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .background(on ? Color.cfAc : Color.cfSf, in: Capsule())
+                    }
+                    .buttonStyle(JMPlainStyle())
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+    }
+}
+
+/// "Read 14 emails · 3 steps" over an assistant reply that ran tools.
+struct CFActivityChip: View {
+    var title: String
+    var open: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                CFIcon(name: .sparkle, size: 16)
+                Text(title)
+                    .font(CFType.font(14, .regular))
+                    .foregroundStyle(Color.cfF2)
+                CFIcon(name: .chevronRight, size: 14, weight: 2)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+            }
+            .foregroundStyle(Color.cfF2)
+            .frame(minHeight: 32, alignment: .leading)
+        }
+        .buttonStyle(JMPlainStyle())
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+}
+
+/// Copy and Try again under an assistant reply.
+struct CFReplyActions: View {
+    var onCopy: () -> Void
+    var onRetry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            icon(.copy, "Copy", onCopy)
+            icon(.retry, "Try again", onRetry)
+        }
+        .foregroundStyle(Color.cfF3)
+        .padding(.leading, -12)
+    }
+
+    private func icon(_ name: CFIcon.Name, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            CFIcon(name: name, size: 17)
+                .frame(width: 44, height: 36)
+        }
+        .buttonStyle(JMPlainStyle())
+        .accessibilityLabel(label)
+    }
+}
+
+/// Yamin's mark in a channel: a 32pt accent circle.
+struct CFYaminAvatar: View {
+    var body: some View {
+        CFIcon(name: .sparkle, size: 16)
+            .foregroundStyle(Color.cfOn)
+            .frame(width: 32, height: 32)
+            .background(Color.cfAc, in: Circle())
+            .accessibilityHidden(true)
+    }
+}

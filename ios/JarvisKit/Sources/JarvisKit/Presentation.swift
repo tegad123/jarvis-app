@@ -329,6 +329,46 @@ public enum StepWording {
         return verbs[key] ?? Wording.prettify(key, empty: thinking)
     }
 
+    /// The Ask chip over a reply that ran tools. Nil when there are no steps,
+    /// so a plain reply draws nothing there. An email step that names a count
+    /// reads "Read 14 emails · 3 steps"; any other run reads "3 steps".
+    public static func activityChip(_ steps: [(label: String, detail: String?)]) -> String? {
+        let kept = steps.filter { !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !kept.isEmpty else { return nil }
+        let n = kept.count
+        let stepWord = n == 1 ? "step" : "steps"
+        if let emails = emailCount(kept) {
+            let emailWord = emails == 1 ? "email" : "emails"
+            return "Read \(emails) \(emailWord) · \(n) \(stepWord)"
+        }
+        return "\(n) \(stepWord)"
+    }
+
+    private static func emailCount(_ steps: [(label: String, detail: String?)]) -> Int? {
+        for step in steps {
+            let label = step.label.lowercased()
+            let detail = (step.detail ?? "").lowercased()
+            guard label.contains("email") || detail.contains("email") else { continue }
+            if let n = firstCount(step.detail) { return n }
+            if let n = firstCount(step.label) { return n }
+        }
+        return nil
+    }
+
+    private static func firstCount(_ text: String?) -> Int? {
+        guard let text else { return nil }
+        var digits = ""
+        for character in text {
+            if character.isNumber {
+                digits.append(character)
+            } else if !digits.isEmpty {
+                break
+            }
+        }
+        guard let n = Int(digits), n > 0 else { return nil }
+        return n
+    }
+
     /// Labels can be whole shell commands; keep the step to one line.
     public static func truncate(_ label: String?, max: Int = 48) -> String {
         guard let label, !label.isEmpty else { return "" }

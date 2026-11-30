@@ -191,6 +191,11 @@ enum PreviewFixtures {
    "role": "assistant",
    "content": "Two need you today: the Alder Ave inspection reply and the Marsh counter-offer.\n\nThe rest are filed. I drafted a reply to the inspector and left it in Approvals.",
    "approval_id": "apr-1",
+   "tool_steps": [
+    {"tool": "search_email", "label": "Looking through your email", "detail": "14 emails"},
+    {"tool": "draft_email", "label": "Writing the email"},
+    {"tool": "list_tasks", "label": "Checking your to-do list"}
+   ],
    "ts": "@@TS:780@@"
   },
   {

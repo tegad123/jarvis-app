@@ -156,15 +156,21 @@ struct ShellView: View {
                     categorySheet = .move(threadID: thread.threadId, threadName: thread.name, current: thread.categoryId ?? "")
                 },
                 onArchive: { thread in Task { await archive(thread) } },
-                onCompose: { homeDraft = ""; sendHomeLine = false; menuOpen = false; route = nil }
+                onCompose: { homeDraft = ""; sendHomeLine = false; menuOpen = false; route = nil },
+                askSelected: askSelected,
+                selectedNav: selectedNav,
+                onAsk: { openAsk("") }
                 )
                 .frame(width: 326)
                 .frame(maxHeight: .infinity, alignment: .top)
-                .background(Color.jmBg.ignoresSafeArea())
+                .background(Color.cfBg.ignoresSafeArea())
+                .overlay(alignment: .trailing) { Rectangle().fill(Color.cfBd).frame(width: 1) }
                 .zIndex(3)
             }
         }
         .environment(\.jmMenu, { menuOpen = true })
+        .environment(\.jmAsk, openAsk)
+        .environment(\.jmOpenNav, open)
         .animation(JM.Motion.easeOut(JM.Motion.sheet), value: route)
         .jmSheet(isPresented: channelSheet != nil, onClose: closeSheets) {
             if let mode = channelSheet {
@@ -223,9 +229,36 @@ struct ShellView: View {
         return name.isEmpty ? "Signed in" : name
     }
 
+    private var askSelected: Bool {
+        if route == nil { return true }
+        if case .thread(let id) = route, id == direct?.threadId { return true }
+        return false
+    }
+
+    private var selectedNav: NavID? {
+        if case .nav(let id) = route { return id }
+        return nil
+    }
+
+    /// An empty line returns to the new chat. A line opens the private thread
+    /// with that text in the composer, and does not send it.
+    private func openAsk(_ line: String) {
+        menuOpen = false
+        sendHomeLine = false
+        if line.isEmpty {
+            route = nil
+            return
+        }
+        homeDraft = line
+        if let direct {
+            route = .thread(direct.threadId)
+        } else {
+            route = nil
+        }
+    }
+
     private var nav: [NavItem] {
         var items = [
-            NavItem(id: .feed, label: "Activity", icon: .activity),
             NavItem(id: .approvals, label: "Approvals", icon: .approvals, count: pending, attention: pending > 0),
         ]
         if seesInbox {
@@ -237,6 +270,7 @@ struct ShellView: View {
         if model.session?.allows("leads") != false {
             items.append(NavItem(id: .leads, label: "Leads", icon: .leads))
         }
+        items.append(NavItem(id: .feed, label: "Activity", icon: .activity))
         if Roles.canSeeSettings(role) {
             items.append(NavItem(id: .settings, label: "Settings", icon: .settings))
         }
@@ -500,6 +534,10 @@ struct HomeView: View {
     var onMove: (ThreadItem) -> Void
     var onArchive: (ThreadItem) -> Void
     var onCompose: () -> Void = {}
+    /// Ask Yamin is the selected row on a new chat and on the private thread.
+    var askSelected = false
+    var selectedNav: NavID?
+    var onAsk: () -> Void = {}
 
     @State private var search = ""
 
@@ -596,11 +634,17 @@ struct HomeView: View {
                 CFIconButton(name: .compose, label: "New chat", action: onCompose)
             }
 
-            VStack(spacing: 2) {
+            VStack(spacing: 0) {
+                if query.isEmpty || "Ask Yamin".localizedCaseInsensitiveContains(query) {
+                    navButton(
+                        title: "Ask Yamin", icon: .sparkle, filled: true, selected: askSelected,
+                        badge: nil, action: onAsk)
+                }
                 ForEach(visibleNav) { item in
                     navRow(item)
                 }
             }
+            .padding(.top, 12)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: layout.gap) {
@@ -642,29 +686,51 @@ struct HomeView: View {
         .padding(.bottom, layout.bottom)
     }
 
+    private func navIcon(_ id: NavID) -> CFIcon.Name {
+        switch id {
+        case .approvals: return .checkCircle
+        case .inbox: return .inbox
+        case .tasks: return .tasks
+        case .leads: return .person
+        case .feed: return .clock
+        case .settings: return .more
+        }
+    }
+
     private func navRow(_ item: NavItem) -> some View {
-        Button {
-            onSelect(item.id)
-        } label: {
-            HStack(spacing: JM.Space.s3) {
-                Icon(item.icon, size: 18)
-                Text(item.label)
-                    .jmText(.label)
+        navButton(
+            title: item.label, icon: navIcon(item.id), filled: false,
+            selected: selectedNav == item.id,
+            badge: item.count > 0 ? item.count : nil,
+            action: { onSelect(item.id) })
+    }
+
+    /// 44pt, radius 12. The selected row is 16/500 on the surface fill;
+    /// the others are 16/400 with no fill.
+    private func navButton(
+        title: String, icon: CFIcon.Name, filled: Bool, selected: Bool, badge: Int?,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                CFIcon(name: icon, size: 20, filled: filled)
+                Text(title)
+                    .font(CFType.font(16, selected ? .medium : .regular))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if item.count > 0 {
-                    if item.attention {
-                        CountBadge(count: item.count)
-                            .accessibilityLabel("\(item.count) waiting on you")
-                    } else {
-                        Text("\(item.count)").jmText(.caption).monospacedDigit()
-                    }
+                if let badge {
+                    CFCount(text: "\(badge)")
+                        .accessibilityLabel("\(badge) waiting on you")
                 }
             }
-            .foregroundStyle(Color.jmFgSecondary)
-            .padding(.horizontal, JM.Space.s3)
-            .frame(minHeight: JM.Size.control)
+            .foregroundStyle(Color.cfFg)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(
+                selected ? Color.cfSf : Color.clear,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(JMRowStyle())
+        .buttonStyle(JMPlainStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func sectionHeading<Trailing: View>(
@@ -819,16 +885,11 @@ struct JMRowStyle: ButtonStyle {
 /// The accent pill with a number: approvals waiting, mentions of you.
 struct CountBadge: View {
     var count: Int
+    /// Mentions draw "@1"; a plain count leaves this empty.
+    var prefix = ""
 
     var body: some View {
-        Text("\(count)")
-            .jmText(.caption, weight: .semibold)
-            .monospacedDigit()
-            .foregroundStyle(Color.jmOnAccent)
-            .padding(.horizontal, 6)
-            .frame(minWidth: 20, minHeight: 20)
-            .background(Color.jmAccent, in: Capsule())
-            .fixedSize()
+        CFCount(text: "\(prefix)\(count)")
     }
 }
 
@@ -889,12 +950,13 @@ struct ConversationRow: View {
                             .fixedSize()
                     }
                     if mentions > 0 {
-                        CountBadge(count: mentions)
+                        CountBadge(count: mentions, prefix: "@")
                             .accessibilityLabel("\(mentions) \(mentions == 1 ? "mention" : "mentions") of you")
                     } else if unread {
                         Circle()
-                            .fill(Color.jmFg)
-                            .frame(width: 6, height: 6)
+                            .fill(Color.cfAc)
+                            .frame(width: 8, height: 8)
+                            .padding(.trailing, 7)
                             .accessibilityLabel("Unread")
                     }
                 }

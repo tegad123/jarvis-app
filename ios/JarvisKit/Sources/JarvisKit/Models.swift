@@ -277,6 +277,13 @@ public struct SavedChatAction: Decodable, Equatable {
     public var label: String?
 }
 
+/// One tool the assistant ran for a reply, when the server kept it on the row.
+public struct ToolStep: Decodable, Equatable {
+    public var tool: String?
+    public var label: String?
+    public var detail: String?
+}
+
 public struct ChatMessage: Decodable, Equatable, Identifiable {
     /// The stored row's id. Nil until the server has saved it.
     public var serverId: Int?
@@ -290,6 +297,8 @@ public struct ChatMessage: Decodable, Equatable, Identifiable {
     public var partial: Bool?
     public var attachments: [AttachmentItem]?
     public var actions: [SavedChatAction]?
+    /// Tools this reply ran. Absent on a reply that did not use any.
+    public var toolSteps: [ToolStep]?
     /// A pending approval this reply filed, when the server names one.
     public var approvalId: String?
 
@@ -315,6 +324,7 @@ public struct ChatMessage: Decodable, Equatable, Identifiable {
         case serverId = "id"
         case authorName = "author_name"
         case approvalId = "approval_id"
+        case toolSteps = "tool_steps"
     }
 }
 

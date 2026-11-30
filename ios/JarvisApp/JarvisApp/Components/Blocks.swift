@@ -14,6 +14,14 @@ private struct JMMenuKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+private struct JMAskKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
+private struct JMOpenNavKey: EnvironmentKey {
+    static let defaultValue: ((NavID) -> Void)? = nil
+}
+
 extension EnvironmentValues {
     /// Set by the shell: on a phone a screen replaces the home list and
     /// needs a way back to it.
@@ -26,6 +34,18 @@ extension EnvironmentValues {
     var jmMenu: (() -> Void)? {
         get { self[JMMenuKey.self] }
         set { self[JMMenuKey.self] = newValue }
+    }
+
+    /// Opens Ask Yamin. A non-empty line is placed in the composer and not sent.
+    var jmAsk: ((String) -> Void)? {
+        get { self[JMAskKey.self] }
+        set { self[JMAskKey.self] = newValue }
+    }
+
+    /// Opens one of the drawer screens (Approvals, from an inbox draft).
+    var jmOpenNav: ((NavID) -> Void)? {
+        get { self[JMOpenNavKey.self] }
+        set { self[JMOpenNavKey.self] = newValue }
     }
 }
 
@@ -467,13 +487,18 @@ struct SettingsSection<Content: View, Actions: View>: View {
 
             if !rows.isEmpty {
                 VStack(spacing: 0) {
-                    Rectangle().fill(Color.jmBorder).frame(height: 1)
-                    ForEach(rows) { row in
-                        HStack(spacing: JM.Space.s3) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(row.title).jmText(.bodySm).foregroundStyle(Color.jmFg).lineLimit(1)
+                                Text(row.title)
+                                    .font(CFType.font(16, .regular))
+                                    .foregroundStyle(Color.cfFg)
+                                    .lineLimit(1)
                                 if let detail = row.detail, !detail.isEmpty {
-                                    Text(detail).jmText(.caption).foregroundStyle(Color.jmFgSecondary).lineLimit(2)
+                                    Text(detail)
+                                        .font(CFType.font(14, .regular))
+                                        .foregroundStyle(Color.cfF2)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -482,9 +507,10 @@ struct SettingsSection<Content: View, Actions: View>: View {
                                     .disabled(row.actionDisabled)
                             }
                         }
-                        .padding(.vertical, JM.Space.s2)
-                        .frame(minHeight: JM.Size.touch)
-                        Rectangle().fill(Color.jmBorder).frame(height: 1)
+                        .frame(minHeight: 46)
+                        .overlay(alignment: .top) {
+                            if index > 0 { Rectangle().fill(Color.cfBd).frame(height: 1) }
+                        }
                     }
                 }
             }
@@ -503,10 +529,9 @@ struct SettingsSection<Content: View, Actions: View>: View {
                 }
             }
         }
-        .padding(JM.Space.s5)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.jmPanel, in: RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous).strokeBorder(Color.jmBorder, lineWidth: 1))
+        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 
