@@ -6,12 +6,16 @@ import JarvisKit
 struct ActivityScreen: View {
     @EnvironmentObject private var model: AppModel
 
+    private static let pageSize = 50
+
     @State private var events: [FeedEvent]?
     @State private var summary: FeedSummary?
     @State private var summaryLoaded = false
     @State private var problem: LoadProblem?
     @State private var kindFilter: String?
     @State private var skillFilter: String?
+    @State private var exhausted = false
+    @State private var loadingMore = false
 
     private var all: [FeedEvent] { events ?? [] }
 
@@ -30,37 +34,56 @@ struct ActivityScreen: View {
     }
 
     var body: some View {
-        Page(title: "Activity") {
-            if summaryLoaded {
-                let day = summary.map { DaySummary(counts: $0.counts) }
-                TodaySummary(items: day?.items ?? [], needsYou: day?.needsYouCount ?? 0, unavailable: day == nil)
-            }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: JM.Space.s5) {
+                PageHeader(title: "Activity")
 
-            if let problem {
-                ErrorState(
-                    label: "Feed unavailable", message: problem.message, detail: problem.detail,
-                    stale: !all.isEmpty, onRetry: { Task { await load() } })
-            }
+                if summaryLoaded {
+                    let day = summary.map { DaySummary(counts: $0.counts) }
+                    TodaySummary(items: day?.items ?? [], needsYou: day?.needsYouCount ?? 0, unavailable: day == nil)
+                }
 
-            if !kindOptions.isEmpty || !skillOptions.isEmpty {
-                VStack(alignment: .leading, spacing: JM.Space.s2) {
-                    FilterChips(label: "Kind", options: kindOptions, active: kindFilter) { kindFilter = $0 }
-                    FilterChips(label: "Skill", options: skillOptions, active: skillFilter) { skillFilter = $0 }
+                if let problem {
+                    ErrorState(
+                        label: "Feed unavailable", message: problem.message, detail: problem.detail,
+                        stale: !all.isEmpty, onRetry: { Task { await load() } })
+                }
+
+                if !kindOptions.isEmpty || !skillOptions.isEmpty {
+                    VStack(alignment: .leading, spacing: JM.Space.s2) {
+                        FilterChips(label: "Kind", options: kindOptions, active: kindFilter) { kindFilter = $0 }
+                        FilterChips(label: "Skill", options: skillOptions, active: skillFilter) { skillFilter = $0 }
+                    }
+                }
+
+                if events == nil && problem == nil {
+                    LoadingLine()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, JM.Space.s8)
+                } else if visible.isEmpty && problem == nil {
+                    EmptyState(icon: .activity, text: "Yamin is watching. Nothing needs you right now.")
+                } else {
+                    ForEach(visible) { event in
+                        ActivityRow(event: event)
+                            .padding(.vertical, JM.Space.s3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onAppear {
+                                if event.id == visible.last?.id { Task { await loadOlder() } }
+                            }
+                    }
+                    if loadingMore {
+                        LoadingLine().frame(maxWidth: .infinity)
+                    }
                 }
             }
-
-            if events == nil && problem == nil {
-                LoadingLine()
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, JM.Space.s8)
-            } else if visible.isEmpty && problem == nil {
-                EmptyState(icon: .activity, text: "Yamin is watching. Nothing needs you right now.")
-            } else {
-                JMList(items: visible.numbered, plain: true) { row in
-                    ActivityRow(event: row.value)
-                }
-            }
+            .padding(.horizontal, JM.Space.s4)
+            .padding(.top, JM.Space.s4)
+            .padding(.bottom, JM.Space.s12)
+            .frame(maxWidth: JM.Size.page, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color.jmBg.ignoresSafeArea())
         .task {
             while !Task.isCancelled {
                 await load()
@@ -69,13 +92,24 @@ struct ActivityScreen: View {
         }
     }
 
-    /// A whole page each time, not a merge: a page cannot drift out of order.
+    /// The newest page, merged in front of older pages already loaded.
     /// A summary that fails never blanks the list.
     private func load() async {
-        async let feed = model.client.feed(limit: 50)
+        async let feed = model.client.feed(limit: Self.pageSize)
         async let today = model.client.feedSummary(timeZone: JarvisFormat.timeZone.identifier)
         do {
-            events = try await feed
+            let newest = try await feed
+            if Task.isCancelled {
+                _ = try? await today
+                return
+            }
+            if let floor = newest.last?.ts {
+                let older = (events ?? []).filter { $0.ts < floor }
+                events = Self.deduped(newest + older)
+            } else {
+                events = newest
+            }
+            if newest.count < Self.pageSize { exhausted = true }
             problem = nil
         } catch {
             _ = try? await today
@@ -93,6 +127,27 @@ struct ActivityScreen: View {
             summary = nil
         }
         summaryLoaded = true
+    }
+
+    /// The next older page. The poll above does not throw these away.
+    private func loadOlder() async {
+        guard !exhausted, !loadingMore, let oldest = events?.last?.ts else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        do {
+            let page = try await model.client.feed(limit: Self.pageSize, before: oldest)
+            guard !Task.isCancelled else { return }
+            if page.isEmpty || page.count < Self.pageSize { exhausted = true }
+            events = Self.deduped((events ?? []) + page)
+        } catch {
+            guard !Task.isCancelled else { return }
+            problem = model.problem(for: error, message: "Yamin could not read earlier activity.")
+        }
+    }
+
+    private static func deduped(_ rows: [FeedEvent]) -> [FeedEvent] {
+        var seen = Set<String>()
+        return rows.filter { seen.insert($0.id).inserted }
     }
 }
 

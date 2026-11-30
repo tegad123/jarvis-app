@@ -152,12 +152,40 @@ public enum JarvisFormat {
         return calendar
     }
 
+    /// One formatter per template, locale, and zone. Building one per row is
+    /// what freezes a long list: DateFormatter is expensive, and a task row
+    /// used to make one for every date on screen.
+    private static let formatterLock = NSLock()
+    private static var formatters: [String: DateFormatter] = [:]
+    /// How many formatters have been built. Tests assert a long list does not
+    /// build one per row.
+    static var formatterBuilds = 0
+
     public static func string(_ date: Date, template: String) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.setLocalizedDateFormatFromTemplate(template)
+        let key = "\(template)\u{1f}\(locale.identifier)\u{1f}\(timeZone.identifier)"
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        let formatter: DateFormatter
+        if let cached = formatters[key] {
+            formatter = cached
+        } else {
+            let made = DateFormatter()
+            made.locale = locale
+            made.timeZone = timeZone
+            made.setLocalizedDateFormatFromTemplate(template)
+            formatters[key] = made
+            formatterBuilds += 1
+            formatter = made
+        }
         return formatter.string(from: date)
+    }
+
+    /// Drops the cache. A test that changes locale or zone calls this first.
+    static func resetFormattersForTests() {
+        formatterLock.lock()
+        formatters.removeAll()
+        formatterBuilds = 0
+        formatterLock.unlock()
     }
 
     public static func monthDay(_ date: Date) -> String {

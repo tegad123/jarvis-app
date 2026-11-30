@@ -149,7 +149,40 @@ def _owned_by(row: Dict[str, Any], viewer: str) -> bool:
         return False
 
 
-def load(viewer: Optional[str] = None, archive_bucket: Optional[str] = None) -> Dict[str, Any]:
+def _due(lead: Dict[str, Any], today: str) -> bool:
+    nxt = str(lead.get("next_follow_up") or "")[:10]
+    if not nxt or lead.get("status") == "Not Interested":
+        return False
+    return nxt <= today
+
+
+def _slice(rows: List[Dict[str, Any]], limit: Optional[int], offset: int) -> tuple:
+    if not limit:
+        return rows, None
+    start = max(0, int(offset or 0))
+    chunk = rows[start:start + int(limit)]
+    nxt = start + int(limit) if start + int(limit) < len(rows) else None
+    return chunk, nxt
+
+
+def _narrow(rows: List[Dict[str, Any]], show: Optional[str], agent: Optional[str],
+            today: str) -> List[Dict[str, Any]]:
+    if agent:
+        rows = [lead for lead in rows if lead.get("tab") == agent or lead.get("agent") == agent]
+    if show == "due":
+        rows = [lead for lead in rows if _due(lead, today)]
+    elif show == "needs_touch":
+        rows = [lead for lead in rows if lead.get("needs_touch")]
+    elif show == "hot":
+        rows = [lead for lead in rows if lead.get("is_hot")]
+    elif show == "new":
+        rows = [lead for lead in rows if lead.get("is_new")]
+    return rows
+
+
+def load(viewer: Optional[str] = None, archive_bucket: Optional[str] = None,
+         limit: Optional[int] = None, offset: int = 0,
+         show: Optional[str] = None, agent: Optional[str] = None) -> Dict[str, Any]:
     """The screen's payload, from whichever source is configured.
 
     `viewer=None` is an unscoped session (owner, admin, break-glass operator).
@@ -172,6 +205,16 @@ def load(viewer: Optional[str] = None, archive_bucket: Optional[str] = None) -> 
                 "hot": sum(1 for l in kept if l.get("is_hot")),
                 "new": sum(1 for l in kept if l.get("is_new")),
             }
+        today = str(payload.get("today") or "")
+        full = list(payload.get("leads") or [])
+        counts = dict(payload.get("counts") or {})
+        counts["due"] = sum(1 for lead in full if _due(lead, today))
+        payload["counts"] = counts
+        narrowed = _narrow(full, show, agent, today)
+        page, nxt = _slice(narrowed, limit, offset)
+        payload["leads"] = page
+        payload["matched"] = len(narrowed)
+        payload["next_offset"] = nxt
         return payload
 
     # THE WHERE CLAUSE. owner_person=None means no filter, which is what
@@ -180,23 +223,32 @@ def load(viewer: Optional[str] = None, archive_bucket: Optional[str] = None) -> 
     screen = [_to_screen_row(r) for r in rows]
     screen.sort(key=lambda l: (-l["temperature_rank"], not l["needs_touch"], l["date"]))
     counts = leads_store.counts()
+    today = leads_store.today_local().isoformat()
+    if viewer is None:
+        totals = {k: counts[k] for k in ("all", "needs_touch", "hot", "new")}
+    else:
+        totals = {
+            "all": len(screen),
+            "needs_touch": sum(1 for l in screen if l["needs_touch"]),
+            "hot": sum(1 for l in screen if l["is_hot"]),
+            "new": sum(1 for l in screen if l["is_new"]),
+        }
+    totals["due"] = sum(1 for lead in screen if _due(lead, today))
+    narrowed = _narrow(screen, show, agent, today)
+    page, nxt = _slice(narrowed, limit, offset)
     return {
-        "leads": screen,
+        "leads": page,
         "count": len(screen),
+        "matched": len(narrowed),
+        "next_offset": nxt,
         # The store has no tabs; owners stand in so the UI's grouping still has
         # something meaningful to show.
         "tabs": sorted({l["agent"] for l in screen if l["agent"]}),
         "sheet_id": "",
         "sheet_title": "",
-        "counts": ({k: counts[k] for k in ("all", "needs_touch", "hot", "new")}
-                   if viewer is None else {
-                       "all": len(screen),
-                       "needs_touch": sum(1 for l in screen if l["needs_touch"]),
-                       "hot": sum(1 for l in screen if l["is_hot"]),
-                       "new": sum(1 for l in screen if l["is_new"]),
-                   }),
+        "counts": totals,
         "source": "store",
-        "today": leads_store.today_local().isoformat(),
+        "today": today,
         # In-app default (or app.lead_cadence). Not a reading of the original workbook.
         "cadence": leads_store.cadence_settings(),
     }

@@ -18,7 +18,9 @@ struct InboxScreen: View {
     }
 
     var body: some View {
-        Page(title: "Inbox", subtitle: subtitle) {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: JM.Space.s5) {
+            PageHeader(title: "Inbox", subtitle: subtitle)
             if let problem {
                 ErrorState(
                     label: "Inbox unavailable", message: problem.message, detail: problem.detail,
@@ -46,11 +48,28 @@ struct InboxScreen: View {
             }
 
             if !messages.isEmpty {
-                JMList(items: messages) { message in
+                ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                     InboxRow(message: message)
+                        .padding(.horizontal, JM.Space.s4)
+                        .padding(.vertical, JM.Space.s3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.jmPanel)
+                        .overlay(alignment: .bottom) {
+                            if index < messages.count - 1 {
+                                Rectangle().fill(Color.jmBorder).frame(height: 1)
+                            }
+                        }
                 }
             }
+            }
+            .padding(.horizontal, JM.Space.s4)
+            .padding(.top, JM.Space.s4)
+            .padding(.bottom, JM.Space.s12)
+            .frame(maxWidth: JM.Size.page, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color.jmBg.ignoresSafeArea())
         .task {
             while !Task.isCancelled {
                 await load()
@@ -61,9 +80,12 @@ struct InboxScreen: View {
 
     private func load() async {
         do {
-            data = try await model.client.inbox()
+            let next = try await model.client.inbox()
+            guard !Task.isCancelled else { return }
+            data = next
             problem = nil
         } catch {
+            guard !Task.isCancelled else { return }
             problem = model.problem(for: error, message: "Yamin could not read the inbox.")
         }
     }

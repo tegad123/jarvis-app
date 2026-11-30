@@ -78,9 +78,10 @@ TIMEOUT = httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
 # in main.py unchanged and give one place to swap the store again if needed.
 
 
-def get_history(thread_id: str, after_id: int = 0) -> List[Dict]:
+def get_history(thread_id: str, after_id: int = 0, limit: Optional[int] = None,
+                before_id: int = 0) -> List[Dict]:
     """The stored transcript for a thread, oldest first; newer than after_id if given."""
-    return threads.get_history(thread_id, after_id=after_id)
+    return threads.get_history(thread_id, limit=limit, after_id=after_id, before_id=before_id)
 
 
 def append_messages(thread_id: str, *messages: Dict) -> List[int]:

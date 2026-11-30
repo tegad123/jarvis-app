@@ -46,6 +46,10 @@ struct ChatScreen: View {
     /// A message held back until the person allows Ask.
     @State private var consentDraft: String?
 
+    private static let pageSize = 60
+
+    @State private var hasMore = false
+    @State private var loadingOlder = false
     @State private var lastID = 0
     @State private var readUpTo = 0
     @State private var shownElsewhere: Set<Int> = []
@@ -224,40 +228,16 @@ struct ChatScreen: View {
             let column = min(outer.size.width, JM.Size.chat) - JM.Space.s4 * 2
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 0) {
-                        VStack(alignment: .leading, spacing: JM.Space.s5) {
-                            conversation(width: column)
-                            if let error {
-                                SystemLine(tone: .error, text: error)
-                            }
-                            if let notice {
-                                SystemLine(text: notice)
-                            }
-                            if let verified {
-                                SystemLine(tone: verified.ok ? .done : .error, text: verified.message)
-                            }
-                            if lastAssistant == nil {
-                                SavedActions(saved: [], live: chatActions)
-                            }
-                        }
+                    conversation(width: column)
                         .padding(.horizontal, JM.Space.s4)
                         .padding(.vertical, JM.Space.s6)
                         .frame(maxWidth: JM.Size.chat, alignment: .leading)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: outer.size.height, alignment: .top)
                         .background(GeometryReader { inner in
                             let frame = inner.frame(in: .named("chat"))
                             Color.clear.preference(
                                 key: ChatGeometryKey.self, value: ChatGeometry(bottom: frame.maxY, height: frame.height))
                         })
-                        Color.clear.frame(height: 1).id(Self.end)
-                    }
-                    // As on the web, a conversation starts at the top and
-                    // grows down: one too short to fill the screen sits
-                    // under the header, not on the composer. The column is
-                    // at least as tall as the screen, so the bottom anchor
-                    // below only has something to do once there is more
-                    // than a screenful, and then it shows the latest.
-                    .frame(maxWidth: .infinity, minHeight: outer.size.height, alignment: .top)
                 }
                 .coordinateSpace(name: "chat")
                 .defaultScrollAnchor(.bottom)
@@ -322,6 +302,16 @@ struct ChatScreen: View {
         } else {
             let names = mentionNames
             let last = lastAssistant
+            // The ForEach is a direct child of this stack, which is the
+            // scroll view's content, so a long thread builds the rows on screen.
+            LazyVStack(alignment: .leading, spacing: JM.Space.s3) {
+            if hasMore {
+                JMButton(loadingOlder ? "Loading…" : "Earlier messages", kind: .ghost) {
+                    Task { await loadOlder() }
+                }
+                .disabled(loadingOlder)
+                .frame(maxWidth: .infinity)
+            }
             ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                 let live = turn != nil && message.localId == turn?.answer
                 VStack(alignment: .leading, spacing: JM.Space.s3) {
@@ -367,6 +357,20 @@ struct ChatScreen: View {
                     typingLabel: "Yamin is answering \(answering.joined(separator: " and "))",
                     from: "Yamin", width: width)
             }
+            if let error {
+                SystemLine(tone: .error, text: error)
+            }
+            if let notice {
+                SystemLine(text: notice)
+            }
+            if let verified {
+                SystemLine(tone: verified.ok ? .done : .error, text: verified.message)
+            }
+            if lastAssistant == nil {
+                SavedActions(saved: [], live: chatActions)
+            }
+            Color.clear.frame(height: 1).id(Self.end)
+            }
         }
     }
 
@@ -389,8 +393,10 @@ struct ChatScreen: View {
         // The one thing an operator does not fetch.
         if structureOnly { return }
         do {
-            let history = try await model.client.chatHistory(threadID: thread.threadId)
+            let history = try await model.client.chatHistory(threadID: thread.threadId, limit: Self.pageSize)
+            guard !Task.isCancelled else { return }
             lastID = history.lastId ?? 0
+            hasMore = history.hasMore == true
             answering = history.jarvisAnswering ?? []
             // A turn started before the history arrived stays on screen.
             messages = Self.merge(history.messages.filter { $0.serverId != nil }, into: messages)
@@ -414,6 +420,28 @@ struct ChatScreen: View {
             answering = history.jarvisAnswering ?? []
             if !fresh.isEmpty { messages = Self.merge(fresh, into: messages) }
         } catch {
+            guard !Task.isCancelled else { return }
+            _ = model.words(for: error, fallback: "")
+        }
+    }
+
+    /// The page older than the oldest row on screen. One tap, one page.
+    private func loadOlder() async {
+        guard hasMore, !loadingOlder else { return }
+        guard let oldest = messages.compactMap(\.serverId).min() else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        let wasPinned = pinned
+        pinned = false
+        do {
+            let history = try await model.client.chatHistory(
+                threadID: thread.threadId, before: oldest, limit: Self.pageSize)
+            guard !Task.isCancelled else { return }
+            hasMore = history.hasMore == true
+            messages = Self.merge(history.messages.filter { $0.serverId != nil }, into: messages)
+        } catch {
+            guard !Task.isCancelled else { return }
+            pinned = wasPinned
             _ = model.words(for: error, fallback: "")
         }
     }

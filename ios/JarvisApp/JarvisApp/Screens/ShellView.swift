@@ -385,6 +385,22 @@ struct NavItem: Identifiable {
     var attention = false
 }
 
+enum HomeLine: Identifiable {
+    case direct(ThreadItem)
+    case heading(String, String, CategoryItem?)
+    case channel(ThreadItem)
+    case note(String, String)
+
+    var id: String {
+        switch self {
+        case .direct(let thread): return "direct-\(thread.threadId)"
+        case .heading(_, let key, _): return "heading-\(key)"
+        case .channel(let thread): return "channel-\(thread.threadId)"
+        case .note(let key, _): return "note-\(key)"
+        }
+    }
+}
+
 struct HomeSection: Identifiable {
     var category: CategoryItem
     var channels: [ThreadItem]
@@ -415,6 +431,31 @@ struct HomeView: View {
 
     private var anyChannel: Bool {
         !ungrouped.isEmpty || sections.contains { !$0.channels.isEmpty }
+    }
+
+    /// One row per channel, so the home list builds the rows on screen.
+    private var homeLines: [HomeLine] {
+        var lines: [HomeLine] = []
+        if let direct { lines.append(.direct(direct)) }
+        for section in sections {
+            let key = section.category.categoryId
+            lines.append(.heading(section.category.name, "cat-\(key)", section.category))
+            if section.channels.isEmpty {
+                lines.append(.note("empty-\(key)", "No channels yet."))
+            } else {
+                section.channels.forEach { lines.append(.channel($0)) }
+            }
+        }
+        if !ungrouped.isEmpty || !anyChannel || manager {
+            lines.append(.heading("Channels", "channels", nil))
+            if !ungrouped.isEmpty {
+                ungrouped.forEach { lines.append(.channel($0)) }
+            } else if !anyChannel {
+                let text = loaded ? (error ?? "When a new deal starts, Yamin opens a channel for it.") : "Loading…"
+                lines.append(.note("empty-channels", text))
+            }
+        }
+        return lines
     }
 
     var body: some View {
@@ -450,42 +491,31 @@ struct HomeView: View {
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: layout.gap) {
-                    if let direct {
-                        ConversationRow(thread: direct, onTap: { onOpen(direct) })
-                    }
-                    ForEach(sections) { section in
-                        VStack(alignment: .leading, spacing: 2) {
-                            sectionHeading(section.category.name, below: layout.headingGap) {
-                                if manager {
-                                    JMButton(icon: .more, kind: .ghost, label: "Edit \(section.category.name)") {
-                                        onEditCategory(section.category)
+                LazyVStack(alignment: .leading, spacing: layout.gap) {
+                    ForEach(homeLines) { line in
+                        switch line {
+                        case .direct(let thread):
+                            ConversationRow(thread: thread, onTap: { onOpen(thread) })
+                        case .heading(let label, _, let category):
+                            if let category {
+                                sectionHeading(label, below: layout.headingGap) {
+                                    if manager {
+                                        JMButton(icon: .more, kind: .ghost, label: "Edit \(category.name)") {
+                                            onEditCategory(category)
+                                        }
+                                    }
+                                }
+                            } else {
+                                sectionHeading(label, below: layout.headingGap) {
+                                    if manager {
+                                        JMButton(icon: .plus, kind: .ghost, label: "New category", action: onNewCategory)
                                     }
                                 }
                             }
-                            if section.channels.isEmpty {
-                                note("No channels yet.")
-                            } else {
-                                ForEach(section.channels) { thread in
-                                    channelRow(thread)
-                                }
-                            }
-                        }
-                    }
-                    if !ungrouped.isEmpty || !anyChannel || manager {
-                        VStack(alignment: .leading, spacing: 2) {
-                            sectionHeading("Channels", below: layout.headingGap) {
-                                if manager {
-                                    JMButton(icon: .plus, kind: .ghost, label: "New category", action: onNewCategory)
-                                }
-                            }
-                            if !ungrouped.isEmpty {
-                                ForEach(ungrouped) { thread in
-                                    channelRow(thread)
-                                }
-                            } else if !anyChannel {
-                                note(loaded ? (error ?? "When a new deal starts, Yamin opens a channel for it.") : "Loading…")
-                            }
+                        case .channel(let thread):
+                            channelRow(thread)
+                        case .note(_, let text):
+                            note(text)
                         }
                     }
                 }

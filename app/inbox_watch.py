@@ -150,6 +150,7 @@ def _add_tasks(gmail_id: str, subject: str, sender: str, tasks: List[Dict[str, s
                 task["title"], "jarvis", source="email", assignee="owner",
                 detail=f"From {sender}, subject: {subject}"[:2000],
                 deadline=deadline, source_ref=gmail_id, external_ref=f"gmail:{gmail_id}:{i}",
+                private=True, source_owner="owner",
             )
         except Exception as exc:
             if "UNIQUE" in str(exc).upper():

@@ -18,7 +18,9 @@ struct ApprovalsScreen: View {
     private var resolved: [ApprovalItem] { (items ?? []).filter { !$0.isPending } }
 
     var body: some View {
-        Page(title: "Approvals", subtitle: "Nothing goes out without your say-so") {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: JM.Space.s5) {
+            PageHeader(title: "Approvals", subtitle: "Nothing goes out without your say-so")
             if let problem {
                 ErrorState(
                     label: "Approvals unavailable", message: problem.message, detail: problem.detail,
@@ -34,36 +36,43 @@ struct ApprovalsScreen: View {
                     EmptyState(icon: .approvals, text: "Nothing waiting on you.")
                 }
                 if !pending.isEmpty {
-                    VStack(spacing: JM.Space.s3) {
-                        ForEach(pending) { approval in
-                            ApprovalCard(
-                                approval: approval, busy: busyID == approval.id,
-                                onApprove: { Task { await decide(approval.id, approve: true) } },
-                                onReject: { Task { await decide(approval.id, approve: false) } })
-                        }
+                    ForEach(pending) { approval in
+                        ApprovalCard(
+                            approval: approval, busy: busyID == approval.id,
+                            onApprove: { Task { await decide(approval.id, approve: true) } },
+                            onReject: { Task { await decide(approval.id, approve: false) } })
                     }
                 }
                 if !resolved.isEmpty {
-                    VStack(alignment: .leading, spacing: JM.Space.s3) {
-                        Text("Decided")
-                            .jmText(.caption)
-                            .foregroundStyle(Color.jmFgSecondary)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(resolved) { approval in
-                            ApprovalCard(approval: approval, busy: false, onApprove: {}, onReject: {})
-                        }
+                    Text("Decided")
+                        .jmText(.caption)
+                        .foregroundStyle(Color.jmFgSecondary)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(resolved) { approval in
+                        ApprovalCard(approval: approval, busy: false, onApprove: {}, onReject: {})
                     }
                 }
             }
+            }
+            .padding(.horizontal, JM.Space.s4)
+            .padding(.top, JM.Space.s4)
+            .padding(.bottom, JM.Space.s12)
+            .frame(maxWidth: JM.Size.page, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color.jmBg.ignoresSafeArea())
         .task { await load() }
     }
 
     private func load() async {
         do {
-            items = try await model.client.approvals()
+            let next = try await model.client.approvals()
+            guard !Task.isCancelled else { return }
+            items = next
             problem = nil
         } catch {
+            guard !Task.isCancelled else { return }
             problem = model.problem(for: error, message: "Yamin could not read the approvals queue.")
         }
     }

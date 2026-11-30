@@ -321,11 +321,14 @@ public struct ChatHistory: Decodable, Equatable {
     public var lastId: Int?
     /// Channels: whom Jarvis is answering right now, by name.
     public var jarvisAnswering: [String]?
+    /// True when older messages than this page exist.
+    public var hasMore: Bool?
 
     enum CodingKeys: String, CodingKey {
         case messages
         case threadId = "thread_id"
         case lastId = "last_id"
+        case hasMore = "has_more"
         case jarvisAnswering = "jarvis_answering"
     }
 }
@@ -578,6 +581,17 @@ public struct TaskCounts: Decodable, Equatable {
     }
 }
 
+public struct TaskPerson: Decodable, Equatable, Identifiable {
+    public var personKey: String
+    public var name: String
+    public var id: String { personKey }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case personKey = "person_key"
+    }
+}
+
 public struct TasksResponse: Decodable, Equatable {
     public var tasks: [TaskItem]
     public var counts: TaskCounts?
@@ -585,10 +599,17 @@ public struct TasksResponse: Decodable, Equatable {
     public var source: String?
     public var bodiesVisible: Bool?
     public var notice: String?
+    /// The next page, or nil when this page is the end.
+    public var nextCursor: String?
+    /// Who has a visible task. The chips use this, not just the page on screen.
+    public var assignees: [TaskPerson]?
+    /// How many tasks match, across every page.
+    public var count: Int?
 
     enum CodingKeys: String, CodingKey {
-        case tasks, counts, source, notice
+        case tasks, counts, source, notice, assignees, count
         case bodiesVisible = "bodies_visible"
+        case nextCursor = "next_cursor"
     }
 }
 
@@ -641,6 +662,19 @@ public struct LeadCadence: Decodable, Equatable {
     public var other: Int?
 }
 
+public struct LeadCounts: Decodable, Equatable {
+    public var all: Int?
+    public var needsTouch: Int?
+    public var hot: Int?
+    public var new: Int?
+    public var due: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case all, hot, new, due
+        case needsTouch = "needs_touch"
+    }
+}
+
 public struct LeadsResponse: Decodable, Equatable {
     public var leads: [LeadItem]
     public var count: Int?
@@ -650,6 +684,15 @@ public struct LeadsResponse: Decodable, Equatable {
     /// YYYY-MM-DD in the tenant's zone: what "due today" means.
     public var today: String?
     public var cadence: LeadCadence?
+    /// Totals for the leads this person may see, not the page.
+    public var counts: LeadCounts?
+    /// The next page's offset, or nil when this page is the end.
+    public var nextOffset: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case leads, count, source, tabs, today, cadence, counts
+        case nextOffset = "next_offset"
+    }
 }
 
 public struct LeadTouchItem: Decodable, Equatable, Identifiable {

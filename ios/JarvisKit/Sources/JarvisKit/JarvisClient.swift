@@ -571,9 +571,13 @@ public final class JarvisClient {
     // MARK: Chat
 
     /// `after` is the newest id already on screen: only later rows come back.
-    public func chatHistory(threadID: String, after: Int = 0) async throws -> ChatHistory {
+    /// `before` plus `limit` is the page older than that id. `limit` alone is
+    /// the newest page, so opening a long channel does not download all of it.
+    public func chatHistory(threadID: String, after: Int = 0, before: Int = 0, limit: Int = 0) async throws -> ChatHistory {
         var query = [URLQueryItem(name: "thread_id", value: threadID)]
         if after > 0 { query.append(URLQueryItem(name: "after", value: String(after))) }
+        if before > 0 { query.append(URLQueryItem(name: "before", value: String(before))) }
+        if limit > 0 { query.append(URLQueryItem(name: "limit", value: String(limit))) }
         let data = try await send(method: "GET", path: "/api/chat/history", query: query)
         return try APIDecoding.decode(ChatHistory.self, from: data)
     }
@@ -670,8 +674,10 @@ public final class JarvisClient {
 
     // MARK: Activity, approvals, inbox
 
-    public func feed(limit: Int = 50) async throws -> [FeedEvent] {
-        let data = try await send(method: "GET", path: "/api/feed", query: [URLQueryItem(name: "limit", value: String(limit))])
+    public func feed(limit: Int = 50, before: String? = nil) async throws -> [FeedEvent] {
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before, !before.isEmpty { query.append(URLQueryItem(name: "before", value: before)) }
+        let data = try await send(method: "GET", path: "/api/feed", query: query)
         return try Self.boxed([FeedEvent].self, "events", from: data)
     }
 
@@ -711,8 +717,20 @@ public final class JarvisClient {
         try await tasksResponse().tasks
     }
 
-    public func tasksResponse() async throws -> TasksResponse {
-        let data = try await send(method: "GET", path: "/api/tasks")
+    /// One page. Filters run on the server, over the tasks this person may see.
+    /// Omit `cursor` for the first page.
+    public func tasksResponse(
+        limit: Int? = nil, cursor: String? = nil, status: String? = nil,
+        priority: String? = nil, assignee: String? = nil, stale: Bool? = nil
+    ) async throws -> TasksResponse {
+        var query: [URLQueryItem] = []
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        if let cursor, !cursor.isEmpty { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        if let status, !status.isEmpty { query.append(URLQueryItem(name: "status", value: status)) }
+        if let priority, !priority.isEmpty { query.append(URLQueryItem(name: "priority", value: priority)) }
+        if let assignee, !assignee.isEmpty { query.append(URLQueryItem(name: "assignee", value: assignee)) }
+        if let stale { query.append(URLQueryItem(name: "stale", value: stale ? "true" : "false")) }
+        let data = try await send(method: "GET", path: "/api/tasks", query: query)
         return try APIDecoding.decode(TasksResponse.self, from: data)
     }
 
@@ -746,8 +764,14 @@ public final class JarvisClient {
         try await leadsResponse().leads
     }
 
-    public func leadsResponse() async throws -> LeadsResponse {
-        let data = try await send(method: "GET", path: "/api/leads")
+    /// One page of the leads this person may see. `show` is due, needs_touch, hot, or new.
+    public func leadsResponse(limit: Int? = nil, offset: Int = 0, show: String? = nil, agent: String? = nil) async throws -> LeadsResponse {
+        var query: [URLQueryItem] = []
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        if offset > 0 { query.append(URLQueryItem(name: "offset", value: String(offset))) }
+        if let show, !show.isEmpty, show != "all" { query.append(URLQueryItem(name: "show", value: show)) }
+        if let agent, !agent.isEmpty { query.append(URLQueryItem(name: "agent", value: agent)) }
+        let data = try await send(method: "GET", path: "/api/leads", query: query)
         return try APIDecoding.decode(LeadsResponse.self, from: data)
     }
 

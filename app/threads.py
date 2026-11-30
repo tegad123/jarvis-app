@@ -523,14 +523,26 @@ def thread_exists(thread_id: str, *, allow_archived: bool = True) -> bool:
 
 
 def get_history(thread_id: str, limit: Optional[int] = None,
-                after_id: int = 0) -> List[Dict[str, Any]]:
+                after_id: int = 0, before_id: int = 0) -> List[Dict[str, Any]]:
     """Oldest-first messages for a thread; with after_id, only newer ones
-    (a channel's poll asks for what arrived since the last id it holds)."""
+    (a channel's poll asks for what arrived since the last id it holds).
+
+    before_id plus limit is the page older than the id already on screen.
+    limit alone is the newest page.
+    """
     conn = _ensure()
     if after_id:
+        # A poll is uncapped: the client advances to the thread's max id, so a
+        # short page here would skip everything past it.
         rows = conn.execute(
             "SELECT * FROM messages WHERE thread_id = ? AND id > ? ORDER BY id ASC",
             (thread_id, int(after_id)),
+        ).fetchall()
+    elif before_id and limit:
+        rows = conn.execute(
+            "SELECT * FROM (SELECT * FROM messages WHERE thread_id = ? AND id < ? "
+            "ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+            (thread_id, int(before_id), int(limit)),
         ).fetchall()
     elif limit:
         rows = conn.execute(

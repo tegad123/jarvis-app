@@ -89,8 +89,10 @@ struct SettingsScreen: View {
 
     private func load() async {
         googleOffered = await model.client.authMethods().google
+        guard !Task.isCancelled else { return }
         do {
             let next = try await model.client.googleConnection()
+            guard !Task.isCancelled else { return }
             connection = next
             problem = nil
             if next.status != "disconnected" { phase = .idle }
@@ -176,8 +178,11 @@ private struct WebsiteLoginsSection: View {
     private func load() async {
         do {
             enabled = try await model.client.browserEnabled()
+            guard !Task.isCancelled else { return }
             if enabled { logins = try await model.client.websiteLogins() }
+            guard !Task.isCancelled else { return }
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = model.words(for: error, fallback: "Could not read the saved logins.")
         }
     }
@@ -315,9 +320,11 @@ private struct MacMessagesSection: View {
     private func load() async {
         do {
             let next = try await model.client.macStatus()
+            guard !Task.isCancelled else { return }
             status = next
             if code != nil && !next.devices.isEmpty { code = nil }
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = model.words(for: error, fallback: "Could not read the Mac connection.")
         }
     }
@@ -615,8 +622,11 @@ private struct TeamSection: View {
 
     private func load() async {
         do {
-            team = try await model.client.team()
+            let next = try await model.client.team()
+            guard !Task.isCancelled else { return }
+            team = next
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = model.words(for: error, fallback: "Could not read the team.")
         }
     }
@@ -738,8 +748,11 @@ private struct ChannelsSection: View {
 
     private func load() async {
         do {
-            settings = try await model.client.channelSettings()
+            let next = try await model.client.channelSettings()
+            guard !Task.isCancelled else { return }
+            settings = next
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = model.words(for: error, fallback: "Could not read the channel settings.")
         }
     }

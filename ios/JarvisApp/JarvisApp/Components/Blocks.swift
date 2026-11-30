@@ -74,6 +74,42 @@ struct Page<Actions: View, Content: View>: View {
     }
 }
 
+/// The title row Page draws, for a screen whose list is the scroll view.
+/// A list nested inside Page is built all at once; these screens put the
+/// rows in their own lazy stack instead.
+struct PageHeader<Actions: View>: View {
+    var title: String
+    var subtitle: String?
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: JM.Space.s1) {
+            HStack(spacing: JM.Space.s2) {
+                BackButton()
+                Text(title)
+                    .jmText(.title)
+                    .foregroundStyle(Color.jmFg)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                actions()
+            }
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .jmText(.bodySm)
+                    .foregroundStyle(Color.jmFgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+extension PageHeader where Actions == EmptyView {
+    init(title: String, subtitle: String? = nil) {
+        self.init(title: title, subtitle: subtitle, actions: { EmptyView() })
+    }
+}
+
 extension Page where Actions == EmptyView {
     init(title: String, subtitle: String? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.init(title: title, subtitle: subtitle, actions: { EmptyView() }, content: content)
