@@ -25,6 +25,10 @@ struct RootView: View {
         .tint(Color.jmAccent)
         .task { await model.resume() }
         .onChange(of: scenePhase) { _, phase in
+            // Recorded so a sign-in sheet that ends here can be told from a
+            // Cancel tap. It must not cancel the sheet: the person may be
+            // in another app approving a Google prompt.
+            Platform.noteForeground(phase)
             if phase == .active { Task { await model.resume() } }
         }
     }
