@@ -10,8 +10,12 @@ struct ChatScreen: View {
     var people: [PersonChoice]
     /// Settings → Channels: "mention" or "always".
     var jarvisReplies: String
+    var openingLine = ""
+    var pendingApprovals = 0
     var onRead: () -> Void
     var onThreadsChanged: () -> Void
+    var onConsumeOpening: () -> Void = {}
+    var onApprovals: () -> Void = {}
 
     private struct Turn: Equatable {
         var question: String
@@ -122,6 +126,26 @@ struct ChatScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if !channel && pendingApprovals > 0 {
+                Button(action: onApprovals) {
+                    HStack(spacing: JM.Space.s2) {
+                        Icon(.approvals, size: 16)
+                        Text("\(pendingApprovals) approval\(pendingApprovals == 1 ? "" : "s") waiting")
+                            .font(.system(size: 14, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(Color.jmFg)
+                    .padding(JM.Space.s3)
+                    .background(Color.jmPanel, in: RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous).strokeBorder(Color.jmBorder, lineWidth: 1))
+                }
+                .buttonStyle(JMPlainStyle())
+                .padding(.horizontal, JM.Space.s4)
+                .padding(.top, JM.Space.s3)
+                .frame(maxWidth: JM.Size.chat)
+                .frame(maxWidth: .infinity)
+            }
             transcript
             if !structureOnly {
                 Composer(
@@ -181,7 +205,13 @@ struct ChatScreen: View {
                 },
                 onClose: { consentDraft = nil })
         }
-        .task { await load() }
+        .task {
+            if !openingLine.isEmpty {
+                draft = openingLine
+                onConsumeOpening()
+            }
+            await load()
+        }
         .task {
             guard channel, !structureOnly else { return }
             while !Task.isCancelled {
@@ -320,24 +350,36 @@ struct ChatScreen: View {
                     }
                     if message.isAssistant {
                         let wasStopped = stoppedKey != nil && message.localId == stoppedKey
-                        MessageBubble(
-                            mine: false,
-                            text: message.content,
-                            partial: message.partial == true || wasStopped,
-                            partialLabel: wasStopped ? "You stopped this answer." : nil,
-                            from: channel ? "Yamin" : nil,
-                            width: width)
-                        SavedActions(saved: message.actions ?? [], live: index == last ? chatActions : [])
+                        HStack(alignment: .bottom, spacing: JM.Space.s2) {
+                            if channel {
+                                Avatar(name: "Yamin")
+                            }
+                            VStack(alignment: .leading, spacing: JM.Space.s2) {
+                                MessageBubble(
+                                    mine: false,
+                                    text: message.content,
+                                    partial: message.partial == true || wasStopped,
+                                    partialLabel: wasStopped ? "You stopped this answer." : nil,
+                                    from: channel ? "Yamin" : nil,
+                                    width: max(120, width - (channel ? 40 : 0)))
+                                SavedActions(saved: message.actions ?? [], live: index == last ? chatActions : [])
+                            }
+                        }
                     } else {
                         let mine = !channel || message.author == model.personKey
                         let author = (message.authorName ?? "").isEmpty ? "Earlier message" : (message.authorName ?? "")
-                        MessageBubble(
-                            mine: mine,
-                            text: message.content,
-                            attachments: message.attachments ?? [],
-                            from: mine ? nil : author,
-                            mentions: channel ? names : nil,
-                            width: width)
+                        HStack(alignment: .bottom, spacing: JM.Space.s2) {
+                            if channel && !mine {
+                                Avatar(name: author)
+                            }
+                            MessageBubble(
+                                mine: mine,
+                                text: message.content,
+                                attachments: message.attachments ?? [],
+                                from: mine ? nil : author,
+                                mentions: channel ? names : nil,
+                                width: max(120, width - (channel && !mine ? 40 : 0)))
+                        }
                     }
                 }
             }

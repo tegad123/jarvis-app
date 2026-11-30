@@ -20,6 +20,7 @@ enum LaunchPreview {
         case "00": Stage(.signedOut, connected: false) { ConnectScreen() }
         case "01": Stage(.signedOut) { SignInScreen() }
         case "04": Stage { ShellView() }
+        case "04b": Stage { ShellView(menu: true) }
         case "05":
             Stage {
                 SheetStage {

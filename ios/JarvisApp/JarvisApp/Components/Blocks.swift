@@ -10,12 +10,40 @@ private struct JMBackKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+private struct JMMenuKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
 extension EnvironmentValues {
     /// Set by the shell: on a phone a screen replaces the home list and
     /// needs a way back to it.
     var jmBack: (() -> Void)? {
         get { self[JMBackKey.self] }
         set { self[JMBackKey.self] = newValue }
+    }
+
+    /// Opens the chat-first menu. Set by the shell on every screen.
+    var jmMenu: (() -> Void)? {
+        get { self[JMMenuKey.self] }
+        set { self[JMMenuKey.self] = newValue }
+    }
+}
+
+struct MenuButton: View {
+    @Environment(\.jmMenu) private var menu
+
+    var body: some View {
+        if let menu {
+            Button(action: menu) {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color.jmFg)
+                    .frame(width: JM.Size.touch, height: JM.Size.touch)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(JMPlainStyle())
+            .accessibilityLabel("Menu")
+        }
     }
 }
 
@@ -45,6 +73,7 @@ struct Page<Actions: View, Content: View>: View {
             VStack(alignment: .leading, spacing: JM.Space.s5) {
                 VStack(alignment: .leading, spacing: JM.Space.s1) {
                     HStack(spacing: JM.Space.s2) {
+                        MenuButton()
                         BackButton()
                         Text(title)
                             .jmText(.title)
@@ -85,6 +114,7 @@ struct PageHeader<Actions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: JM.Space.s1) {
             HStack(spacing: JM.Space.s2) {
+                MenuButton()
                 BackButton()
                 Text(title)
                     .jmText(.title)

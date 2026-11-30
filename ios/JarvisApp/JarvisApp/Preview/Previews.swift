@@ -75,6 +75,10 @@ let previewPeople = [
     Stage { ShellView() }
 }
 
+#Preview("04b Menu") {
+    Stage { ShellView(menu: true) }
+}
+
 #Preview("05 New channel sheet") {
     Stage {
         SheetStage {

@@ -1,9 +1,9 @@
 import SwiftUI
 import JarvisKit
 
-/// The signed-in app, as `Shell` in frontend/src/App.tsx runs it on a phone:
-/// the home list fills the screen, and picking a row replaces it with that
-/// screen, which has a way back.
+/// The signed-in app. Home is a new chat. The menu drawer, over a scrim,
+/// holds search, Ask Yamin, the nav, and the channels. There is no tab bar.
+/// A screen still replaces home and can come back.
 enum NavID: String, Equatable {
     case feed, approvals, inbox, tasks, leads, settings
 }
@@ -36,6 +36,10 @@ struct ShellView: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var route: Route?
+    @State private var menuOpen: Bool
+    @State private var homeDraft = ""
+    @State private var openTasks = 0
+    @State private var leadsDue = 0
     @State private var threads: [ThreadItem]?
     @State private var categories: [CategoryItem] = []
     @State private var jarvisReplies = "mention"
@@ -48,9 +52,10 @@ struct ShellView: View {
     @State private var sheetBusy = false
     @State private var sheetError: String?
 
-    /// Previews open straight onto a screen.
-    init(route: Route? = nil) {
+    /// Previews open straight onto a screen, or with the menu already open.
+    init(route: Route? = nil, menu: Bool = false) {
         _route = State(initialValue: route)
+        _menuOpen = State(initialValue: menu)
     }
 
     private var role: String { model.role }
@@ -68,9 +73,56 @@ struct ShellView: View {
         return threads?.first { $0.threadId == id }
     }
 
+    private var chips: [HomeChip] {
+        var items: [HomeChip] = [
+            HomeChip(id: .approvals, title: "Approvals", icon: .approvals, count: pending) { open(.approvals) },
+        ]
+        if seesInbox {
+            items.append(HomeChip(id: .inbox, title: "Inbox", icon: .inbox, count: inboxUnread) { open(.inbox) })
+        }
+        if model.session?.allows("tasks") != false {
+            items.append(HomeChip(id: .tasks, title: "Tasks", icon: .tasks, count: openTasks) { open(.tasks) })
+        }
+        if model.session?.allows("leads") != false {
+            items.append(HomeChip(id: .leads, title: "Leads", icon: .leads, count: leadsDue) { open(.leads) })
+        }
+        return items
+    }
+
+    private func open(_ id: NavID) {
+        menuOpen = false
+        select(id)
+    }
+
     var body: some View {
-        ZStack {
-            HomeView(
+        ZStack(alignment: .leading) {
+            ChatHome(name: personName, chips: chips, draft: $homeDraft) { text in
+                homeDraft = text
+                if let direct {
+                    menuOpen = false
+                    route = .thread(direct.threadId)
+                }
+            }
+            .accessibilityHidden(route != nil || menuOpen)
+
+            if let route {
+                screen(route)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.jmBg.ignoresSafeArea())
+                    .environment(\.jmBack, { self.route = nil })
+                    .overlay(alignment: .leading) { backSwipe }
+                    .transition(.move(edge: .trailing))
+                    .zIndex(1)
+            }
+
+            if menuOpen {
+                Color.jmScrim
+                    .ignoresSafeArea()
+                    .onTapGesture { menuOpen = false }
+                    .accessibilityLabel("Close menu")
+                    .accessibilityAddTraits(.isButton)
+                    .zIndex(2)
+                HomeView(
                 nav: nav,
                 direct: direct,
                 sections: sections,
@@ -81,8 +133,12 @@ struct ShellView: View {
                 hasCategories: !categories.isEmpty,
                 personName: personName,
                 roleLabel: Roles.label(role),
-                onSelect: select,
-                onOpen: { route = .thread($0.threadId) },
+                onSelect: open,
+                onOpen: { thread in
+                    menuOpen = false
+                    homeDraft = ""
+                    route = .thread(thread.threadId)
+                },
                 onNewChannel: {
                     sheetError = nil
                     channelSheet = .create
@@ -104,19 +160,14 @@ struct ShellView: View {
                     categorySheet = .move(threadID: thread.threadId, threadName: thread.name, current: thread.categoryId ?? "")
                 },
                 onArchive: { thread in Task { await archive(thread) } }
-            )
-            .accessibilityHidden(route != nil)
-
-            if let route {
-                screen(route)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.jmBg.ignoresSafeArea())
-                    .environment(\.jmBack, { self.route = nil })
-                    .overlay(alignment: .leading) { backSwipe }
-                    .transition(.move(edge: .trailing))
-                    .zIndex(1)
+                )
+                .frame(width: 320)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .background(Color.jmBg.ignoresSafeArea())
+                .zIndex(3)
             }
         }
+        .environment(\.jmMenu, { menuOpen = true })
         .animation(JM.Motion.easeOut(JM.Motion.sheet), value: route)
         .jmSheet(isPresented: channelSheet != nil, onClose: closeSheets) {
             if let mode = channelSheet {
@@ -147,6 +198,9 @@ struct ShellView: View {
         }
         .task {
             await every(60) { await loadInboxCount() }
+        }
+        .task {
+            await every(30) { await loadChipCounts() }
         }
     }
 
@@ -224,8 +278,12 @@ struct ShellView: View {
             if let thread = openThread {
                 ChatScreen(
                     thread: thread, people: people, jarvisReplies: jarvisReplies,
+                    openingLine: homeDraft,
+                    pendingApprovals: thread.direct ? pending : 0,
                     onRead: { markRead(id) },
-                    onThreadsChanged: { Task { await loadThreads() } })
+                    onThreadsChanged: { Task { await loadThreads() } },
+                    onConsumeOpening: { homeDraft = "" },
+                    onApprovals: { open(.approvals) })
                 .id(thread.threadId)
             } else if threads == nil && threadsError == nil {
                 Color.jmBg
@@ -299,6 +357,20 @@ struct ShellView: View {
             inboxUnread = try await model.client.inbox().waiting
         } catch {
             _ = model.words(for: error, fallback: "")
+        }
+    }
+
+    /// Chip numbers from the same pages the screens use, one row each.
+    private func loadChipCounts() async {
+        if model.session?.allows("tasks") != false {
+            if let page = try? await model.client.tasksResponse(limit: 1), !Task.isCancelled {
+                openTasks = (page.counts?.open ?? 0) + (page.counts?.inProgress ?? 0)
+            }
+        }
+        if model.session?.allows("leads") != false {
+            if let page = try? await model.client.leadsResponse(limit: 1), !Task.isCancelled {
+                leadsDue = page.counts?.due ?? 0
+            }
         }
     }
 
@@ -429,28 +501,51 @@ struct HomeView: View {
     var onMove: (ThreadItem) -> Void
     var onArchive: (ThreadItem) -> Void
 
+    @State private var search = ""
+
+    private var query: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var visibleNav: [NavItem] {
+        guard !query.isEmpty else { return nav }
+        return nav.filter { $0.label.localizedCaseInsensitiveContains(query) }
+    }
+
     private var anyChannel: Bool {
         !ungrouped.isEmpty || sections.contains { !$0.channels.isEmpty }
+    }
+
+    private func matches(_ text: String) -> Bool {
+        query.isEmpty || text.localizedCaseInsensitiveContains(query)
     }
 
     /// One row per channel, so the home list builds the rows on screen.
     private var homeLines: [HomeLine] {
         var lines: [HomeLine] = []
-        if let direct { lines.append(.direct(direct)) }
+        if let direct, matches(direct.name) || matches("Ask Yamin") || query.isEmpty {
+            lines.append(.direct(direct))
+        }
         for section in sections {
+            let shown = section.channels.filter { matches($0.name) || matches(section.category.name) }
+            if !query.isEmpty && shown.isEmpty && !matches(section.category.name) { continue }
             let key = section.category.categoryId
             lines.append(.heading(section.category.name, "cat-\(key)", section.category))
-            if section.channels.isEmpty {
-                lines.append(.note("empty-\(key)", "No channels yet."))
+            if shown.isEmpty {
+                if query.isEmpty { lines.append(.note("empty-\(key)", "No channels yet.")) }
             } else {
-                section.channels.forEach { lines.append(.channel($0)) }
+                shown.forEach { lines.append(.channel($0)) }
             }
         }
-        if !ungrouped.isEmpty || !anyChannel || manager {
+        let loose = ungrouped.filter { matches($0.name) || matches("Channels") }
+        if !query.isEmpty && loose.isEmpty && !matches("Channels") {
+            return lines
+        }
+        if !loose.isEmpty || !anyChannel || manager {
             lines.append(.heading("Channels", "channels", nil))
-            if !ungrouped.isEmpty {
-                ungrouped.forEach { lines.append(.channel($0)) }
-            } else if !anyChannel {
+            if !loose.isEmpty {
+                loose.forEach { lines.append(.channel($0)) }
+            } else if !anyChannel && query.isEmpty {
                 let text = loaded ? (error ?? "When a new deal starts, Yamin opens a channel for it.") : "Loading…"
                 lines.append(.note("empty-channels", text))
             }
@@ -484,8 +579,12 @@ struct HomeView: View {
             .frame(minHeight: JM.Size.control)
             .padding(.leading, JM.Space.s3)
 
+            JMField("Search", text: $search)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
             VStack(spacing: 2) {
-                ForEach(nav) { item in
+                ForEach(visibleNav) { item in
                     navRow(item)
                 }
             }
@@ -562,7 +661,9 @@ struct HomeView: View {
             Text(label)
                 .jmText(.caption)
                 .foregroundStyle(Color.jmFgSecondary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
             trailing()

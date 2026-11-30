@@ -38,7 +38,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var checking = false
     /// A sentence for the first screen, such as a deletion receipt.
     @Published var status: String?
-    /// The web's theme switch: dark unless the person chose light.
+    /// Light unless the person chose dark.
     @Published var light: Bool {
         didSet { UserDefaults.standard.set(light ? "light" : "dark", forKey: Self.themeKey) }
     }
@@ -52,7 +52,8 @@ final class AppModel: ObservableObject {
         webSignIn = .shared
         let saved = UserDefaults.standard.string(forKey: Self.originKey) ?? ""
         originText = saved
-        light = UserDefaults.standard.string(forKey: Self.themeKey) == "light"
+        // Light is the primary theme. A saved "dark" stays dark.
+        light = UserDefaults.standard.string(forKey: Self.themeKey) != "dark"
         let consent = UserDefaults.standard.bool(forKey: Self.consentKey)
         client = JarvisClient(
             transport: URLSessionTransport(), aiConsent: consent, sessionStore: DeviceSessionStore.make())
