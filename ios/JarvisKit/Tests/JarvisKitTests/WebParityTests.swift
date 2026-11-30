@@ -731,6 +731,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(PreviewTransport.session(.empty)?.personKey, "dana")
         XCTAssertEqual(PreviewTransport.session(.member)?.role, "member")
         XCTAssertNil(PreviewTransport.session(.signedOut))
+        XCTAssertEqual(PreviewTransport.session(.crowded)?.displayName, PreviewTransport.longOwnerName)
     }
 
     func testPreviewScenariosDiffer() async throws {
@@ -741,6 +742,11 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(memberLeads.count, 2)
         let memberThreads = try await member.threads()
         XCTAssertLessThan(memberThreads.threads.count, 5)
+        let ownerThreads = try await PreviewTransport.client(.owner).threads()
+        let crowded = try await PreviewTransport.client(.crowded).threads()
+        XCTAssertEqual(crowded.threads.count, ownerThreads.threads.count + 18)
+        XCTAssertTrue(crowded.threads.contains { $0.name == "212 E 24th St" && ($0.preview ?? "").isEmpty })
+        XCTAssertTrue(crowded.threads.contains { $0.name.count > 40 })
 
         let empty = PreviewTransport.client(.empty)
         let emptyTasks = try await empty.tasks()

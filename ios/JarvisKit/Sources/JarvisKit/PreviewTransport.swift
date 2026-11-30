@@ -15,6 +15,8 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         case empty
         /// Not signed in: every signed-in route answers 401.
         case signedOut
+        /// The owner, with a long name and enough channels to fill the drawer.
+        case crowded
     }
 
     /// The zone every preview renders in, and the zone the web reference
@@ -49,6 +51,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         case .signedOut: source = nil
         case .member: source = PreviewFixtures.member["/api/session"]
         case .owner, .empty: source = PreviewFixtures.owner["/api/session"]
+        case .crowded: source = Self.longDisplayName(PreviewFixtures.owner["/api/session"] ?? "")
         }
         return source.flatMap { try? JSONDecoder().decode(SessionInfo.self, from: Data($0.utf8)) }
     }
@@ -62,6 +65,12 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             var text = resolve(body)
             if path == "/api/tasks", let status = Self.queryValue("status", query: request.url?.query) {
                 text = Self.tasks(text, status: status)
+            }
+            if scenario == .crowded, path == "/api/session" {
+                text = Self.longDisplayName(text)
+            }
+            if scenario == .crowded, path == "/api/threads" {
+                text = Self.extraChannels(text)
             }
             return (Data(text.utf8), response(request, 200))
         }
@@ -112,7 +121,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         switch scenario {
         case .signedOut:
             return Self.open.contains(path) ? PreviewFixtures.owner[path] : nil
-        case .owner:
+        case .owner, .crowded:
             return pick(PreviewFixtures.owner)
         case .member:
             return pick(PreviewFixtures.member) ?? pick(PreviewFixtures.owner)
@@ -120,6 +129,59 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             return Self.empty[path] ?? (path == "/api/chat/history" ? Self.emptyHistory : nil)
                 ?? pick(PreviewFixtures.owner)
         }
+    }
+
+    /// A name long enough that the drawer footer has to ellipsize it.
+    static let longOwnerName = "Spencer Huck of Whitfield Brokerage"
+
+    private static func longDisplayName(_ json: String) -> String {
+        json.replacingOccurrences(of: "\"Dana Whitfield\"", with: "\"\(longOwnerName)\"")
+    }
+
+    /// Channels past the fold, including the address from the overlap report
+    /// and one name longer than the drawer row.
+    private static let extraChannelNames = [
+        "212 E 24th St",
+        "The Whitfield Building at 400 North Michigan Avenue, Chicago",
+        "88 Harbor Point",
+        "14 Sycamore Court",
+        "901 Lake Shore Drive",
+        "55 West Elm, Unit 12B",
+        "The Alder Annex at 128 Alder Avenue South",
+        "3 Marsh Lane",
+        "440 North Clark",
+        "18 Prairie View",
+        "77 East Chestnut",
+        "2100 Lincoln Park West",
+        "9 Old Orchard",
+        "600 West Chicago Avenue, Suite 400",
+        "12 Division Street",
+        "301 East Erie",
+        "48 Astor Street",
+        "1500 North State Parkway",
+    ]
+
+    private static func extraChannels(_ json: String) -> String {
+        guard let data = json.data(using: .utf8),
+            var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            var threads = root["threads"] as? [[String: Any]]
+        else { return json }
+        for (index, name) in extraChannelNames.enumerated() {
+            threads.append([
+                "thread_id": "ch-extra-\(index)",
+                "name": name,
+                "created_by": "user",
+                "archived": false,
+                "is_direct": false,
+                "preview": "",
+                "unread": false,
+            ])
+        }
+        root["threads"] = threads
+        guard let out = try? JSONSerialization.data(withJSONObject: root),
+            let text = String(data: out, encoding: .utf8)
+        else { return json }
+        return text
     }
 
     private static func queryValue(_ name: String, query: String?) -> String? {

@@ -21,6 +21,7 @@ enum LaunchPreview {
         case "01": Stage(.signedOut) { SignInScreen() }
         case "04": Stage { ShellView() }
         case "04b": Stage { ShellView(menu: true) }
+        case "04c": Stage(.crowded, light: true) { ShellView(menu: true, revealListEnd: true) }
         case "05":
             Stage {
                 SheetStage {

@@ -79,6 +79,10 @@ let previewPeople = [
     Stage { ShellView(menu: true) }
 }
 
+#Preview("04c Menu, scrolled") {
+    Stage(.crowded, light: true) { ShellView(menu: true, revealListEnd: true) }
+}
+
 #Preview("05 New channel sheet") {
     Stage {
         SheetStage {

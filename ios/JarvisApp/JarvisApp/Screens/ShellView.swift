@@ -52,11 +52,14 @@ struct ShellView: View {
     @State private var categorySheet: CategorySheetMode?
     @State private var sheetBusy = false
     @State private var sheetError: String?
+    /// A preview of a long drawer scrolls the channel list to its last row.
+    private let revealListEnd: Bool
 
     /// Previews open straight onto a screen, or with the menu already open.
-    init(route: Route? = nil, menu: Bool = false) {
+    init(route: Route? = nil, menu: Bool = false, revealListEnd: Bool = false) {
         _route = State(initialValue: route)
         _menuOpen = State(initialValue: menu)
+        self.revealListEnd = revealListEnd
     }
 
     private var role: String { model.role }
@@ -159,7 +162,8 @@ struct ShellView: View {
                 onCompose: { homeDraft = ""; sendHomeLine = false; menuOpen = false; route = nil },
                 askSelected: askSelected,
                 selectedNav: selectedNav,
-                onAsk: { openAsk("") }
+                onAsk: { openAsk("") },
+                revealListEnd: revealListEnd
                 )
                 .frame(width: 326)
                 .frame(maxHeight: .infinity, alignment: .top)
@@ -538,6 +542,8 @@ struct HomeView: View {
     var askSelected = false
     var selectedNav: NavID?
     var onAsk: () -> Void = {}
+    /// Scroll the channel list to its last row once the channels have loaded.
+    var revealListEnd = false
 
     @State private var search = ""
 
@@ -591,6 +597,9 @@ struct HomeView: View {
         return lines
     }
 
+    /// The last row's id, so a preview can scroll there after the list loads.
+    private var listEndToken: String { homeLines.last?.id ?? "" }
+
     var body: some View {
         GeometryReader { proxy in
             content(HomeLayout(
@@ -599,15 +608,28 @@ struct HomeView: View {
         }
         // A sheet's keyboard must not re-space the list behind it.
         .ignoresSafeArea(.keyboard)
-        .background(Color.jmBg.ignoresSafeArea())
+        .background(Color.cfBg.ignoresSafeArea())
     }
 
     private func content(_ layout: HomeLayout) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            chrome(layout)
+            channelList(layout)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            footerBar(layout)
+        }
+    }
+
+    /// Title, search, and the fixed nav. Opaque, with a hairline under
+    /// Settings, so a channel row cannot show through the boundary.
+    private func chrome(_ layout: HomeLayout) -> some View {
         VStack(alignment: .leading, spacing: layout.gap) {
             HStack {
                 Text("Yamin")
                     .jmText(.heading)
                     .foregroundStyle(Color.jmFg)
+                    .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if manager {
@@ -645,45 +667,81 @@ struct HomeView: View {
                 }
             }
             .padding(.top, 12)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: layout.gap) {
-                    ForEach(homeLines) { line in
-                        switch line {
-                        case .direct(let thread):
-                            ConversationRow(thread: thread, onTap: { onOpen(thread) })
-                        case .heading(let label, _, let category):
-                            if let category {
-                                sectionHeading(label, below: layout.headingGap) {
-                                    if manager {
-                                        JMButton(icon: .more, kind: .ghost, label: "Edit \(category.name)") {
-                                            onEditCategory(category)
-                                        }
-                                    }
-                                }
-                            } else {
-                                sectionHeading(label, below: layout.headingGap) {
-                                    if manager {
-                                        JMButton(icon: .plus, kind: .ghost, label: "New category", action: onNewCategory)
-                                    }
-                                }
-                            }
-                        case .channel(let thread):
-                            channelRow(thread)
-                        case .note(_, let text):
-                            note(text)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-
-            footer
         }
         .padding(.horizontal, JM.Space.s3)
         .padding(.top, layout.top)
-        .padding(.bottom, layout.bottom)
+        .padding(.bottom, layout.gap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.cfBg)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.cfBd).frame(height: 1)
+        }
+        .zIndex(1)
+    }
+
+    /// The channel list ends where the nav ends and where the footer begins.
+    private func channelList(_ layout: HomeLayout) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                rows(layout, lazy: !revealListEnd)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, JM.Space.s2)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(revealListEnd ? .bottom : .top)
+            .onChange(of: listEndToken, initial: true) { _, token in
+                guard revealListEnd, !token.isEmpty else { return }
+                proxy.scrollTo(token, anchor: .bottom)
+            }
+        }
+        .padding(.horizontal, JM.Space.s3)
+        .background(Color.cfBg)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func rows(_ layout: HomeLayout, lazy: Bool) -> some View {
+        if lazy {
+            LazyVStack(alignment: .leading, spacing: layout.gap) {
+                ForEach(homeLines) { line in
+                    lineView(line, layout: layout)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: layout.gap) {
+                ForEach(homeLines) { line in
+                    lineView(line, layout: layout)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func lineView(_ line: HomeLine, layout: HomeLayout) -> some View {
+        switch line {
+        case .direct(let thread):
+            ConversationRow(thread: thread, onTap: { onOpen(thread) })
+        case .heading(let label, _, let category):
+            if let category {
+                sectionHeading(label, below: layout.headingGap) {
+                    if manager {
+                        JMButton(icon: .more, kind: .ghost, label: "Edit \(category.name)") {
+                            onEditCategory(category)
+                        }
+                    }
+                }
+            } else {
+                sectionHeading(label, below: layout.headingGap) {
+                    if manager {
+                        JMButton(icon: .plus, kind: .ghost, label: "New category", action: onNewCategory)
+                    }
+                }
+            }
+        case .channel(let thread):
+            channelRow(thread)
+        case .note(_, let text):
+            note(text)
+        }
     }
 
     private func navIcon(_ id: NavID) -> CFIcon.Name {
@@ -716,6 +774,8 @@ struct HomeView: View {
                 CFIcon(name: icon, size: 20, filled: filled)
                 Text(title)
                     .font(CFType.font(16, selected ? .medium : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let badge {
                     CFCount(text: "\(badge)")
@@ -740,8 +800,8 @@ struct HomeView: View {
             Text(label)
                 .jmText(.caption)
                 .foregroundStyle(Color.jmFgSecondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .layoutPriority(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
@@ -778,13 +838,23 @@ struct HomeView: View {
         }
     }
 
-    private var footer: some View {
+    /// Profile row. Opaque drawer surface, so a channel cannot draw through
+    /// the name, and the list ends above it via safeAreaInset.
+    private func footerBar(_ layout: HomeLayout) -> some View {
         HStack(spacing: JM.Space.s2) {
             Avatar(name: personName)
             VStack(alignment: .leading, spacing: 0) {
-                Text(personName).jmText(.label).foregroundStyle(Color.jmFg).lineLimit(1)
+                Text(personName)
+                    .jmText(.label)
+                    .foregroundStyle(Color.jmFg)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 if !roleLabel.isEmpty {
-                    Text(roleLabel).jmText(.caption).foregroundStyle(Color.jmFgSecondary)
+                    Text(roleLabel)
+                        .jmText(.caption)
+                        .foregroundStyle(Color.jmFgSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -794,14 +864,20 @@ struct HomeView: View {
             ) {
                 model.light.toggle()
             }
+            .layoutPriority(1)
             JMButton(icon: .signout, kind: .ghost, label: "Sign out") {
                 Task { await model.signOut() }
             }
+            .layoutPriority(1)
         }
         .padding(.leading, JM.Space.s1)
+        .padding(.horizontal, JM.Space.s3)
         .padding(.top, JM.Space.s3)
+        .padding(.bottom, layout.bottom > 0 ? layout.bottom : JM.Space.s2)
+        .frame(maxWidth: .infinity)
+        .background(Color.cfBg)
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.jmBorder).frame(height: 1)
+            Rectangle().fill(Color.cfBd).frame(height: 1)
         }
     }
 }
@@ -942,6 +1018,7 @@ struct ConversationRow: View {
                         .jmText(.label, weight: unread ? .semibold : nil)
                         .foregroundStyle(Color.jmFg)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let time {
                         Text(time)
@@ -964,6 +1041,7 @@ struct ConversationRow: View {
                     .jmText(.bodySm)
                     .foregroundStyle(Color.jmFgSecondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, JM.Space.s3)
