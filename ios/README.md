@@ -22,7 +22,7 @@ The one thing the server gained for it is Sign in with Apple
 | `JarvisApp/JarvisApp/Preview/Previews.swift` | A `#Preview` per reference screenshot, on the same invented rows, with times in America/Chicago whatever the Mac's zone. |
 | `JarvisApp/JarvisApp/Preview/LaunchPreview.swift` | Debug builds only: `-JarvisPreview <nn>` opens the app on that preview. |
 | `JarvisApp/JarvisApp/Fonts/` | Geist Regular, Medium and SemiBold (SIL Open Font License, `OFL.txt`), the web's typeface. |
-| `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (#2563EB, `--jm-accent`) and `AppIcon`. |
+| `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (navy `#101C38` in light, white in dark) and `AppIcon`. |
 | `reference/web/` | A stub server and a headless-Chrome capture of every web screen at phone size; `screens/` holds the pictures. |
 | `reference/typecheck/` | A Linux type-check of the app's sources against a hand-written copy of the SwiftUI declarations they use, and tests of the app's layout arithmetic. |
 

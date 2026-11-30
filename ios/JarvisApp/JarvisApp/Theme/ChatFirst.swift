@@ -12,15 +12,18 @@ extension Color {
     static let cfFg = Color.jm(dark: 0xF5F5F5, light: 0x0D0D0D)
     static let cfF2 = Color.jm(dark: 0xA6A6A6, light: 0x5D5D5D)
     static let cfF3 = Color.jm(dark: 0x8C8C8C, light: 0x6B6B6B)
-    static let cfAc = Color.jm(dark: 0x2563EB, light: 0x1D4ED8)
-    static let cfOn = Color.jm(dark: 0xFFFFFF, light: 0xFFFFFF)
+    /// Brand accent: white in dark mode, navy #101C38 in light mode.
+    static let cfAc = Color.jm(dark: 0xFFFFFF, light: 0x101C38)
+    /// Ink on the accent: navy on a white control, white on navy.
+    static let cfOn = Color.jm(dark: 0x101C38, light: 0xFFFFFF)
     static let cfOk = Color.jm(dark: 0x4ADE80, light: 0x15803D)
     static let cfWn = Color.jm(dark: 0xFBBF24, light: 0xB45309)
     static let cfDg = Color.jm(dark: 0xF87171, light: 0xDC2626)
     static let cfScrim = Color.jm(dark: 0x000000, light: 0x000000, darkAlpha: 0.60, lightAlpha: 0.35)
     static let cfHot = Color.jm(dark: 0xF87171, light: 0xDC2626)
     static let cfWarm = Color.jm(dark: 0xFBBF24, light: 0xB45309)
-    static let cfCold = Color.jm(dark: 0x7AA7FF, light: 0x1D4ED8)
+    /// Cold leads. Navy in light mode, a light slate in dark mode, not royal blue.
+    static let cfCold = Color.jm(dark: 0xC5D0E6, light: 0x101C38)
 }
 
 enum CFType {

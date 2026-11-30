@@ -26,18 +26,18 @@ extension Color {
     static let jmFgSecondary = Color.jm(dark: 0x8A8A8A, light: 0x666666)
     /// --jm-on-fg
     static let jmOnFg = Color.jm(dark: 0x0A0A0A, light: 0xFFFFFF)
-    /// --jm-accent
-    static let jmAccent = Color.jm(dark: 0x2563EB, light: 0x2563EB)
-    /// --jm-accent-hover: the pressed primary button
-    static let jmAccentPressed = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
-    /// --jm-on-accent
-    static let jmOnAccent = Color.jm(dark: 0xFFFFFF, light: 0xFFFFFF)
-    /// --jm-accent-text
-    static let jmAccentText = Color.jm(dark: 0x60A5FA, light: 0x2563EB)
-    /// --jm-accent-soft
-    static let jmAccentSoft = Color.jm(dark: 0x2563EB, light: 0x2563EB, darkAlpha: 0.14, lightAlpha: 0.12)
-    /// --jm-accent-soft-text
-    static let jmAccentSoftText = Color.jm(dark: 0x60A5FA, light: 0x1D4ED8)
+    /// Brand accent. Light is navy #101C38; dark is white. Not the old royal blue.
+    static let jmAccent = Color.jm(dark: 0xFFFFFF, light: 0x101C38)
+    /// Pressed accent. Dark dims the white; light deepens the navy.
+    static let jmAccentPressed = Color.jm(dark: 0xE6E6E6, light: 0x0A1426)
+    /// Ink on the accent. Navy on the white dark-mode accent, white on navy.
+    static let jmOnAccent = Color.jm(dark: 0x101C38, light: 0xFFFFFF)
+    /// Accent used as text on the canvas.
+    static let jmAccentText = Color.jm(dark: 0xFFFFFF, light: 0x101C38)
+    /// A quiet wash of the accent.
+    static let jmAccentSoft = Color.jm(dark: 0xFFFFFF, light: 0x101C38, darkAlpha: 0.16, lightAlpha: 0.12)
+    /// Text on that wash. White on near-black, navy on near-white.
+    static let jmAccentSoftText = Color.jm(dark: 0xFFFFFF, light: 0x101C38)
     /// --jm-error
     static let jmError = Color.jm(dark: 0xEF4444, light: 0xEF4444)
     /// --jm-scrim

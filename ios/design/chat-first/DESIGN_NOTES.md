@@ -40,8 +40,8 @@ Defined on `.light` / `.dark`. Use the CSS variables; hex values below are the r
 | `--fg` | Primary text / icons | `#0D0D0D` | `#F5F5F5` |
 | `--f2` | Secondary text | `#5D5D5D` | `#A6A6A6` |
 | `--f3` | Tertiary text, placeholders (`input::placeholder`) | `#6B6B6B` | `#8C8C8C` |
-| `--ac` | Accent (pills, badges, primary buttons, unread dots, Yamin avatar) | `#1D4ED8` | `#2563EB` |
-| `--on` | Text/icons on accent | `#FFFFFF` | `#FFFFFF` |
+| `--ac` | Accent (pills, badges, primary buttons, unread dots, Yamin avatar) | `#1D4ED8` in the mockup; the app ships navy `#101C38` | `#2563EB` in the mockup; the app ships white |
+| `--on` | Text/icons on accent | `#FFFFFF` | `#FFFFFF` in the mockup; the app uses navy `#101C38` on the white accent |
 | `--ok` | Success (approved, linked, responded, done check) | `#15803D` | `#4ADE80` |
 | `--wn` | Warning (due today, gone quiet, warm lead) | `#B45309` | `#FBBF24` |
 | `--dg` | Danger (reject, overdue, delete account) | `#DC2626` | `#F87171` |
@@ -58,7 +58,7 @@ Leads only (temperature):
 |---|---|---|
 | `--hot` | `#DC2626` | `#F87171` |
 | `--warm` | `#B45309` | `#FBBF24` |
-| `--cold` | `#1D4ED8` | `#7AA7FF` |
+| `--cold` | `#1D4ED8` in the mockup; the app uses navy `#101C38` | `#7AA7FF` in the mockup; the app uses slate `#C5D0E6` |
 
 Reset CSS (all screens): `body{margin:0}`; links inherit color, no underline (except Sign in footer links, which set `text-decoration: underline`); buttons `font: inherit; color: inherit; background: none; border: 0; padding: 0`; inputs inherit font.
 
