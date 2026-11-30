@@ -5,17 +5,20 @@ import JarvisKit
 /// Follows frontend/src/screens/Ask.tsx.
 struct ChatScreen: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.jmMenu) private var menu
 
     var thread: ThreadItem
     var people: [PersonChoice]
     /// Settings → Channels: "mention" or "always".
     var jarvisReplies: String
     var openingLine = ""
+    var sendOpening = false
     var pendingApprovals = 0
     var onRead: () -> Void
     var onThreadsChanged: () -> Void
     var onConsumeOpening: () -> Void = {}
     var onApprovals: () -> Void = {}
+    var onNewChat: () -> Void = {}
 
     private struct Turn: Equatable {
         var question: String
@@ -49,6 +52,7 @@ struct ChatScreen: View {
     @State private var membersError: String?
     /// A message held back until the person allows Ask.
     @State private var consentDraft: String?
+    @State private var approvals: [ApprovalItem] = []
 
     private static let pageSize = 60
 
@@ -119,14 +123,33 @@ struct ChatScreen: View {
     private var title: String { ProductName.conversationTitle(thread.name, direct: thread.direct) }
 
     private var placeholder: String {
-        if !channel { return "Ask Yamin…" }
+        if !channel { return "Ask anything" }
         return jarvisReplies == "mention" ? "Message \(title) · @yamin to ask Yamin" : "Message \(title)"
+    }
+
+    /// A pending approval this assistant message is about. The id wins; otherwise
+    /// the summary has to appear in the reply, or the reply says it filed a draft.
+    private func draft(for message: ChatMessage) -> ApprovalItem? {
+        guard message.isAssistant else { return nil }
+        let pending = approvals.filter(\.isPending)
+        if let id = message.approvalId, let match = pending.first(where: { $0.id == id }) { return match }
+        if let match = pending.first(where: { message.content.localizedCaseInsensitiveContains($0.summary) }) {
+            return match
+        }
+        let filed = message.content.localizedCaseInsensitiveContains("draft")
+            && message.content.localizedCaseInsensitiveContains("approval")
+        if filed { return pending.first }
+        return nil
+    }
+
+    private var showsApprovalBanner: Bool {
+        pendingApprovals > 0 && !messages.contains { draft(for: $0) != nil }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if !channel && pendingApprovals > 0 {
+            if showsApprovalBanner {
                 Button(action: onApprovals) {
                     HStack(spacing: JM.Space.s2) {
                         Icon(.approvals, size: 16)
@@ -151,7 +174,8 @@ struct ChatScreen: View {
                 Composer(
                     text: $draft,
                     placeholder: placeholder,
-                    label: channel ? "Message \(title)" : "Message Yamin",
+                    label: channel ? "Message" : "Ask Yamin",
+                    fieldSize: channel ? 15 : 16,
                     attachments: pending,
                     uploading: uploading,
                     streaming: streaming,
@@ -162,14 +186,13 @@ struct ChatScreen: View {
                     onProblem: { error = $0 },
                     onRemove: { removed in pending.removeAll { $0.id == removed.id } }
                 )
-                .frame(maxWidth: JM.Size.chat)
-                .padding(.horizontal, JM.Space.s4)
-                .padding(.top, JM.Space.s2)
-                .padding(.bottom, JM.Space.s4)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 30)
                 .frame(maxWidth: .infinity)
             }
         }
-        .background(Color.jmBg.ignoresSafeArea())
+        .background(Color.cfBg.ignoresSafeArea())
         .jmSheet(isPresented: membersOpen, onClose: closeMembers) {
             MembersSheet(
                 channelName: thread.name,
@@ -206,11 +229,19 @@ struct ChatScreen: View {
                 onClose: { consentDraft = nil })
         }
         .task {
-            if !openingLine.isEmpty {
+            if sendOpening, !openingLine.isEmpty {
+                let line = openingLine
+                onConsumeOpening()
+                send(line)
+            } else if !openingLine.isEmpty {
                 draft = openingLine
                 onConsumeOpening()
             }
             await load()
+            if let queue = try? await model.client.approvals() {
+                guard !Task.isCancelled else { return }
+                approvals = queue
+            }
         }
         .task {
             guard channel, !structureOnly else { return }
@@ -227,27 +258,19 @@ struct ChatScreen: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: JM.Space.s2) {
-            BackButton(label: "Back to conversations")
-            Text(title)
-                .jmText(.heading)
-                .foregroundStyle(Color.jmFg)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+        CFBar(
+            title: title,
+            subtitle: channel ? "\(members?.count ?? thread.members?.count ?? 0) members" : "Your private assistant",
+            hairline: channel,
+            leading: channel ? .back : .menu,
+            leadingLabel: channel ? "Back" : "Menu",
+            onLeading: { menu?() }
+        ) {
             if channel {
-                JMButton(
-                    members.map { "\($0.count)" } ?? "—", icon: .members, kind: .ghost, size: .sm,
-                    label: "Members of \(thread.name)"
-                ) {
-                    membersOpen = true
-                }
+                CFIconButton(name: .members, label: "Members of \(thread.name)") { membersOpen = true }
+            } else {
+                CFIconButton(name: .compose, label: "New chat", action: onNewChat)
             }
-        }
-        .padding(.horizontal, JM.Space.s4)
-        .frame(minHeight: 56)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.jmBorder).frame(height: 1)
         }
     }
 
@@ -363,6 +386,15 @@ struct ChatScreen: View {
                                     from: channel ? "Yamin" : nil,
                                     width: max(120, width - (channel ? 40 : 0)))
                                 SavedActions(saved: message.actions ?? [], live: index == last ? chatActions : [])
+                                if let approval = draft(for: message) {
+                                    CFDraftCard(
+                                        title: approval.summary,
+                                        subtitle: channel
+                                            ? "Draft · waiting for \(Wording.firstName(model.session?.displayName ?? "") == "" ? "you" : Wording.firstName(model.session?.displayName ?? ""))"
+                                            : "Draft · waiting for your approval",
+                                        showsWell: !channel,
+                                        review: onApprovals)
+                                }
                             }
                         }
                     } else {
@@ -1162,6 +1194,8 @@ struct Composer: View {
     @Binding var text: String
     var placeholder: String
     var label: String
+    /// Home and Ask are 16; a channel composer is 15.
+    var fieldSize: CGFloat = 16
     var attachments: [AttachmentItem]
     var uploading: Bool
     /// While a reply streams the send button becomes stop.
@@ -1208,37 +1242,46 @@ struct Composer: View {
                 .padding(.horizontal, JM.Space.s2)
                 .padding(.top, JM.Space.s2)
             }
-            HStack(spacing: JM.Space.s1) {
+            HStack(spacing: 0) {
                 AttachmentPicker(disabled: streaming || uploading, onPick: onPick, onProblem: onProblem) {
-                    Icon(.plus, size: 18)
-                        .foregroundStyle(Color.jmFgSecondary)
-                        .frame(width: JM.Size.control, height: JM.Size.control)
-                        .contentShape(Circle())
-                        .opacity(streaming || uploading ? JM.disabledOpacity : 1)
+                    CFIcon(name: .plus, size: 22)
+                        .foregroundStyle(Color.cfFg)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .opacity(streaming || uploading ? 0.35 : 1)
                 }
-                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(.jmFgSecondary))
-                    .font(JMTextStyle.body.font())
-                    .foregroundStyle(Color.jmFg)
+                .accessibilityLabel("Add attachment")
+                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(Color.cfF3))
+                    .font(CFType.font(fieldSize, .regular))
+                    .foregroundStyle(Color.cfFg)
                     .focused($focused)
                     .submitLabel(.send)
                     .onSubmit(submit)
                     .disabled(streaming)
-                    .padding(.horizontal, JM.Space.s2)
-                    .frame(height: JM.Size.control)
+                    .lineLimit(1)
+                    .frame(height: 44)
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel(label)
                 if streaming {
                     JMButton(icon: .stop, kind: .primary, label: "Stop the answer", action: onStop)
                 } else {
-                    JMButton(icon: .send, kind: .primary, label: "Send", action: submit)
-                        .disabled(!canSend)
+                    Button(action: submit) {
+                        CFIcon(name: .send, size: 18, weight: 2.2)
+                            .foregroundStyle(Color.cfOn)
+                            .frame(width: 36, height: 36)
+                            .background(Color.cfAc, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .opacity(canSend ? 1 : 0.35)
+                    }
+                    .buttonStyle(JMPlainStyle())
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send")
                 }
             }
         }
-        .padding(JM.Space.s2)
-        .frame(minHeight: JM.Size.composer)
-        .background(Color.jmPanel, in: box)
-        .overlay(box.strokeBorder(focused ? Color.jmAccent : Color.jmBorder, lineWidth: 1))
+        .padding(5)
+        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Color.cfBd, lineWidth: 1))
         .animation(JM.Motion.easeOut(JM.Motion.press), value: focused)
         .overlay(alignment: .topLeading) {
             if !options.isEmpty {

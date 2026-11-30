@@ -1,19 +1,19 @@
 import SwiftUI
 import JarvisKit
 
-/// The signed-in home: a new chat. The menu, not a tab bar, reaches the
-/// rest of the app. Counts on the chips are the server's, for this person.
+/// New-chat home from the chat-first mockup. A tapped suggestion is sent.
 struct ChatHome: View {
     var name: String
-    var chips: [HomeChip]
+    var approvalCount: Int
+    var unreadCount: Int
+    var followUpCount: Int
+    var showInbox: Bool
+    var showLeads: Bool
     @Binding var draft: String
-    var onSubmit: (String) -> Void
-
-    private static let suggestions = [
-        "Which emails need me today?",
-        "What's on the calendar this week?",
-        "Any warm leads I should chase?",
-    ]
+    var onMenu: () -> Void
+    var onCompose: () -> Void
+    var onOpen: (NavID) -> Void
+    var onSend: (String) -> Void
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
@@ -28,111 +28,125 @@ struct ChatHome: View {
         return "\(hello), \(first)"
     }
 
+    private var needing: Int {
+        (approvalCount > 0 ? 1 : 0) + (showInbox && unreadCount > 0 ? 1 : 0) + (showLeads && followUpCount > 0 ? 1 : 0)
+    }
+
+    private var subline: String {
+        switch needing {
+        case 0: return "Nothing needs you right now."
+        case 1: return "One thing needs you today."
+        default: return "\(needing == 2 ? "Two" : "\(needing)") things need you today."
+        }
+    }
+
+    private var suggestions: [(CFIcon.Name, String)] {
+        [
+            (.mail, "Which emails need me today?"),
+            (.calendar, "What's on my calendar this week?"),
+            (.compose, "Draft a follow-up to my newest lead"),
+        ]
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: JM.Space.s2) {
-                MenuButton()
-                Text("Yamin")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.jmFg)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityAddTraits(.isHeader)
+            CFBar(title: "Yamin", titleTracking: -0.17, onLeading: onMenu) {
+                CFIconButton(name: .compose, label: "New chat", action: onCompose)
             }
-            .padding(.horizontal, JM.Space.s2)
-            .frame(minHeight: 56)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: JM.Space.s5) {
-                    Text(greeting)
-                        .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(Color.jmFg)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("Ask about your leads, mail, or the day.")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color.jmFgSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if !chips.isEmpty {
-                        FlowLayout(spacing: JM.Space.s2, lineSpacing: JM.Space.s2) {
-                            ForEach(chips) { chip in
-                                Button(action: chip.action) {
-                                    chipLabel(chip)
-                                }
-                                .buttonStyle(JMPlainStyle())
-                            }
-                        }
+            VStack(spacing: 14) {
+                Spacer(minLength: 0)
+                CFIcon(name: .sparkle, size: 40)
+                    .foregroundStyle(Color.cfFg)
+                    .accessibilityHidden(true)
+                Text(greeting)
+                    .font(CFType.font(28, .semibold))
+                    .tracking(-0.56)
+                    .foregroundStyle(Color.cfFg)
+                    .multilineTextAlignment(.center)
+                Text(subline)
+                    .font(CFType.font(16, .regular))
+                    .foregroundStyle(Color.cfF2)
+                    .multilineTextAlignment(.center)
+                FlowLayout(spacing: 8, lineSpacing: 8) {
+                    if approvalCount > 0 {
+                        chip("\(approvalCount) approval\(approvalCount == 1 ? "" : "s")", dot: true) { onOpen(.approvals) }
                     }
-
-                    VStack(spacing: JM.Space.s2) {
-                        ForEach(Self.suggestions, id: \.self) { line in
-                            Button {
-                                draft = line
-                            } label: {
-                                Text(line)
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(Color.jmFg)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, JM.Space.s4)
-                                    .padding(.vertical, JM.Space.s3)
-                                    .background(Color.jmPanel, in: RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous))
-                            }
-                            .buttonStyle(JMPlainStyle())
-                        }
+                    if showInbox && unreadCount > 0 {
+                        chip("\(unreadCount) unread", dot: true) { onOpen(.inbox) }
+                    }
+                    if showLeads && followUpCount > 0 {
+                        chip("\(followUpCount) follow-up\(followUpCount == 1 ? "" : "s")", dot: false) { onOpen(.leads) }
                     }
                 }
-                .padding(.horizontal, JM.Space.s4)
-                .padding(.top, JM.Space.s6)
-                .padding(.bottom, JM.Space.s4)
-                .frame(maxWidth: JM.Size.chat, alignment: .leading)
-                .frame(maxWidth: .infinity)
+                .padding(.top, 6)
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(spacing: 0) {
+                ForEach(suggestions, id: \.1) { icon, line in
+                    Button {
+                        onSend(line)
+                    } label: {
+                        HStack(spacing: 12) {
+                            CFIcon(name: icon, size: 18)
+                            Text(line)
+                                .font(CFType.font(15, .regular))
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .foregroundStyle(Color.cfF2)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 48)
+                        .overlay(alignment: .top) { Rectangle().fill(Color.cfBd).frame(height: 1) }
+                    }
+                    .buttonStyle(JMPlainStyle())
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
 
             Composer(
                 text: $draft,
-                placeholder: "Ask Yamin…",
-                label: "Message Yamin",
+                placeholder: "Ask anything",
+                label: "Ask Yamin",
+                fieldSize: 16,
                 attachments: [],
                 uploading: false,
                 streaming: false,
                 mentionables: [],
-                onSubmit: { text in
-                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    draft = ""
-                    onSubmit(trimmed)
-                },
+                onSubmit: onSend,
                 onStop: {},
                 onPick: { _ in },
                 onProblem: { _ in },
                 onRemove: { _ in }
             )
-            .padding(.horizontal, JM.Space.s4)
-            .padding(.top, JM.Space.s2)
-            .padding(.bottom, JM.Space.s4)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 30)
         }
-        .background(Color.jmBg.ignoresSafeArea())
+        .background(Color.cfBg.ignoresSafeArea())
     }
 
-    private func chipLabel(_ chip: HomeChip) -> some View {
-        HStack(spacing: JM.Space.s2) {
-            Icon(chip.icon, size: 14)
-            Text(chip.title)
-                .font(.system(size: 14, weight: .medium))
-                .fixedSize(horizontal: false, vertical: true)
-            if chip.count > 0 {
-                Text("\(chip.count)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .monospacedDigit()
-                    .fixedSize()
+    private func chip(_ title: String, dot: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if dot {
+                    Circle().fill(Color.cfAc).frame(width: 7, height: 7)
+                }
+                Text(title)
+                    .font(CFType.font(14, .medium))
+                    .foregroundStyle(Color.cfFg)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .overlay(Capsule().strokeBorder(Color.cfBd, lineWidth: 1))
         }
-        .foregroundStyle(Color.jmFg)
-        .padding(.horizontal, JM.Space.s3)
-        .padding(.vertical, JM.Space.s2)
-        .background(Color.jmPanel, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.jmBorder, lineWidth: 1))
+        .buttonStyle(JMPlainStyle())
     }
 }
 

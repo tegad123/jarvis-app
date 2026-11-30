@@ -290,6 +290,8 @@ public struct ChatMessage: Decodable, Equatable, Identifiable {
     public var partial: Bool?
     public var attachments: [AttachmentItem]?
     public var actions: [SavedChatAction]?
+    /// A pending approval this reply filed, when the server names one.
+    public var approvalId: String?
 
     public var id: String {
         if let serverId { return "s\(serverId)" }
@@ -312,6 +314,7 @@ public struct ChatMessage: Decodable, Equatable, Identifiable {
         case role, content, author, ts, partial, attachments, actions
         case serverId = "id"
         case authorName = "author_name"
+        case approvalId = "approval_id"
     }
 }
 

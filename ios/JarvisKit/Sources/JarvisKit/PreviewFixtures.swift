@@ -190,6 +190,7 @@ enum PreviewFixtures {
    "id": 102,
    "role": "assistant",
    "content": "Two need you today: the Alder Ave inspection reply and the Marsh counter-offer.\n\nThe rest are filed. I drafted a reply to the inspector and left it in Approvals.",
+   "approval_id": "apr-1",
    "ts": "@@TS:780@@"
   },
   {

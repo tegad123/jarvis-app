@@ -204,14 +204,28 @@ struct ApprovalCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if canApprove || canReject {
-                    HStack(spacing: JM.Space.s2) {
-                        if canApprove {
-                            JMButton(
-                                busy ? "Saving…" : ApprovalWording.approveLabel(approval),
-                                kind: .primary, wide: true, action: onApprove)
-                        }
+                    HStack(spacing: 8) {
                         if canReject {
-                            JMButton("Reject", wide: true, action: onReject)
+                            Button(action: onReject) {
+                                Text("Reject")
+                                    .font(CFType.font(15, .semibold))
+                                    .foregroundStyle(Color.cfDg)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .overlay(Capsule().strokeBorder(Color.cfBd, lineWidth: 1))
+                            }
+                            .buttonStyle(JMPlainStyle())
+                        }
+                        if canApprove {
+                            Button(action: onApprove) {
+                                Text(busy ? "Saving…" : ApprovalWording.approveLabel(approval))
+                                    .font(CFType.font(15, .semibold))
+                                    .foregroundStyle(Color.cfOn)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .background(Color.cfAc, in: Capsule())
+                            }
+                            .buttonStyle(JMPlainStyle())
                         }
                     }
                     .disabled(busy)

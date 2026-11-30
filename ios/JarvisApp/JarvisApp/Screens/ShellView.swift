@@ -38,6 +38,7 @@ struct ShellView: View {
     @State private var route: Route?
     @State private var menuOpen: Bool
     @State private var homeDraft = ""
+    @State private var sendHomeLine = false
     @State private var openTasks = 0
     @State private var leadsDue = 0
     @State private var threads: [ThreadItem]?
@@ -73,22 +74,6 @@ struct ShellView: View {
         return threads?.first { $0.threadId == id }
     }
 
-    private var chips: [HomeChip] {
-        var items: [HomeChip] = [
-            HomeChip(id: .approvals, title: "Approvals", icon: .approvals, count: pending) { open(.approvals) },
-        ]
-        if seesInbox {
-            items.append(HomeChip(id: .inbox, title: "Inbox", icon: .inbox, count: inboxUnread) { open(.inbox) })
-        }
-        if model.session?.allows("tasks") != false {
-            items.append(HomeChip(id: .tasks, title: "Tasks", icon: .tasks, count: openTasks) { open(.tasks) })
-        }
-        if model.session?.allows("leads") != false {
-            items.append(HomeChip(id: .leads, title: "Leads", icon: .leads, count: leadsDue) { open(.leads) })
-        }
-        return items
-    }
-
     private func open(_ id: NavID) {
         menuOpen = false
         select(id)
@@ -96,13 +81,24 @@ struct ShellView: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            ChatHome(name: personName, chips: chips, draft: $homeDraft) { text in
-                homeDraft = text
-                if let direct {
+            ChatHome(
+                name: personName,
+                approvalCount: pending,
+                unreadCount: inboxUnread,
+                followUpCount: leadsDue,
+                showInbox: seesInbox,
+                showLeads: model.session?.allows("leads") != false,
+                draft: $homeDraft,
+                onMenu: { menuOpen = true },
+                onCompose: { homeDraft = ""; sendHomeLine = false },
+                onOpen: open,
+                onSend: { text in
+                    homeDraft = text
+                    sendHomeLine = true
                     menuOpen = false
-                    route = .thread(direct.threadId)
+                    if let direct { route = .thread(direct.threadId) }
                 }
-            }
+            )
             .accessibilityHidden(route != nil || menuOpen)
 
             if let route {
@@ -116,7 +112,7 @@ struct ShellView: View {
             }
 
             if menuOpen {
-                Color.jmScrim
+                Color.cfScrim
                     .ignoresSafeArea()
                     .onTapGesture { menuOpen = false }
                     .accessibilityLabel("Close menu")
@@ -159,9 +155,10 @@ struct ShellView: View {
                     sheetError = nil
                     categorySheet = .move(threadID: thread.threadId, threadName: thread.name, current: thread.categoryId ?? "")
                 },
-                onArchive: { thread in Task { await archive(thread) } }
+                onArchive: { thread in Task { await archive(thread) } },
+                onCompose: { homeDraft = ""; sendHomeLine = false; menuOpen = false; route = nil }
                 )
-                .frame(width: 320)
+                .frame(width: 326)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .background(Color.jmBg.ignoresSafeArea())
                 .zIndex(3)
@@ -279,11 +276,13 @@ struct ShellView: View {
                 ChatScreen(
                     thread: thread, people: people, jarvisReplies: jarvisReplies,
                     openingLine: homeDraft,
-                    pendingApprovals: thread.direct ? pending : 0,
+                    sendOpening: sendHomeLine,
+                    pendingApprovals: pending,
                     onRead: { markRead(id) },
                     onThreadsChanged: { Task { await loadThreads() } },
-                    onConsumeOpening: { homeDraft = "" },
-                    onApprovals: { open(.approvals) })
+                    onConsumeOpening: { homeDraft = ""; sendHomeLine = false },
+                    onApprovals: { open(.approvals) },
+                    onNewChat: { homeDraft = ""; sendHomeLine = false; self.route = nil })
                 .id(thread.threadId)
             } else if threads == nil && threadsError == nil {
                 Color.jmBg
@@ -500,6 +499,7 @@ struct HomeView: View {
     var onRename: (ThreadItem) -> Void
     var onMove: (ThreadItem) -> Void
     var onArchive: (ThreadItem) -> Void
+    var onCompose: () -> Void = {}
 
     @State private var search = ""
 
@@ -579,9 +579,22 @@ struct HomeView: View {
             .frame(minHeight: JM.Size.control)
             .padding(.leading, JM.Space.s3)
 
-            JMField("Search", text: $search)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    CFIcon(name: .search, size: 18)
+                        .foregroundStyle(Color.cfF3)
+                    TextField("Search", text: $search, prompt: Text("Search").foregroundColor(Color.cfF3))
+                        .font(CFType.font(16, .regular))
+                        .foregroundStyle(Color.cfFg)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .frame(maxWidth: .infinity)
+                .background(Color.cfSf, in: Capsule())
+                CFIconButton(name: .compose, label: "New chat", action: onCompose)
+            }
 
             VStack(spacing: 2) {
                 ForEach(visibleNav) { item in

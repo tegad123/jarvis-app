@@ -35,10 +35,9 @@ struct MenuButton: View {
     var body: some View {
         if let menu {
             Button(action: menu) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(Color.jmFg)
-                    .frame(width: JM.Size.touch, height: JM.Size.touch)
+                CFIcon(name: .menu, size: 22)
+                    .foregroundStyle(Color.cfFg)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(JMPlainStyle())

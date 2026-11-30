@@ -112,8 +112,8 @@ private struct InboxRow: View {
                     Text("Read").jmText(.caption).foregroundStyle(Color.jmFgSecondary).fixedSize()
                 }
                 Text((message.from ?? "").isEmpty ? "Unknown sender" : (message.from ?? ""))
-                    .jmText(.caption)
-                    .foregroundStyle(Color.jmFgSecondary)
+                    .font(CFType.font(16, unread ? .bold : .medium))
+                    .foregroundStyle(Color.cfFg)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if !when.isEmpty {
@@ -125,14 +125,14 @@ private struct InboxRow: View {
                 }
             }
             Text(message.subject ?? "")
-                .jmText(.bodySm, weight: unread ? .medium : nil)
-                .foregroundStyle(Color.jmFg)
-                .fixedSize(horizontal: false, vertical: true)
+                .font(CFType.font(15, .regular))
+                .foregroundStyle(Color.cfFg)
+                .lineLimit(1)
             if let snippet = message.snippet, !snippet.isEmpty {
                 Text(snippet)
-                    .jmText(.caption)
-                    .foregroundStyle(Color.jmFgSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(CFType.font(14, .regular))
+                    .foregroundStyle(Color.cfF2)
+                    .lineLimit(2)
             }
             if let handling = message.handling, !handling.isEmpty {
                 Text(handling)

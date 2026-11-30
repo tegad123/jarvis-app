@@ -41,53 +41,70 @@ struct SignInScreen: View {
 
     @ViewBuilder
     private var column: some View {
-        VStack(spacing: JM.Space.s3) {
-            VStack(spacing: JM.Space.s2) {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(spacing: 18) {
+                CFIcon(name: .sparkle, size: 56)
+                    .foregroundStyle(Color.cfFg)
+                    .accessibilityLabel("Yamin")
                 Text("Yamin")
-                    .jmText(.display)
-                    .foregroundStyle(Color.jmFg)
+                    .font(CFType.font(40, .semibold))
+                    .tracking(-1.2)
+                    .foregroundStyle(Color.cfFg)
                     .accessibilityAddTraits(.isHeader)
-                Text(SignInWording.subtitle(methods))
-                    .jmText(.bodySm)
-                    .foregroundStyle(Color.jmFgSecondary)
+                Text("The AI admin for your real-estate team. It drafts, you approve.")
+                    .font(CFType.font(17, .regular))
+                    .foregroundStyle(Color.cfF2)
                     .multilineTextAlignment(.center)
+                    .frame(maxWidth: 280)
             }
-            .padding(.bottom, JM.Space.s5)
-
-            if choices.google {
-                JMButton("Continue with Google", kind: .primary, wide: true, tall: true) {
-                    Task { await google() }
+            Spacer(minLength: 0)
+            VStack(spacing: 10) {
+                if choices.apple {
+                    AppleSignInButton(light: model.light) {
+                        Task { await apple() }
+                    }
+                    .disabled(busy)
+                    .frame(height: 52)
                 }
-                .disabled(busy)
-            }
-
-            if choices.apple {
-                AppleSignInButton(light: model.light) {
-                    Task { await apple() }
+                if choices.google {
+                    JMButton("Continue with Google", kind: .primary, wide: true, tall: true) {
+                        Task { await google() }
+                    }
+                    .disabled(busy)
                 }
-                .disabled(busy)
-            }
-
-            if let error {
-                ErrorLine(error)
-            }
-
-            link("Use a different address") {
-                Task { await model.forgetOrigin() }
-            }
-            .padding(.top, JM.Space.s4)
-
-            link("Privacy policy") {
-                Platform.open(AppLinks.privacyPolicy)
+                if choices.google {
+                    Text("You'll choose which Google account to use.")
+                        .font(CFType.font(13, .regular))
+                        .foregroundStyle(Color.cfF2)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 6)
+                }
+                if let error {
+                    ErrorLine(error)
+                }
+                HStack(spacing: 4) {
+                    link("Use a different address") {
+                        Task { await model.forgetOrigin() }
+                    }
+                    Text("·").font(CFType.font(13, .regular)).foregroundStyle(Color.cfF2)
+                    link("Privacy policy") {
+                        Platform.open(AppLinks.privacyPolicy)
+                    }
+                }
             }
         }
+        .padding(.top, 54)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 34)
     }
 
     private func link(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .jmText(.caption)
-                .foregroundStyle(Color.jmFgSecondary)
+                .font(CFType.font(13, .regular))
+                .underline()
+                .foregroundStyle(Color.cfF2)
                 .padding(.horizontal, JM.Space.s1)
                 .padding(.vertical, 2)
         }
