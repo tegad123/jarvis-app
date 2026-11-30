@@ -88,11 +88,12 @@ emails and texts to real clients. Act accordingly.
   text; they are saved in messages.actions and re-checked on every history read. Proofs: docs/model/verify_agent_behaviour.py,
   docs/model/verify_agent_tools.py --slug, docs/frontend/verify_chat_links.mjs.
 - Team channels (app 548b1ff+; tega, eddie, blake, martin, isocheck): people in a
-  channel talk to each other; Jarvis answers a channel message only on `@jarvis`
-  (or every message, Settings → Channels, `channel_settings`), acting as the
-  person who called it, with the whole channel as context. Messages carry
-  `messages.author`; `thread_reads` drives unread. Real-tenant chat proofs must
-  call Jarvis with `@jarvis` in their channel. Proofs:
+  channel talk to each other; Jarvis answers a channel message on `@yamin`
+  (`@jarvis` still works), or every message (Settings → Channels,
+  `channel_settings`), acting as the person who called it, with the whole
+  channel as context. Messages carry `messages.author`; `thread_reads` drives
+  unread. Real-tenant chat proofs must call Jarvis with `@yamin` or `@jarvis`
+  in their channel. Proofs:
   docs/channels/verify_channels.py, verify_channels_ui.mjs,
   verify_tenant_channel.py (isocheck only, real model).
 - App chat identity (two-user tenants on app 08be2f4+): each chat turn the app

@@ -359,6 +359,25 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(notes.contains("**Privacy policy URL:** `https://yamin.io/privacy`"))
     }
 
+    func testTheChannelMentionAPersonSeesIsYamin() throws {
+        let chat = try text("JarvisApp/Screens/ChatScreen.swift")
+        let settings = try text("JarvisApp/Screens/SettingsScreen.swift")
+        let fixtures = try String(
+            contentsOf: Self.ios.appendingPathComponent("JarvisKit/Sources/JarvisKit/PreviewFixtures.swift"), encoding: .utf8)
+        XCTAssertTrue(chat.contains("Message \\(title) · @yamin to ask Yamin"))
+        XCTAssertTrue(chat.contains("Type @yamin when you want Yamin to answer."))
+        XCTAssertTrue(chat.contains("name: \"yamin\""))
+        XCTAssertTrue(chat.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
+        XCTAssertFalse(chat.contains("@jarvis"))
+        XCTAssertTrue(settings.contains("Only when someone types @yamin"))
+        XCTAssertFalse(settings.contains("@jarvis"))
+        XCTAssertTrue(fixtures.contains("\"@yamin when is the inspection window?\""))
+        XCTAssertFalse(fixtures.contains("@jarvis"))
+        // The list row's id stays the internal key. A companion: the same
+        // screen still has that key, so this scan can tell a rename from a deletion.
+        XCTAssertTrue(chat.contains("id: \"jarvis\""))
+    }
+
     // MARK: Icon
 
     func testTheAppIconIsOne1024SquareWithNoAlpha() throws {

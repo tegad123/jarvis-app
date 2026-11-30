@@ -749,7 +749,7 @@ async def stream_channel_post(
 ) -> AsyncIterator[bytes]:
     """A message in a team channel. Saved FIRST, so the others see it while
     Jarvis works (or when Jarvis is not asked at all); then Jarvis answers only
-    when the channel's setting says to: an @jarvis, or every message.
+    when the channel's setting says to: an @yamin (or the old @jarvis), or every message.
 
     First line, always:
         {"type":"posted","message":{...},"jarvis":true|false}

@@ -389,7 +389,7 @@ function Team({ role, personKey, onUnauthorized }: { role: Role; personKey: stri
 const REPLY_CHOICES: { value: JarvisReplies; label: string; detail: string }[] = [
   {
     value: 'mention',
-    label: 'Only when someone types @jarvis',
+    label: 'Only when someone types @yamin',
     detail: 'People talk to each other; Jarvis joins in when it’s called.',
   },
   { value: 'every', label: 'Every message', detail: 'Jarvis answers everything anyone writes in a channel.' },

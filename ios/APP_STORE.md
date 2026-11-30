@@ -740,7 +740,7 @@ Left on purpose. They are server or web copy the phone can show, or the Mac app�
 - `app/reauth.py` sentences that say “sign in to Jarvis”.
 - `static/index.html` title and description.
 - `site/privacy.md` still calls the iPhone app Jarvis in several sections. The deletion bullets below were updated to match this build. Republish yamin.io before review.
-- The channel mention is still `@jarvis`, because the server matches that word. The phone tells the person to type `@jarvis`.
+- The channel mention a person sees is `@yamin`. The server also accepts `@jarvis`, so older messages and integrations still call the assistant. The phone tells the person to type `@yamin`.
 - The Mac helper (`mac-helper/Jarvis.app`) is still named Jarvis. Settings on the phone still says “Download Jarvis for Mac” and “Full Disk Access for Jarvis”, which is the name macOS shows.
 - `site/support.md` is not live until yamin.io is republished.
 

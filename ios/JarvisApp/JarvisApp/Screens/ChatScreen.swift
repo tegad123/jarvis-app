@@ -92,7 +92,7 @@ struct ChatScreen: View {
         let known = named
         let inChannel = (members ?? []).flatMap { names(of: known[$0.personKey]?.name) }
         let me = model.personKey.flatMap { known[$0] }
-        return MentionNames(names: ["jarvis", "assistant"] + inChannel, own: names(of: me?.name))
+        return MentionNames(names: ["yamin", "jarvis", "assistant"] + inChannel, own: names(of: me?.name))
     }
 
     private var mentionables: [Mentionable] {
@@ -105,14 +105,14 @@ struct ChatScreen: View {
                 let hint = (person.title ?? "").isEmpty ? nil : person.title
                 return Mentionable(id: member.personKey, name: person.name, hint: hint)
             }
-        return [Mentionable(id: "jarvis", name: "jarvis", hint: "Ask Yamin")] + others
+        return [Mentionable(id: "jarvis", name: "yamin", hint: "Ask Yamin")] + others
     }
 
     private var title: String { ProductName.conversationTitle(thread.name, direct: thread.direct) }
 
     private var placeholder: String {
         if !channel { return "Ask Yamin…" }
-        return jarvisReplies == "mention" ? "Message \(title) · @jarvis to ask Yamin" : "Message \(title)"
+        return jarvisReplies == "mention" ? "Message \(title) · @yamin to ask Yamin" : "Message \(title)"
     }
 
     var body: some View {
@@ -299,7 +299,7 @@ struct ChatScreen: View {
                 Text(
                     "Everyone in this channel reads what is written here. "
                         + (jarvisReplies == "mention"
-                            ? "Type @jarvis when you want Yamin to answer." : "Yamin answers every message here.")
+                            ? "Type @yamin when you want Yamin to answer." : "Yamin answers every message here.")
                 )
                 .jmText(.body)
                 .foregroundStyle(Color.jmFgSecondary)

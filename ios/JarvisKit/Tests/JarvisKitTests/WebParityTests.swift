@@ -177,11 +177,11 @@ final class WebParityTests: XCTestCase {
     }
 
     func testMentionsOnlyCountWholeNames() {
-        let runs = Mentions.runs("@jarvis ask @Dana, not dana@mail.example or @danab", names: ["jarvis", "Dana"], selfNames: ["dana"])
-        XCTAssertEqual(runs.filter(\.isMention).map(\.text), ["@jarvis", "@Dana"])
-        XCTAssertEqual(runs.filter(\.isMention).map(\.isSelf), [false, true])
-        XCTAssertEqual(runs.map(\.text).joined(), "@jarvis ask @Dana, not dana@mail.example or @danab")
-        XCTAssertEqual(Mentions.runs("no mention here", names: ["jarvis"]).count, 1)
+        let runs = Mentions.runs("@yamin ask @jarvis and @Dana, not dana@mail.example or @danab or @yaminbot", names: ["yamin", "jarvis", "Dana"], selfNames: ["dana"])
+        XCTAssertEqual(runs.filter(\.isMention).map(\.text), ["@yamin", "@jarvis", "@Dana"])
+        XCTAssertEqual(runs.filter(\.isMention).map(\.isSelf), [false, false, true])
+        XCTAssertEqual(runs.map(\.text).joined(), "@yamin ask @jarvis and @Dana, not dana@mail.example or @danab or @yaminbot")
+        XCTAssertEqual(Mentions.runs("no mention here", names: ["yamin", "jarvis"]).count, 1)
         // The longer name wins over its own first word.
         XCTAssertEqual(
             Mentions.runs("hi @Dana Whitfield", names: ["Dana", "Dana Whitfield"]).last?.text, "@Dana Whitfield")
@@ -218,12 +218,15 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(full.last?.pieces, [mention("@Dana Whitfield"), plain("!")])
 
         // Nothing is lost: the pieces and blanks put back together are the text.
-        let text = "Seller  signed @jarvis.\nUploading (for @Dana) now"
-        let rebuilt = Mentions.words(text, names: ["jarvis", "Dana"]).map { word in
+        let text = "Seller  signed @yamin.\nUploading (for @Dana) @jarvis now"
+        let rebuilt = Mentions.words(text, names: ["yamin", "jarvis", "Dana"]).map { word in
             String(repeating: "\n", count: word.breaksBefore) + String(repeating: " ", count: word.spacesBefore)
                 + word.pieces.map(\.text).joined()
         }.joined()
         XCTAssertEqual(rebuilt, text)
+        XCTAssertEqual(
+            Mentions.words(text, names: ["yamin", "jarvis", "Dana"]).filter(\.hasMention).flatMap { $0.pieces.filter(\.isMention).map(\.text) },
+            ["@yamin", "@Dana", "@jarvis"])
         XCTAssertTrue(Mentions.words("", names: ["Dana"]).isEmpty)
         XCTAssertTrue(Mentions.words(" \n ", names: ["Dana"]).isEmpty)
     }
@@ -637,6 +640,8 @@ final class WebParityTests: XCTestCase {
                 XCTAssertEqual(members.map(\.personKey), thread.members ?? [], thread.threadId)
             }
         }
+        let alder = try await client.chatHistory(threadID: "ch-alder")
+        XCTAssertEqual(alder.messages.first { $0.serverId == 202 }?.content, "@yamin when is the inspection window?")
         let direct = try await client.chatHistory(threadID: "direct-dana")
         XCTAssertEqual(direct.messages.map(\.serverId), [101, 102, 103, 104])
         XCTAssertEqual(direct.messages.map(\.isAssistant), [false, true, false, true])

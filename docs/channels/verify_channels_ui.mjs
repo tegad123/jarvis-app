@@ -8,7 +8,7 @@
  *   - Omar's message reaches Dana's open channel with his name on it;
  *   - Dana's sidebar shows the unread dot, then a mention badge for "@Dana";
  *     opening the channel clears both;
- *   - "@ja" offers @jarvis, Enter puts it in the message; Omar sees "Jarvis is
+ *   - "@ya" offers @yamin, Enter puts it in the message; Omar sees "Jarvis is
  *     answering Dana" while the stub is slow, then both see the reply;
  *   - a member's channel row has no Rename/Archive menu, the owner's has;
  *   - Settings → Channels is there for the owner, not for a member.
@@ -122,15 +122,15 @@ try {
         && (await row(dana.page).getByText(/mention of you/).count()) === 0)
   check('   and @Dana is highlighted as hers', (await dana.page.locator('[data-mention="self"]').count()) >= 1)
 
-  console.log('\n── @jarvis ─────────────────────────────────────────────')
+  console.log('\n── @yamin ──────────────────────────────────────────────')
   await box(dana.page).click()
-  await box(dana.page).pressSequentially('@ja')
-  const opt = dana.page.getByRole('option', { name: /@jarvis/ })
+  await box(dana.page).pressSequentially('@ya')
+  const opt = dana.page.getByRole('option', { name: /@yamin/ })
   await opt.waitFor({ timeout: 3000 }).catch(() => {})
-  check('"@ja" offers @jarvis', await opt.isVisible())
+  check('"@ya" offers @yamin', await opt.isVisible())
   await dana.page.screenshot({ path: join(shots, '3-dana-mention-list.png') })
   await box(dana.page).press('Enter')
-  check('   Enter puts it in the message', (await box(dana.page).inputValue()) === '@jarvis ')
+  check('   Enter puts it in the message', (await box(dana.page).inputValue()) === '@yamin ')
   await box(dana.page).pressSequentially('what did Omar need, slowly please')
   await box(dana.page).press('Enter')
   const busy = omar.page.getByText(`Jarvis is answering ${N.dana}`)
@@ -150,9 +150,9 @@ try {
   check("Omar's channel row has no options menu", (await omar.page.getByRole('button', { name: `Options for ${name}` }).count()) === 0)
   check('   Dana\'s has one (presence twin)', (await dana.page.getByRole('button', { name: `Options for ${name}` }).count()) === 1)
   await dana.page.locator('nav').getByRole('button', { name: 'Settings' }).click()
-  const radio = dana.page.getByRole('radio', { name: /Only when someone types @jarvis/ })
+  const radio = dana.page.getByRole('radio', { name: /Only when someone types @yamin/ })
   await radio.waitFor({ timeout: 5000 }).catch(() => {})
-  check('Settings → Channels for the owner, set to @jarvis only', await radio.isChecked().catch(() => false))
+  check('Settings → Channels for the owner, set to @yamin only', await radio.isChecked().catch(() => false))
   await dana.page.locator('main').getByRole('heading', { name: 'Channels' }).scrollIntoViewIfNeeded().catch(() => {})
   await dana.page.screenshot({ path: join(shots, '7-dana-settings-channels.png') })
   await omar.page.locator('nav').getByRole('button', { name: 'Settings' }).click()

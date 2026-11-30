@@ -681,7 +681,7 @@ private struct ChannelsSection: View {
 
     private static let choices = [
         Choice(
-            id: "mention", label: "Only when someone types @jarvis",
+            id: "mention", label: "Only when someone types @yamin",
             detail: "People talk to each other; Yamin joins in when it’s called."),
         Choice(id: "every", label: "Every message", detail: "Yamin answers everything anyone writes in a channel."),
     ]

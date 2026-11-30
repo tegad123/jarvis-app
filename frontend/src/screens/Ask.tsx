@@ -486,12 +486,12 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
   const me = personKey ? named.get(personKey) : undefined
   const namesOf = (name?: string) => (name ? [name, name.split(/\s+/)[0]] : [])
   const mentionNames = {
-    names: ['jarvis', 'assistant', ...(members ?? []).flatMap((m) => namesOf(named.get(m.person_key)?.name))],
+    names: ['yamin', 'jarvis', 'assistant', ...(members ?? []).flatMap((m) => namesOf(named.get(m.person_key)?.name))],
     self: namesOf(me?.name),
   }
   const mentionables: Mentionable[] = channel
     ? [
-        { id: 'jarvis', name: 'jarvis', hint: 'Ask Jarvis' },
+        { id: 'jarvis', name: 'yamin', hint: 'Ask Jarvis' },
         ...(members ?? [])
           .filter((m) => m.person_key !== personKey && named.has(m.person_key))
           .map((m) => ({ id: m.person_key, name: named.get(m.person_key)!.name, hint: named.get(m.person_key)!.title || undefined })),
@@ -534,7 +534,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
               <p className="m-0 text-jm-title text-jm-fg">This is the start of {thread.name}.</p>
               <p className="m-0 text-jm-body text-jm-fg-secondary">
                 Everyone in this channel reads what is written here.{' '}
-                {jarvisReplies === 'mention' ? 'Type @jarvis when you want Jarvis to answer.' : 'Jarvis answers every message here.'}
+                {jarvisReplies === 'mention' ? 'Type @yamin when you want Jarvis to answer.' : 'Jarvis answers every message here.'}
               </p>
             </div>
           ) : messages.length === 0 && !streaming ? (
@@ -624,7 +624,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
             onChange={setDraft}
             onSubmit={(t) => void send(t)}
             placeholder={
-              !channel ? 'Ask Jarvis…' : jarvisReplies === 'mention' ? `Message ${thread.name} · @jarvis to ask Jarvis` : `Message ${thread.name}`
+              !channel ? 'Ask Jarvis…' : jarvisReplies === 'mention' ? `Message ${thread.name} · @yamin to ask Jarvis` : `Message ${thread.name}`
             }
             label={channel ? `Message ${thread.name}` : 'Message Jarvis'}
             mentionables={mentionables}

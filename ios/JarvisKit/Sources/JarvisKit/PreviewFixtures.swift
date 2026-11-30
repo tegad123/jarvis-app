@@ -229,7 +229,7 @@ enum PreviewFixtures {
    "role": "user",
    "author": "dana",
    "author_name": "Dana",
-   "content": "@jarvis when is the inspection window?",
+   "content": "@yamin when is the inspection window?",
    "ts": "@@TS:9000@@"
   },
   {

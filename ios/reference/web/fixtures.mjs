@@ -147,7 +147,7 @@ export function history(threadId) {
   if (threadId === 'ch-alder') {
     const messages = [
       { id: 201, role: 'user', author: 'priya', author_name: 'Priya', content: 'Seller signed the disclosure. Uploading it now.', ts: secondsAgo(3 * 3600) },
-      { id: 202, role: 'user', author: 'dana', author_name: 'Dana', content: '@jarvis when is the inspection window?', ts: secondsAgo(2.5 * 3600) },
+      { id: 202, role: 'user', author: 'dana', author_name: 'Dana', content: '@yamin when is the inspection window?', ts: secondsAgo(2.5 * 3600) },
       {
         id: 203,
         role: 'assistant',
