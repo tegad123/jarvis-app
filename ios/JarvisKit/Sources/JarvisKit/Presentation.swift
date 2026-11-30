@@ -548,10 +548,10 @@ public enum SettingsWording {
 
     public static func macDetail(_ lastSync: String?, now: Date = Date()) -> String {
         guard let lastSync, !lastSync.isEmpty else {
-            return "paired, but the Mac hasn’t synced yet: open Jarvis on it and turn on Full Disk Access"
+            return "paired, but the Mac hasn’t synced yet: open Yamin on it and turn on Full Disk Access"
         }
         if macSyncing(lastSync, now: now) { return "synced \(JarvisTime.relative(lastSync, now: now))" }
-        return "last synced \(JarvisTime.relative(lastSync, now: now)): open Jarvis on the Mac to see what’s wrong"
+        return "last synced \(JarvisTime.relative(lastSync, now: now)): open Yamin on the Mac to see what’s wrong"
     }
 
     /// "09:00" → "9 AM", "16:30" → "4:30 PM"

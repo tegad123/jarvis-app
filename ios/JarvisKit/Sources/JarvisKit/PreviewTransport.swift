@@ -138,7 +138,8 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
     private static func tasks(_ json: String, status: String) -> String {
         guard var root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               let rows = root["tasks"] as? [[String: Any]] else { return json }
-        root["tasks"] = rows.filter { ($0["status"] as? String ?? "open") == status }
+        let wanted = Set(status.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        root["tasks"] = rows.filter { wanted.contains($0["status"] as? String ?? "open") }
         guard let data = try? JSONSerialization.data(withJSONObject: root),
               let text = String(data: data, encoding: .utf8) else { return json }
         return text
@@ -230,7 +231,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             if text("nonce") != Self.teamNonce {
                 return refuse(409, "That confirmation has already been used or has expired. Nothing was deleted.")
             }
-            return (200, #"{"ok":true,"action":"team-deleted","deleted_local":true,"sign_in_blocked":true,"removed":["accounts","leads","tasks","threads"],"still_exists":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","A closure marker stays so sign-in remains off. It has no leads or messages."],"confirmed_with":\#(confirmed),"detail":"This team's records stored by this Jarvis were deleted, and sign-in is off. The list of what still exists is in still_exists. This is not a deletion of the Gmail mailbox, backups, or another tenant."}"#)
+            return (200, #"{"ok":true,"action":"team-deleted","deleted_local":true,"sign_in_blocked":true,"removed":["accounts","leads","tasks","threads"],"still_exists":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","A closure marker stays so sign-in remains off. It has no leads or messages."],"confirmed_with":\#(confirmed),"detail":"This team's records stored by this Yamin were deleted, and sign-in is off. The list of what still exists is in still_exists. This is not a deletion of the Gmail mailbox, backups, or another tenant."}"#)
         }
     }
 
@@ -245,7 +246,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         "/api/feed": #"{"events":[]}"#,
         "/api/feed/summary": #"{"total":0,"counts":{}}"#,
         "/api/approvals": #"{"approvals":[]}"#,
-        "/api/inbox": #"{"status":"connected","mailbox":"jarvis@whitfield.example","unread":0,"messages":[]}"#,
+        "/api/inbox": #"{"status":"connected","mailbox":"yamin@whitfield.example","unread":0,"messages":[]}"#,
         "/api/tasks": #"{"tasks":[],"counts":{"open":0,"in_progress":0,"done":0,"stale":0,"overdue":0},"source":"store","bodies_visible":true}"#,
         "/api/leads": #"{"leads":[],"count":0,"source":"store","tabs":[],"today":"@@DAY:0@@"}"#,
         "/api/google/connection": #"{"status":"disconnected"}"#,

@@ -1419,6 +1419,16 @@ def get_inbox(sess: dict = Depends(auth.current_session)):
     return inbox_mod.snapshot()
 
 
+def _task_status_filter(raw: Optional[str]):
+    """One status, or several separated by commas. Blank is no status filter."""
+    if raw is None:
+        return None
+    parts = [part.strip() for part in str(raw).split(",") if part.strip()]
+    if not parts:
+        return None
+    return parts[0] if len(parts) == 1 else parts
+
+
 @app.get("/api/tasks")
 def get_tasks(sess: dict = Depends(_needs("tasks")),
               status_: Optional[str] = Query(None, alias="status"),
@@ -1433,9 +1443,12 @@ def get_tasks(sess: dict = Depends(_needs("tasks")),
     # task is not in this payload unless the session is the source owner,
     # the assignee, or the person who created it.
     bodies = not auth.is_operator(sess)
+    # "open,in_progress" is the Open tab: not done. One status stays one status.
+    # Privacy is unchanged: person and role still scope the page.
+    status = _task_status_filter(status_)
     try:
         return tasks_src.load(
-            bodies=bodies, status=status_, priority=priority, assignee=assignee,
+            bodies=bodies, status=status, priority=priority, assignee=assignee,
             stale=stale, archived=archived, person=auth.person_of(sess),
             role=auth.role_of(sess), limit=limit, cursor=cursor)
     except tasks_store.TaskError as exc:

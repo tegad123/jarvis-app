@@ -74,14 +74,14 @@ struct TasksScreen: View {
         }
     }
 
-    /// Open is the tasks that are still open. In progress is a filter on top
-    /// of that, so the page the server returns is still one status.
+    /// Open means not done: open and in progress, including gone quiet.
+    /// The server pages that set, so a page is not full of hidden done rows.
     private var statusQuery: String? {
         if inProgress { return "in_progress" }
         switch segment {
         case "Done": return "done"
         case "All": return nil
-        default: return "open"
+        default: return "open,in_progress"
         }
     }
 

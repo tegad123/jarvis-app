@@ -349,18 +349,18 @@ private struct MacMessagesSection: View {
     private func steps(_ code: PairingCodeInfo) -> some View {
         VStack(alignment: .leading, spacing: JM.Space.s3) {
             step(1) {
-                Text("Download Jarvis for Mac and open it. The download is in Settings on the Mac, in the web app.")
+                Text("Download Yamin for Mac and open it. The download is in Settings on the Mac, in the web app.")
             }
             step(2) {
                 Text("The first time, macOS asks whether to open it: choose Open, or go to System Settings → Privacy & Security and click Open Anyway.")
             }
             step(3) {
-                Text("Type this code when Jarvis asks:")
+                Text("Type this code when Yamin asks:")
                 PairingCode(code: code.code, expires: JarvisTime.absolute(code.expiresAt), instruction: nil)
                     .padding(.top, JM.Space.s2)
             }
             step(4) {
-                Text("Turn on Full Disk Access for Jarvis when it shows you where. That’s it: it keeps up in the background.")
+                Text("Turn on Full Disk Access for Yamin when it shows you where. That’s it: it keeps up in the background.")
             }
         }
     }
@@ -473,7 +473,7 @@ struct PairingCode: View {
     /// A formatted time: "Works once, until …."
     var expires: String?
     /// Nil hides the instruction line.
-    var instruction: String? = "On your Mac, run the Jarvis helper’s pair command with this code:"
+    var instruction: String? = "On your Mac, run the Yamin helper’s pair command with this code:"
 
     @State private var copied = false
 

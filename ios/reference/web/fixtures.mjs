@@ -344,7 +344,7 @@ export function inbox() {
       handling: 'Filed under 40 Marsh Lane.',
     },
   ]
-  return { status: 'connected', mailbox: 'jarvis@sample-brokerage.example', unread: 2, messages, notice: null }
+  return { status: 'connected', mailbox: 'yamin@sample-brokerage.example', unread: 2, messages, notice: null }
 }
 
 export function tasks() {
@@ -653,7 +653,7 @@ export function team() {
       },
     ],
     features: ['ask', 'leads', 'tasks', 'send', 'browser', 'imessage'],
-    feature_labels: { ask: 'Ask Jarvis', leads: 'Leads', tasks: 'Tasks', send: 'Sending', browser: 'Browser', imessage: 'iMessage' },
+    feature_labels: { ask: 'Ask Yamin', leads: 'Leads', tasks: 'Tasks', send: 'Sending', browser: 'Browser', imessage: 'iMessage' },
     can_invite_admins: true,
     invites_ready: true,
   }

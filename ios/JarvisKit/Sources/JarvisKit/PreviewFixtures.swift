@@ -534,7 +534,7 @@ enum PreviewFixtures {
         "/api/inbox": #"""
 {
  "status": "connected",
- "mailbox": "jarvis@sample-brokerage.example",
+ "mailbox": "yamin@sample-brokerage.example",
  "unread": 2,
  "messages": [
   {
@@ -1184,7 +1184,7 @@ enum PreviewFixtures {
   "imessage"
  ],
  "feature_labels": {
-  "ask": "Ask Jarvis",
+  "ask": "Ask Yamin",
   "leads": "Leads",
   "tasks": "Tasks",
   "send": "Sending",

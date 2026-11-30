@@ -269,7 +269,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(SettingsWording.macDetail("2026-08-16T15:30:35+00:00", now: now), "synced 5m")
         XCTAssertEqual(
             SettingsWording.macDetail("2026-08-16T12:35:35+00:00", now: now),
-            "last synced 3h: open Jarvis on the Mac to see what’s wrong")
+            "last synced 3h: open Yamin on the Mac to see what’s wrong")
 
         let connected = GoogleConnection(status: "connected", googleEmail: "a@b.example", connectedAt: "2026-08-10T15:35:35+00:00", refreshedAt: "2026-08-16T14:35:35+00:00")
         let copy = SettingsWording.googleStatus(connected, phase: .idle, now: now)
@@ -753,6 +753,11 @@ final class WebParityTests: XCTestCase {
         XCTAssertFalse(paged.messages.isEmpty, "a paged history request still hits the fixture")
         let openTasks = try await PreviewTransport.client(.owner).tasksResponse(limit: 40, status: "open")
         XCTAssertFalse(openTasks.tasks.contains { $0.status == "done" })
+        let notDone = try await PreviewTransport.client(.owner).tasksResponse(limit: 40, status: "open,in_progress")
+        XCTAssertTrue(notDone.tasks.contains { $0.title == "Photograph 40 Marsh Lane" && $0.status == "in_progress" })
+        XCTAssertFalse(notDone.tasks.contains { $0.status == "done" })
+        let inbox = try await PreviewTransport.client(.owner).inbox()
+        XCTAssertEqual(inbox.mailbox, "yamin@sample-brokerage.example")
         let memberGoogle = try await member.googleConnection()
         XCTAssertEqual(memberGoogle.googleEmail, "omar@sample-brokerage.example")
         let emptyLeads = try await empty.leadsResponse()
