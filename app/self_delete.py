@@ -1,10 +1,22 @@
 """A non-owner permanently deletes their own account and personal data.
 
-The team's shared records stay: leads, tasks, and channel messages, including
-ones this person wrote. What goes is the sign-in and the data that existed
-for them alone: the Apple link, their own Google connection, the browser
-profile and saved site logins, synced iMessages, the private Ask line, and
-the phones signed in as them.
+Leads and tasks stay with the team, and so do other people's messages.
+What goes is the sign-in, the messages this person wrote (and the files
+attached to them), and the data that existed for them alone: the Apple
+link, their own Google connection, the browser profile and saved site
+logins, synced iMessages, the private Ask line, and the phones signed in
+as them.
+
+Assistant replies in a shared channel stay. A reply that contains the full
+text of a deleted message loses those words (threads.erase_authored). A
+reply that only names the person is left as written. There is no parent
+column on messages, so a deleted row does not break a thread and no
+"message deleted" placeholder is inserted. If a parent column is present
+and a message that is staying points at the deleted row, that row is kept
+with its text replaced, because the reply would otherwise point at nothing.
+
+The account_erasures row records labels and the sentences below. It does
+not record message text.
 
 An owner is refused. Deleting the team is the owner's path
 (app/tenant_delete.py). Leaving without closing the team means transferring
@@ -44,7 +56,8 @@ OWNER_REFUSAL = (
 # personal row was removed, so the screen cannot call it a deletion of the
 # team's business records or of Google.
 KEPT = (
-    "Leads, tasks, and channel messages stay with the team, including ones you wrote.",
+    "Leads and tasks stay with the team.",
+    "Other people's channel messages stay, including replies to yours.",
     "The team's shared Google mailbox is not disconnected.",
     "Prompts already sent to the language-model provider are not deleted.",
     "Backups and the team's settings files on the host are not deleted by this action.",
@@ -55,6 +68,7 @@ REMOVES = (
     "Your Apple link and this app's copy of your own Google connection",
     "Saved website logins, the browser profile, and synced iMessages",
     "Your private Ask conversation and the files attached to it",
+    "Channel and chat messages you wrote, and the files attached to them",
     "This phone's saved sign-in for this team",
 )
 
@@ -182,6 +196,10 @@ def erase(person_key: str, nonce: str, phrase: str) -> Dict[str, Any]:
 
     if _try("imessage", lambda: imessage.erase_person(person_key), removed, still) is None:
         partial = True
+    # Messages they wrote, before the private line is dropped. The label is
+    # what the audit row stores. The text of the messages is not.
+    if _try("messages_you_wrote", lambda: threads.erase_authored(person_key), removed, still) is None:
+        partial = True
     if _try("ask_line", lambda: threads.erase_personal(person_key), removed, still) is None:
         partial = True
     if _try("phones", lambda: devices.revoke_person(person_key, person_key), removed, still) is None:
@@ -236,8 +254,8 @@ def erase(person_key: str, nonce: str, phrase: str) -> Dict[str, Any]:
             "revoked_at_apple": bool(apple.get("revoked_at_apple")),
         },
         "detail": (
-            "Your account and the personal data stored for you on this team were deleted. "
-            "Leads, tasks, and channel messages were not deleted. "
+            "Your account, the personal data stored for you, and the messages you wrote "
+            "on this team were deleted. Leads, tasks, and other people's messages were not deleted. "
             "The list of what still exists is in still_exists."
         ),
     }

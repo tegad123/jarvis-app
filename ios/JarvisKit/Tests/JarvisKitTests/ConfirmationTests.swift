@@ -387,7 +387,7 @@ final class ConfirmationTests: XCTestCase {
             "You sign in again to confirm it is you. Nothing is changed until you do. Once you have, your sign-in is turned off.")
         XCTAssertEqual(
             ConfirmWording.explanation(.selfDeletion),
-            "You sign in again to confirm it is you. Nothing is changed until you do. Once you have, your account is deleted. The team’s leads, tasks, and channel messages stay.")
+            "You sign in again to confirm it is you. Nothing is changed until you do. Once you have, your account is deleted and the messages you wrote are deleted. The team’s leads, tasks, and other people’s messages stay.")
         XCTAssertEqual(
             ConfirmWording.explanation(.teamDeletion),
             "You sign in again to confirm it is you. Nothing is changed until you do. Once you have, the team is deleted.")

@@ -251,8 +251,9 @@ typed phrase `delete my account`, a one-time nonce from
 `POST /api/account/self-deletion/challenge`, and the header
 `X-Jarvis-Confirm: delete-my-account`. The account row goes, and so do the
 Apple link, the personal Google token, the browser profile, synced
-iMessages, and the private Ask line. Leads, tasks, and channel messages
-stay, including ones that person wrote. The response lists what stayed.
+iMessages, the private Ask line, and every channel or chat message that
+person wrote. Leads, tasks, and other people's messages stay. The response
+lists what stayed.
 An owner is refused: they delete the team, or ownership is transferred on
 the host and then they use this route.
 

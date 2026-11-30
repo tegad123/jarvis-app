@@ -704,7 +704,7 @@ public enum ConfirmWording {
         let first = "You sign in again to confirm it is you. Nothing is changed until you do. "
         switch purpose {
         case .accountDeletion: return first + "Once you have, your sign-in is turned off."
-        case .selfDeletion: return first + "Once you have, your account is deleted. The team’s leads, tasks, and channel messages stay."
+        case .selfDeletion: return first + "Once you have, your account is deleted and the messages you wrote are deleted. The team’s leads, tasks, and other people’s messages stay."
         case .teamDeletion: return first + "Once you have, the team is deleted."
         }
     }

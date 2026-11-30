@@ -195,7 +195,7 @@ private struct SelfDeletionSection: View {
     var body: some View {
         SettingsSection(
             title: "Delete your account",
-            description: "This permanently deletes your sign-in and the personal data this team stores for you. Leads, tasks, and channel messages stay with the team. It does not delete the team.",
+            description: "This permanently deletes your sign-in, the personal data this team stores for you, and the messages you wrote. Leads, tasks, and other people’s messages stay with the team. It does not delete the team.",
             error: error,
             content: {
                 if let impact {

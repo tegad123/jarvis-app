@@ -652,8 +652,9 @@ def post_self_deletion(body: SelfDeletionBody, request: Request, response: Respo
     """Permanently delete the caller's own account and personal data.
 
     A non-owner, a fresh sign-in by them (Google or Apple), the typed phrase
-    ``delete my account``, and the one-time nonce. Leads, tasks, and channel
-    messages stay. An owner gets 403. Not the pending deactivation request.
+    ``delete my account``, and the one-time nonce. Leads, tasks, and other
+    people's messages stay. Messages this person wrote are deleted. An owner
+    gets 403. Not the pending deactivation request.
     """
     caller = _self_delete_caller(sess)
     _deletion_origin_ok(request, "delete-my-account")

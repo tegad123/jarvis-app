@@ -451,10 +451,11 @@ WHAT TO LOOK AT
 
 ACCOUNT DELETION
 The demo login is a team member, not the owner. Settings → "Delete your
-account" permanently deletes that person's sign-in and the personal data
+account" permanently deletes that person's sign-in, the personal data
 stored for them (Apple link, their own Google connection, saved website
-logins, synced texts, and their private Ask conversation). Leads, tasks,
-and channel messages stay with the team. The app asks you to type
+logins, synced texts, and their private Ask conversation), and the channel
+and chat messages they wrote. Leads, tasks, and other people's messages
+stay with the team. The app asks you to type
 "delete my account" and to sign in again, with Google or Apple, to confirm
 it is you. If you do this, the demo login stops working; contact us at
 [contact email or phone] and we will restore the demo account.
@@ -645,7 +646,7 @@ See what needs you today: conversations, leads, tasks, and activity. Ask is an a
 
 Leads and tasks are the team’s records. You can attach a photo you choose. The app does not ask for the camera, microphone, location, or contacts.
 
-You can delete your own account from Settings. That removes your sign-in and the personal data stored for you. Leads, tasks, and channel messages stay with the team. An owner deletes the whole team from the same screen, or transfers ownership first.
+You can delete your own account from Settings. That removes your sign-in, the personal data stored for you, and the messages you wrote. Leads, tasks, and other people's messages stay with the team. An owner deletes the whole team from the same screen, or transfers ownership first.
 
 **Keywords** (99 characters)
 
@@ -726,7 +727,7 @@ Not run. The phone’s “Delete your account” calls `POST /api/account/self-d
 Blast radius, per tenant, when a person later runs the upgrade (the same `--upgrade` as the live steps above; it snapshots first and restores the snapshot if the app is not healthy):
 
 - New routes only. No Postgres schema change. On startup `accounts.init()` creates `self_deletion_challenges` and `account_erasures` in that tenant’s accounts database if they are missing. No existing row is rewritten.
-- A member or admin who confirms deletion loses their account row, Apple link, personal Google token, browser profile, synced iMessages, private Ask thread, and phone sessions. Leads, tasks, and channel messages stay, including ones they wrote. Their name can remain in the host settings file; the response says so.
+- A member or admin who confirms deletion loses their account row, Apple link, personal Google token, browser profile, synced iMessages, private Ask thread, phone sessions, and every channel or chat message they wrote, including files attached to those messages. Leads, tasks, and other people's messages stay. Their name can remain in the host settings file; the response says so.
 - An owner cannot use this route. The only owner of a live team is not removed by it.
 - The old `POST /api/account/deletion-request` still only deactivates. The phone no longer calls it for the signed-in person.
 - Do not point this at a live tenant from here. `tega` and the other real teams wait for the human upgrade in “Live steps”.
