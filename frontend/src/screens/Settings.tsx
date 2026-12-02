@@ -20,6 +20,7 @@ import {
   patchPerson,
   saveWebsiteLogin,
   setChannelSettings,
+  setMemberAccess,
   getConnectedSites,
   signOutOfSite,
   stopReadingSite,
@@ -35,6 +36,7 @@ import type {
   JarvisReplies,
   MacDevice,
   MacStatus,
+  MemberAccess,
   ReplyReminder,
   Role,
   TeamPerson,
@@ -288,6 +290,26 @@ function Team({ role, personKey, onUnauthorized }: { role: Role; personKey: stri
       description="Invite people by email. They sign in with Google using that address. Switch a feature off for one person and both the app and Jarvis stop offering it to them."
       error={error ?? undefined}
     >
+      {team.member_access && (
+        <MemberAccessSwitch
+          access={team.member_access}
+          disabled={busy !== null}
+          onChange={async (on) => {
+            setBusy('member-access')
+            setError(null)
+            setNotice(null)
+            try {
+              const next = await setMemberAccess(on)
+              setTeam((t) => (t ? { ...t, member_access: next } : t))
+            } catch (err) {
+              if (err instanceof Unauthorized) return onUnauthorized()
+              setError(err instanceof ApiError ? err.message : 'That setting did not save.')
+            } finally {
+              setBusy(null)
+            }
+          }}
+        />
+      )}
       <ul className="m-0 grid list-none gap-jm-4 p-0" aria-label="Team members">
         {team.people.map((p) => {
           const can = manageable(p)
@@ -383,6 +405,46 @@ function Team({ role, personKey, onUnauthorized }: { role: Role; personKey: stri
         <p className="m-0 mt-jm-4 text-jm-body-sm text-jm-fg-secondary">Inviting isn’t set up on this account yet.</p>
       )}
     </SettingsSection>
+  )
+}
+
+/** One switch for the whole team. Owner and admins only; the API enforces it
+ *  (app/team.py put_member_access) and skills authz and the broker follow it. */
+function MemberAccessSwitch({
+  access,
+  disabled,
+  onChange,
+}: {
+  access: MemberAccess
+  disabled: boolean
+  onChange: (on: boolean) => void
+}) {
+  const on = access.members_can_use_email_calendar
+  const locked = !access.supported && !on
+  return (
+    <label
+      className={cx(
+        'mb-jm-4 flex cursor-pointer items-start gap-jm-3 rounded-jm-md border px-jm-3 py-jm-2',
+        on ? 'border-jm-accent bg-jm-accent-soft' : 'border-jm-border',
+        (disabled || locked) && 'cursor-default opacity-jm-disabled',
+      )}
+    >
+      <input
+        type="checkbox"
+        className={cx('mt-1', focus)}
+        checked={on}
+        disabled={disabled || locked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="grid">
+        <span className="text-jm-label text-jm-fg">Members can use email and calendar</span>
+        <span className="text-jm-caption text-jm-fg-secondary">
+          {locked
+            ? 'Not available on this account yet.'
+            : 'Each person uses only their own connected Google account. Emails and events still wait for the owner’s approval, and Sending email can still be switched off per person below.'}
+        </span>
+      </span>
+    </label>
   )
 }
 

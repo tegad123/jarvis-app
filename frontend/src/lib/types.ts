@@ -102,6 +102,15 @@ export interface TeamResponse {
   feature_labels: Record<Feature, string>
   can_invite_admins: boolean
   invites_ready: boolean
+  member_access?: MemberAccess
+}
+
+/** Settings → Team, one switch for the whole team (app/member_access.py). */
+export interface MemberAccess {
+  members_can_use_email_calendar: boolean
+  supported: boolean
+  updated_by: string | null
+  updated_at: string | null
 }
 
 export interface Category {

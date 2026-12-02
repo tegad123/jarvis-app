@@ -5,6 +5,8 @@ WHO MAY DO WHAT
             admin's or member's features, turns anyone's access off.
     admin   invites members, switches members' features, turns members off.
             Never touches the owner, another admin, or themself.
+    owner and admin both read and set "Members can use email and calendar"
+            (app/member_access.py), one switch for the whole team.
     member  nothing here.
     operator (break-glass) nothing here: it looks, it does not grant.
 
@@ -17,7 +19,7 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import accounts, auth, broker, config
+from . import accounts, auth, broker, config, member_access
 from . import channels as channels_mod
 from . import threads as threads_mod
 
@@ -64,7 +66,27 @@ def get_team(sess: dict = Depends(auth.current_session)):
     return {"people": accounts.team(), "features": list(accounts.FEATURES),
             "feature_labels": accounts.FEATURE_LABELS,
             "can_invite_admins": auth.role_of(sess) == "owner",
-            "invites_ready": accounts.team_file() is not None}
+            "invites_ready": accounts.team_file() is not None,
+            "member_access": member_access.settings()}
+
+
+class MemberAccessBody(BaseModel):
+    members_can_use_email_calendar: bool
+
+
+@router.get("/member-access")
+def get_member_access(sess: dict = Depends(auth.current_session)):
+    _manager(sess)
+    return member_access.settings()
+
+
+@router.put("/member-access")
+def put_member_access(body: MemberAccessBody, sess: dict = Depends(auth.current_session)):
+    _manager(sess)
+    try:
+        return {"ok": True, **member_access.set_on(body.members_can_use_email_calendar, auth.person_of(sess))}
+    except member_access.NotSupported as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @router.get("/directory")

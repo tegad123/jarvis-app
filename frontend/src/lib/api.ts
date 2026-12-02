@@ -39,6 +39,7 @@ import type {
   TasksResponse,
   LoginResponse,
   MacStatus,
+  MemberAccess,
   MlsRun,
   SessionResponse,
   Attachment,
@@ -620,6 +621,15 @@ export async function patchPerson(
   )
   if (ok && body?.person) return body.person
   throw new ApiError(detailOf(body) ?? 'That change did not save.', status)
+}
+
+export async function setMemberAccess(on: boolean): Promise<MemberAccess> {
+  const { ok, status, body } = await request<MemberAccess & { ok: boolean }>('/api/team/member-access', {
+    method: 'PUT',
+    body: JSON.stringify({ members_can_use_email_calendar: on }),
+  })
+  if (ok && body) return body
+  throw new ApiError(detailOf(body) ?? 'That setting did not save.', status)
 }
 
 export async function renameThread(id: string, name: string): Promise<Thread> {
