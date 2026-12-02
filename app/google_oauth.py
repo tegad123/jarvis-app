@@ -67,6 +67,8 @@ assert set(PERSON_SCOPES) <= set(CONNECT_SCOPES)
 # A sign-in done again, to confirm a deletion (app/reauth.py). Login scopes;
 # it signs nobody in and stores no token.
 PURPOSE_REAUTH = "reauth"
+# A personal connect started with no session (start_connect_by_google).
+BY_GOOGLE = "google"
 # Google sends auth_time only when asked for it this way.
 _AUTH_TIME_CLAIM = json.dumps({"id_token": {"auth_time": {"essential": True}}}, separators=(",", ":"))
 _SCOPES_FOR = {PURPOSE_CONNECT: CONNECT_SCOPES, PURPOSE_CONNECT_PERSON: PERSON_SCOPES}
@@ -412,6 +414,33 @@ def start_reauth(request: Request, person: str, confirm: str, redirect: str, ema
 def start_connect(request: Request, response: Response, sess: dict, purpose: str = PURPOSE_CONNECT):
     """PURPOSE_CONNECT: five-scope assistant mailbox (caller required owner/admin).
     PURPOSE_CONNECT_PERSON: the signed-in person's own Google (caller required a person)."""
+    return _connect_redirect(purpose, person=auth.person_of(sess) if purpose == PURPOSE_CONNECT_PERSON else None)
+
+
+def start_connect_by_google(request: Request):
+    """A person's own Google, started with no session.
+
+    The phone app opens this bare address in the system browser, which has no
+    session and no app token to send, and the app cannot add anything to the
+    address. So nobody is bound here: the callback connects the account whose
+    sign-in address is the Gmail mailbox Google returns. That is the proof
+    Google sign-in already takes for the same account, so it opens nothing a
+    sign-in would not."""
+    from . import tenant_delete  # noqa: PLC0415
+    if tenant_delete.closed():
+        return JSONResponse({"detail": "This team was deleted. Sign-in is off."}, status_code=401)
+    if auth.throttled(request):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Try again shortly.",
+        )
+    threads_mod.bump_counter("google_connect_person_by_google_started")
+    log.info("google connect (person): started with no session; Google's mailbox will name the person")
+    return _connect_redirect(PURPOSE_CONNECT_PERSON, extra={"by": BY_GOOGLE})
+
+
+def _connect_redirect(purpose: str, person: Optional[str] = None,
+                      extra: Optional[Dict[str, str]] = None):
     scopes = _SCOPES_FOR[purpose]
     if config.google_off():
         return _google_off_page()
@@ -448,8 +477,7 @@ def start_connect(request: Request, response: Response, sess: dict, purpose: str
         verifier = flow.code_verifier
         if not verifier:
             log.error("google connect: Flow produced no code_verifier")
-    token = _sign_state_cookie(nonce, purpose, expires_at, verifier,
-                               person=auth.person_of(sess) if purpose == PURPOSE_CONNECT_PERSON else None)
+    token = _sign_state_cookie(nonce, purpose, expires_at, verifier, person=person, extra=extra)
     redir = RedirectResponse(loc, status_code=302)
     _set_state_cookie(redir, token)
     return redir
@@ -967,6 +995,8 @@ def _callback_connect_person(
     """The signed-in person's own Google. Stored only for the person who started it."""
     if not accounts.consume_oauth_state(q_state, PURPOSE_CONNECT_PERSON):
         return _fail_response(request, status_code=401)
+    if cookie.get("by") == BY_GOOGLE and not cookie.get("person"):
+        return _callback_connect_person_by_google(request, code, origin, cookie)
     raw = request.cookies.get(config.COOKIE_NAME)
     if not raw:
         resp = _signin_again_page(401)
@@ -1034,6 +1064,92 @@ def _callback_connect_person(
     redir = RedirectResponse("/", status_code=302)
     _clear_state_cookie(redir)
     return redir
+
+
+def _page(title: str, body: str, status_code: int) -> HTMLResponse:
+    return HTMLResponse(
+        f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+        f"<title>{title}</title>"
+        "<body style='font-family:-apple-system,sans-serif;max-width:36em;margin:4em auto;padding:0 1em'>"
+        f"<h1>{title}</h1><p>{body}</p>",
+        status_code=status_code,
+    )
+
+
+def _not_your_google_page() -> HTMLResponse:
+    """Names no account: whoever is looking may not be on this team."""
+    return _page("Use your Yamin Google account",
+                 "This Google account isn't the one you sign in to Yamin with, so nothing was connected. "
+                 "Go back to the Yamin app, tap Connect your Google account again, and choose the Google "
+                 "account you use for Yamin.", 403)
+
+
+def _connected_page() -> HTMLResponse:
+    return _page("Google is connected",
+                 "You can close this page and go back to the Yamin app.", 200)
+
+
+def _callback_connect_person_by_google(request: Request, code: str, origin: str, cookie: dict):
+    """The other half of start_connect_by_google. The person is whoever's
+    sign-in address the Gmail mailbox is; anyone else's grant is revoked at
+    Google and nothing is stored."""
+    if config.google_token_key_list() is None:
+        resp = _missing_token_key_page()
+        _clear_state_cookie(resp)
+        return resp
+    if not code:
+        return _fail_response(request, status_code=400)
+    verifier = (cookie.get("code_verifier") or "").strip() or None
+    try:
+        payload = _exchange_google_connect(code, origin, code_verifier=verifier, scopes=PERSON_SCOPES)
+    except GmailProfileError as exc:
+        _log_connect_refusal("no_email", outcome=type(exc).__name__)
+        resp = _mailbox_unidentified_page()
+        _clear_state_cookie(resp)
+        return resp
+    except Exception as exc:
+        _log_exchange_failure("google connect (person, no session)", exc)
+        _log_connect_refusal("exchange", outcome=type(exc).__name__)
+        return _fail_response(request, status_code=401)
+    email = (payload.get("email") or "").strip()
+    granted = (payload.get("scopes") or "").strip()
+    acct = accounts.get_by_email(email) if email else None
+    if not acct or acct.get("disabled") or not acct.get("person_key"):
+        token = payload.get("refresh_token") or payload.get("access_token")
+        if token:
+            _revoke_at_google(token)
+        auth.record_failure(request)
+        threads_mod.bump_counter("google_connect_person_by_google_refused")
+        _log_connect_refusal("not_an_account", google_email=email, granted=granted, outcome="not_an_account")
+        resp = _not_your_google_page()
+        _clear_state_cookie(resp)
+        return resp
+    person = acct["person_key"]
+    if not granted_all(granted, PERSON_SCOPES):
+        _log_connect_refusal("partial_grant", google_email=email, granted=granted, outcome="partial_grant")
+        resp = _person_partial_page()
+        _clear_state_cookie(resp)
+        return resp
+    try:
+        cipher = google_connection.encrypt_tokens({
+            "refresh_token": payload.get("refresh_token"),
+            "access_token": payload.get("access_token"),
+            "expiry": payload.get("expiry"),
+            "scopes": granted,
+        })
+        google_connection.put_person(person, google_email=email, scopes=granted, token_cipher=cipher)
+    except Exception as exc:
+        log.exception("google connect (person, no session): encrypt/store failed (%s: %s)",
+                      type(exc).__name__, _safe_exc_text(exc))
+        _log_connect_refusal("store", google_email=email, granted=granted, outcome=type(exc).__name__)
+        return _fail_response(request, status_code=401)
+    auth.clear_failures(request)
+    threads_mod.bump_counter("google_connect_person_by_google_connected")
+    log.info("google connect (person, no session): person=%s google_email=%s granted=%s outcome=connected",
+             person, email, granted)
+    resp = _connected_page()
+    _clear_state_cookie(resp)
+    return resp
 
 
 def _revoke_at_google(token: str) -> None:
