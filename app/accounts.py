@@ -448,7 +448,10 @@ def request_deletion(person_key: str, requested_by: str) -> Dict[str, Any]:
     lead, task, or message. The only owner cannot be turned off. Their own
     Google connection and any Apple link are removed. An owner or admin has
     to turn the sign-in back on to restore access. That is deactivation plus
-    a pending request, not deletion.
+    a pending request, not deletion. Their browser is cleared too
+    (browser.erase_person): the profile with its site sign-ins, saved logins,
+    connected sites, MLS runs and browser allowances, so a signed-in site
+    session does not outlive them.
     """
     acct = get(person_key)
     if acct is None:
@@ -469,6 +472,13 @@ def request_deletion(person_key: str, requested_by: str) -> Dict[str, Any]:
     # forget_person never raises and says whether Apple was actually told.
     from . import apple_signin  # noqa: PLC0415
     apple = apple_signin.forget_person(person_key)
+    try:
+        from . import browser  # noqa: PLC0415
+        browser.erase_person(person_key, requested_by)
+    except Exception as exc:
+        from . import threads as threads_mod  # noqa: PLC0415
+        threads_mod.bump_counter("browser_person_erase_failed")
+        log.error("accounts: could not clear %s's browser (%s)", person_key, type(exc).__name__)
     request_id = "adr_" + secrets.token_hex(8)
     now = _now()
     conn.execute(
