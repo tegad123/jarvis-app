@@ -181,8 +181,18 @@ _CAN_LIVE = {
 }
 
 
+_CAN_LIVE_NOT_OWNER = {
+    "add_calendar_event": "put things on their own calendar and invite the people they name, each one only after the "
+                          "account owner approves it in the owner's Approvals tab",
+    "draft_email": "send emails from their own Gmail, each one only after the account owner approves it in the "
+                   "owner's Approvals tab",
+}
+
+
 def render(st: dict, name: str) -> str:
-    words = {**_CAN, **(_CAN_LIVE if st["mode"] == "live" else {})}
+    live = st["mode"] == "live"
+    words = {**_CAN, **(_CAN_LIVE if live else {}),
+             **(_CAN_LIVE_NOT_OWNER if live and st["role"] != "owner" else {})}
     can = [words[n] for n in st["available"] if n in words]
     later = [words[n] for n in st["needs_google"] if n in words]
     lines = [

@@ -30,6 +30,9 @@ MAX_GUESTS = 20
 
 APPROVAL_SAY = ("Not done yet: it is waiting in the Approvals tab, and it runs only when they tap Approve there. "
                 "Say exactly that, show what it will do, and do not suggest any other way to get it done.")
+OWNER_DECIDES_SAY = ("Not done yet: it is waiting for the account owner to approve it in the owner's Approvals tab. "
+                     "Once the owner approves, it runs from the Google account of the person you're talking with. "
+                     "Say exactly that, show what it will do, and do not suggest any other way to get it done.")
 OWNER_ONLY_SAY = ("Not done: only the account owner can approve actions right now, so this can't go ahead for "
                   "them. Say so plainly; nothing was changed.")
 REFUSED_SAY = ("Not done, and it won't go ahead: it was refused. Say so plainly; nothing was changed. Do not "
@@ -101,7 +104,8 @@ def held(exc: "app_broker.BrokerError") -> None:
     elif err == "not_connected":
         needs_google()
     elif err == "approval_required":
-        out(ok=False, held=True, approval_id=exc.body.get("approval_id"), say=APPROVAL_SAY)
+        say = OWNER_DECIDES_SAY if exc.body.get("decided_by") == "owner" else APPROVAL_SAY
+        out(ok=False, held=True, approval_id=exc.body.get("approval_id"), say=say)
     elif err == "owner_only":
         out(ok=False, held=True, say=OWNER_ONLY_SAY)
     elif err in ("sentinel_denied", "writes_disabled", "recipient_refused"):

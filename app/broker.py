@@ -950,9 +950,18 @@ PERSON_METHODS = {
                       "users.messages.send"),
     ("calendar", "v3"): ("events.list", "events.get", "events.insert"),
 }
-# Approvals are the owner's (the Approvals tab is owner-only), so only the
-# owner's own Google takes writes for now.
+# The owner's own Google always takes writes. A member's or admin's takes them
+# only while Settings → Team lets members use email and calendar
+# (app/member_access.py); the approval is still the owner's to decide.
 PERSON_WRITE_ROLES = ("owner",)
+MEMBER_WRITE_ROLES = ("admin", "member")
+
+
+def person_may_write(role: Optional[str]) -> bool:
+    if role in PERSON_WRITE_ROLES:
+        return True
+    from . import member_access  # noqa: PLC0415
+    return role in MEMBER_WRITE_ROLES and member_access.on()
 
 
 def _turn_person(ref: Any) -> Optional[Dict[str, Any]]:
@@ -1002,7 +1011,7 @@ async def post_google_person(request: Request):
         log.warning("broker: personal gmail send refused for %s (sending switched off)", person)
         return JSONResponse(status_code=403, content={"error": "feature_off",
                                                       "detail": "Sending email is switched off for this person."})
-    if entry.get("role") not in PERSON_WRITE_ROLES:
+    if not person_may_write(entry.get("role")):
         _bump("broker_google_person_write_owner_only")
         log.warning("broker: personal %s %s refused for role %s (approvals are the owner's)", api, method,
                     entry.get("role"))
@@ -1016,6 +1025,9 @@ async def post_google_person(request: Request):
         return JSONResponse(status_code=409, content={"error": "not_connected",
                                                       "detail": "Their Google account isn't connected."})
     status, content = await run_in_threadpool(gate_google, api, version, method, params, ctx, None, person)
+    if status != 200 and isinstance(content, dict) and content.get("error") == "approval_required" \
+            and entry.get("role") not in PERSON_WRITE_ROLES:
+        content = {**content, "decided_by": "owner"}
     return content if status == 200 else JSONResponse(status_code=status, content=content)
 
 

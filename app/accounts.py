@@ -580,7 +580,8 @@ def _bump(name: str) -> None:
 
 
 def write_team_file() -> bool:
-    """Export invited people and switched-off features for identity.py.
+    """Export invited people, switched-off features and whether members may use
+    email and calendar (app/member_access.py) for identity.py.
 
     The database is the record; this file is derived from it on every change
     and at startup, and written atomically so a reader never sees half."""
@@ -602,7 +603,9 @@ def write_team_file() -> bool:
     for r in conn.execute("SELECT person_key, feature FROM person_features WHERE enabled = 0"):
         if (accts.get(r["person_key"]) or {}).get("role") != "owner":
             off.setdefault(r["person_key"], []).append(r["feature"])
-    body = json.dumps({"people": people, "features_off": off}, indent=1, sort_keys=True) + "\n"
+    from . import member_access  # noqa: PLC0415
+    body = json.dumps({"people": people, "features_off": off,
+                       member_access.KEY: member_access.on()}, indent=1, sort_keys=True) + "\n"
     tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
