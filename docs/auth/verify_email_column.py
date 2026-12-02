@@ -15,8 +15,8 @@ import tempfile
 from pathlib import Path
 
 BOX = Path(tempfile.mkdtemp(prefix="auth-email-col-"))
-SRC = Path("/opt/testco/hermes/state/jarvis_accounts.db")
-IDN = Path("/opt/testco/skills/openclaw-imports/_shared/identity.json")
+SRC = Path("/opt/jarvis-verify-fixture/hermes/state/jarvis_accounts.db")
+IDN = Path("/opt/jarvis-verify-fixture/skills/openclaw-imports/_shared/identity.json")
 FORBIDDEN = (Path("/root/.hermes"), Path("/root/jarvis-app/data"))
 
 
@@ -33,12 +33,21 @@ def snap_accounts(dst: Path) -> None:
 
 DB = BOX / "jarvis_accounts.db"
 snap_accounts(DB)
+# The fixture was migrated after this suite was written. Put the scratch copy
+# back in the pre-migration shape so the migration and backfill really run.
+_pre = sqlite3.connect(str(DB))
+if "email" in [r[1] for r in _pre.execute("PRAGMA table_info(accounts)")]:
+    _pre.execute("DROP INDEX IF EXISTS idx_accounts_email_lower")
+    _pre.execute("ALTER TABLE accounts DROP COLUMN email")
+    _pre.commit()
+    print("  scratch copy: email column dropped to the pre-migration shape")
+_pre.close()
 os.environ["JARVIS_ACCOUNTS_DB"] = str(DB)
 os.environ["HERMES_HOME"] = str(BOX / "hermes")
 (BOX / "hermes" / "state").mkdir(parents=True)
-os.environ["JARVIS_SKILLS_ROOT"] = "/opt/testco/skills/openclaw-imports"
+os.environ["JARVIS_SKILLS_ROOT"] = "/opt/jarvis-verify-fixture/skills/openclaw-imports"
 os.environ["JARVIS_IDENTITY_CONFIG"] = str(IDN)
-sys.path.insert(0, "/root/jarvis-app")
+sys.path.insert(0, os.environ.get("VERIFY_APP_ROOT") or str(Path(__file__).resolve().parents[2]))
 
 ok = []
 def ck(n, c, x=""):
@@ -65,7 +74,7 @@ def indexes(path):
 print("── isolation ────────────────────────────────────────────────")
 print(f"  box={BOX}")
 ck("seeded source is testco, not live",
-   "/opt/testco/hermes/state" in str(SRC) and "/root/.hermes" not in str(SRC))
+   "/opt/jarvis-verify-fixture/hermes/state" in str(SRC) and "/root/.hermes" not in str(SRC))
 before_cols = pragma_cols(DB)
 ck("copied schema has no email column yet", "email" not in before_cols,
    str(before_cols))
@@ -185,19 +194,24 @@ still_null = [r["person_key"] for r in accounts._connect().execute(
 ck("the other of dana/omar remains unset after the skip",
    len(still_null) == 1, str(still_null))
 
-print("\n── PIN login still works (boxed, no HTTP) ─────────────────")
-# Restore identity so dana's pin check is against the real registry.
+print("\n── the address finds the account (boxed, no HTTP) ─────────")
+# Back to the real registry and a clean backfill from it, so each person
+# holds their own address again.
 identity.CONFIG_PATH = IDN
 identity.load(force=True)
-pins = json.loads(Path("/opt/testco/SEEDED_PINS.json").read_text())
-if isinstance(next(iter(pins.values())), dict):
-    pins = {k: v.get("pin") for k, v in pins.items()}
-acct = accounts.verify("dana", pins["dana"])
-ck("dana PIN still verifies after the email column",
-   acct is not None and acct.get("person_key") == "dana")
-ck("wrong PIN still fails", accounts.verify("dana", "zzzz-zzzz-zzzz") is None)
-ck("PIN hash columns still present",
-   bool((acct or {}).get("pin_hash")) and bool((acct or {}).get("pin_salt")))
+con = accounts._connect()
+con.execute("UPDATE accounts SET email=NULL")
+con.commit()
+accounts.backfill_emails_from_identity()
+found = accounts.get_by_email("  Dana@TestCo.Example.com ")
+ck("dana's address finds dana's account, whatever its case or padding",
+   found is not None and found.get("person_key") == "dana",
+   (found or {}).get("person_key") or "nobody")
+ck("an address no account holds finds nobody",
+   accounts.get_by_email("nobody@testco.example.com") is None)
+pin_api = [n for n in ("set_pin", "verify", "make_pin") if hasattr(accounts, n)]
+ck("the address is the only way to an account: the module has no PIN functions",
+   hasattr(accounts, "get_by_email") and pin_api == [], str(pin_api))
 
 print("\n── CLI set-email ──────────────────────────────────────────")
 # Give tester a distinct address (identity already has tester@…).

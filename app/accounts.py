@@ -1,4 +1,4 @@
-"""Per-person accounts: PINs, roles, and the join to identity.people.
+"""Per-person accounts: roles, sign-in addresses, and the join to identity.people.
 
 WHY THE PERSON KEY IS THE JOIN
     identity.people already IS the roster — it carries names, addresses, titles
@@ -22,17 +22,18 @@ APP_PASSPHRASE SURVIVES AS BREAK-GLASS
     marked as such in the session so nothing mistakes it for the owner. Keeping
     it means a locked-out tenant is recoverable without a database edit.
 
-PINS
-    Same shape as the minted passphrase — hyphenated groups from an unambiguous
-    alphabet (no 0/O/1/l) — because a person types this on a phone. Stored as a
-    salted PBKDF2-SHA256 hash; the plaintext is shown once, at mint time, by the
-    CLI and never persisted.
+HOW A PERSON SIGNS IN
+    With Google, by the address on their account row (app/google_oauth.py), or
+    with an Apple Account linked to them (app/apple_signin.py). There is no
+    PIN: an account row holds no secret. The pin_hash and pin_salt columns an
+    older database still has are never read or written here; the migration
+    scripts/migrations/drop_account_pin_columns.py removes them.
 """
 
-import hashlib
-import hmac
+import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -54,10 +55,8 @@ DB_PATH = Path(
 
 ROLES = ("owner", "admin", "member")
 
-# Unambiguous alphabet — no 0/O/1/l/I. Matches the provisioner's passphrase form.
-_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
-_PBKDF2_ROUNDS = 240_000
 _EMAIL_INDEX = "idx_accounts_email_lower"
+_EMAIL_FORM = re.compile(r"[^@\s]+@[^@\s]+\.[a-z]{2,}")
 
 log = logging.getLogger(__name__)
 
@@ -68,15 +67,6 @@ _initialised = False
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def make_pin() -> str:
-    """Three hyphenated 4-char groups. ~10^18 keyspace, typeable on a phone."""
-    return "-".join("".join(secrets.choice(_ALPHABET) for _ in range(4)) for _ in range(3))
-
-
-def _hash(pin: str, salt: bytes) -> str:
-    return hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, _PBKDF2_ROUNDS).hex()
 
 
 def _connect() -> sqlite3.Connection:
@@ -100,8 +90,6 @@ def init() -> None:
             CREATE TABLE IF NOT EXISTS accounts (
                 person_key  TEXT PRIMARY KEY,
                 role        TEXT NOT NULL CHECK (role IN ('owner','admin','member')),
-                pin_hash    TEXT,
-                pin_salt    TEXT,
                 disabled    INTEGER NOT NULL DEFAULT 0,
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL,
@@ -137,11 +125,57 @@ def init() -> None:
                 refreshed_at  TEXT,
                 last_error    TEXT
             );
+
+            -- Each person's own Google (chat: their calendar and email). One
+            -- row per person_key; the tenant row above stays the assistant
+            -- mailbox for background jobs. Same cipher and key as above.
+            CREATE TABLE IF NOT EXISTS person_google (
+                person_key    TEXT PRIMARY KEY,
+                google_email  TEXT,
+                scopes        TEXT,
+                token_cipher  BLOB,
+                status        TEXT NOT NULL,
+                connected_at  TEXT,
+                refreshed_at  TEXT,
+                last_error    TEXT
+            );
+
+            -- People invited from Settings → Team. The provisioner's registry
+            -- is re-rendered on every upgrade, so someone added at runtime
+            -- lives here and reaches identity.py through the team file.
+            CREATE TABLE IF NOT EXISTS team_people (
+                person_key  TEXT PRIMARY KEY,
+                name        TEXT NOT NULL,
+                title       TEXT NOT NULL DEFAULT '',
+                invited_by  TEXT NOT NULL,
+                invited_at  TEXT NOT NULL
+            );
+
+            -- A row only when an admin flipped a switch; no row means on.
+            CREATE TABLE IF NOT EXISTS person_features (
+                person_key  TEXT NOT NULL,
+                feature     TEXT NOT NULL,
+                enabled     INTEGER NOT NULL,
+                set_by      TEXT NOT NULL,
+                set_at      TEXT NOT NULL,
+                PRIMARY KEY (person_key, feature)
+            );
+
+            -- A request that sign-in be removed later. status stays 'pending'.
+            -- Writing a row does not delete leads, tasks, or messages.
+            CREATE TABLE IF NOT EXISTS deletion_requests (
+                request_id    TEXT PRIMARY KEY,
+                person_key    TEXT NOT NULL,
+                requested_by  TEXT NOT NULL,
+                requested_at  TEXT NOT NULL,
+                status        TEXT NOT NULL CHECK (status = 'pending')
+            );
             """
         )
         conn.commit()
         _initialised = True
     backfill_emails_from_identity()
+    write_team_file()
 
 
 def _ensure() -> sqlite3.Connection:
@@ -197,7 +231,7 @@ def roster() -> List[Dict[str, Any]]:
             "full_name": rec.get("name") or key,
             "title": rec.get("title") or "",
             "role": (acct or {}).get("role") or default_role(key),
-            "has_pin": bool((acct or {}).get("pin_hash")),
+            "has_account": bool(acct),
             "has_email": bool((acct or {}).get("email")),
             "disabled": bool((acct or {}).get("disabled")),
             "last_login": (acct or {}).get("last_login"),
@@ -253,8 +287,7 @@ def consume_oauth_state(nonce: str, purpose: str) -> bool:
     return cur.rowcount == 1
 
 
-def set_pin(person_key: str, role: Optional[str] = None) -> str:
-    """Create or reset a person's PIN. Returns the plaintext ONCE."""
+def _registry_person(person_key: str) -> Dict[str, Any]:
     people = identity.load().get("people") or {}
     if person_key not in people:
         raise AccountError(
@@ -263,25 +296,32 @@ def set_pin(person_key: str, role: Optional[str] = None) -> str:
         )
     if "assistant" in (people[person_key].get("roles") or []):
         raise AccountError("The assistant does not log in.")
+    return people[person_key]
 
+
+def add(person_key: str, role: Optional[str] = None) -> Dict[str, Any]:
+    """Give a registry person an account row, or change the role on the one
+    they have. The row holds no secret. They can sign in once it has a
+    sign-in address (set_email, or the registry's own address, copied here)
+    or an Apple Account is linked to them. A sign-in that was turned off stays
+    off; set_disabled turns it back on."""
+    _registry_person(person_key)
     role = role or (get(person_key) or {}).get("role") or default_role(person_key)
     if role not in ROLES:
         raise AccountError(f"role must be one of {ROLES}")
-
-    pin = make_pin()
-    salt = secrets.token_bytes(16)
     now = _now()
     conn = _ensure()
     conn.execute(
-        """INSERT INTO accounts (person_key, role, pin_hash, pin_salt, disabled, created_at, updated_at)
-           VALUES (?,?,?,?,0,?,?)
+        """INSERT INTO accounts (person_key, role, disabled, created_at, updated_at)
+           VALUES (?,?,0,?,?)
            ON CONFLICT(person_key) DO UPDATE SET
-             role = excluded.role, pin_hash = excluded.pin_hash,
-             pin_salt = excluded.pin_salt, disabled = 0, updated_at = excluded.updated_at""",
-        (person_key, role, _hash(pin, salt), salt.hex(), now, now),
+             role = excluded.role, updated_at = excluded.updated_at""",
+        (person_key, role, now, now),
     )
     conn.commit()
-    return pin
+    backfill_emails_from_identity()
+    write_team_file()
+    return get(person_key)
 
 
 def normalize_email(raw: Optional[str]) -> Optional[str]:
@@ -295,17 +335,10 @@ def normalize_email(raw: Optional[str]) -> Optional[str]:
 def set_email(person_key: str, email: str) -> Dict[str, Any]:
     """Set or fix the login address. Does not mint an account from Google.
 
-    A person already in the registry may get an email-only row (no PIN).
+    A person already in the registry gets an account row if they had none.
     Unique index on lower(email) refuses a second person the same address.
     """
-    people = identity.load().get("people") or {}
-    if person_key not in people:
-        raise AccountError(
-            f"'{person_key}' is not in identity.people. Add them to the registry first — "
-            f"an account is a credential attached to an identity, never a new identity."
-        )
-    if "assistant" in (people[person_key].get("roles") or []):
-        raise AccountError("The assistant does not log in.")
+    _registry_person(person_key)
     addr = normalize_email(email)
     if not addr:
         raise AccountError("email is empty.")
@@ -316,8 +349,8 @@ def set_email(person_key: str, email: str) -> Dict[str, Any]:
     try:
         conn.execute(
             """INSERT INTO accounts
-               (person_key, role, pin_hash, pin_salt, disabled, created_at, updated_at, email)
-               VALUES (?,?,NULL,NULL,0,?,?,?)
+               (person_key, role, disabled, created_at, updated_at, email)
+               VALUES (?,?,0,?,?,?)
                ON CONFLICT(person_key) DO UPDATE SET
                  email = excluded.email, updated_at = excluded.updated_at""",
             (person_key, role, now, now, addr),
@@ -373,7 +406,7 @@ def set_role(person_key: str, role: str) -> Dict[str, Any]:
     if role not in ROLES:
         raise AccountError(f"role must be one of {ROLES}")
     if get(person_key) is None:
-        raise AccountError(f"'{person_key}' has no account yet — set a PIN first.")
+        raise AccountError(f"'{person_key}' has no account yet. Give them one first (accounts_cli add).")
     if role != "owner":
         # Never leave the tenant without an owner: demoting the last one would
         # lock everybody out of settings, approvals and role management.
@@ -388,6 +421,7 @@ def set_role(person_key: str, role: str) -> Dict[str, Any]:
     conn.execute("UPDATE accounts SET role=?, updated_at=? WHERE person_key=?",
                  (role, _now(), person_key))
     conn.commit()
+    write_team_file()
     return get(person_key)
 
 
@@ -403,21 +437,231 @@ def set_disabled(person_key: str, disabled: bool = True) -> Dict[str, Any]:
     conn.execute("UPDATE accounts SET disabled=?, updated_at=? WHERE person_key=?",
                  (1 if disabled else 0, _now(), person_key))
     conn.commit()
+    write_team_file()
     return get(person_key)
 
 
-def verify(person_key: str, pin: str) -> Optional[Dict[str, Any]]:
-    """Check a PIN. Returns the account on success, None otherwise.
+def request_deletion(person_key: str, requested_by: str) -> Dict[str, Any]:
+    """Turn off one person's sign-in and record that deletion was asked for.
 
-    Constant-time compare, and a disabled or PIN-less account always fails.
+    This does not delete the account row, the identity registry entry, or any
+    lead, task, or message. The only owner cannot be turned off. Their own
+    Google connection and any Apple link are removed. An owner or admin has
+    to turn the sign-in back on to restore access. That is deactivation plus
+    a pending request, not deletion.
     """
     acct = get(person_key)
-    if not acct or acct.get("disabled") or not acct.get("pin_hash"):
-        return None
-    candidate = _hash(pin or "", bytes.fromhex(acct["pin_salt"]))
-    if not hmac.compare_digest(candidate, acct["pin_hash"]):
-        return None
+    if acct is None:
+        raise AccountError(f"'{person_key}' has no account.")
+    if acct.get("role") == "owner":
+        owners = [r["person_key"] for r in _ensure().execute(
+            "SELECT person_key FROM accounts WHERE role='owner' AND disabled=0")]
+        if owners == [person_key]:
+            raise AccountError("Refusing to turn off the only owner.")
+    set_disabled(person_key, True)
     conn = _ensure()
-    conn.execute("UPDATE accounts SET last_login=? WHERE person_key=?", (_now(), person_key))
+    try:
+        from . import google_connection  # noqa: PLC0415
+        google_connection.clear_person(person_key)
+    except Exception:
+        log.warning("accounts: could not clear %s's personal Google row", person_key)
+    # Apple expects its tokens revoked when a person closes their sign-in.
+    # forget_person never raises and says whether Apple was actually told.
+    from . import apple_signin  # noqa: PLC0415
+    apple = apple_signin.forget_person(person_key)
+    request_id = "adr_" + secrets.token_hex(8)
+    now = _now()
+    conn.execute(
+        "INSERT INTO deletion_requests (request_id, person_key, requested_by, requested_at, status) "
+        "VALUES (?,?,?,?, 'pending')",
+        (request_id, person_key, requested_by, now),
+    )
     conn.commit()
-    return get(person_key)
+    from . import threads as threads_mod  # noqa: PLC0415
+    threads_mod.bump_counter("account_deletion_requested")
+    return {
+        "request_id": request_id,
+        "person_key": person_key,
+        "requested_by": requested_by,
+        "requested_at": now,
+        "status": "pending",
+        "deleted": False,
+        "deactivated": True,
+        "apple": {"unlinked": apple["removed"], "revoked_at_apple": apple["revoked_at_apple"]},
+    }
+
+
+# ── the team: invites and per-person features ────────────────────────────────
+
+FEATURES = ("ask", "leads", "tasks", "send", "browser", "imessage")
+FEATURE_LABELS = {
+    "ask": "Ask Jarvis",
+    "leads": "Leads",
+    "tasks": "Tasks",
+    "send": "Sending email",
+    "browser": "Web browser",
+    "imessage": "iMessage",
+}
+INVITE_ROLES = ("admin", "member")
+_KEY_RE = re.compile(r"[a-z][a-z0-9]{1,31}")
+
+
+def team_file() -> Optional[Path]:
+    """Where invites reach identity.py, or None when they can't: no path set,
+    or a skills checkout whose identity.py predates the team file."""
+    raw = os.environ.get("JARVIS_TEAM_FILE", "").strip()
+    if not raw:
+        return None
+    if not hasattr(identity, "feature_on"):
+        log.warning("team: identity.py at %s does not read the team file; invites are refused", config.SHARED)
+        return None
+    return Path(raw)
+
+
+def _bump(name: str) -> None:
+    try:
+        from . import threads  # noqa: PLC0415
+        threads.bump_counter(name)
+    except Exception:
+        log.error("accounts: counter %s could not be bumped", name)
+
+
+def write_team_file() -> bool:
+    """Export invited people and switched-off features for identity.py.
+
+    The database is the record; this file is derived from it on every change
+    and at startup, and written atomically so a reader never sees half."""
+    path = team_file()
+    if path is None:
+        log.warning("team: JARVIS_TEAM_FILE is not set; invites are refused on this tenant")
+        return False
+    conn = _ensure()
+    accts = {r["person_key"]: dict(r) for r in conn.execute("SELECT * FROM accounts")}
+    people = {}
+    for r in conn.execute("SELECT * FROM team_people ORDER BY invited_at"):
+        a = accts.get(r["person_key"]) or {}
+        people[r["person_key"]] = {
+            "name": r["name"], "display_name": r["name"].split()[0], "title": r["title"],
+            "email": [a["email"]] if a.get("email") else [],
+            "roles": ["internal", "admin"] if a.get("role") == "admin" else ["internal"],
+        }
+    off: Dict[str, List[str]] = {}
+    for r in conn.execute("SELECT person_key, feature FROM person_features WHERE enabled = 0"):
+        if (accts.get(r["person_key"]) or {}).get("role") != "owner":
+            off.setdefault(r["person_key"], []).append(r["feature"])
+    body = json.dumps({"people": people, "features_off": off}, indent=1, sort_keys=True) + "\n"
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(body)
+        os.chmod(tmp, 0o660)
+        os.replace(tmp, path)
+    except OSError as exc:
+        _bump("team_file_write_failed")
+        log.error("team: could not write %s: %s", path, exc)
+        return False
+    identity.load(force=True)
+    return True
+
+
+def _new_key(name: str) -> str:
+    base = re.sub(r"[^a-z0-9]", "", (name.split() or [""])[0].lower())
+    base = base.lstrip("0123456789")[:24] or "person"
+    if len(base) < 2:
+        base = base + "x"
+    taken = set(identity.load(force=True).get("people") or {})
+    taken |= {r["person_key"] for r in _ensure().execute("SELECT person_key FROM team_people")}
+    taken |= {r["person_key"] for r in _ensure().execute("SELECT person_key FROM accounts")}
+    key, n = base, 2
+    while key in taken:
+        key, n = f"{base}{n}", n + 1
+    if not _KEY_RE.fullmatch(key):
+        raise AccountError("Could not make a name for that person; try their first name in letters.")
+    return key
+
+
+def invite(name: str, email: str, role: str, by: str, title: str = "") -> Dict[str, Any]:
+    """Add someone to the team. They sign in with Google using this address;
+    there is no link to forward."""
+    if team_file() is None:
+        _bump("team_invite_no_team_file")
+        raise AccountError("Inviting isn't set up on this account yet.")
+    name = " ".join((name or "").split())[:80]
+    if not name:
+        raise AccountError("Their name is required.")
+    if role not in INVITE_ROLES:
+        raise AccountError("Role must be admin or member.")
+    addr = normalize_email(email)
+    if not addr or not _EMAIL_FORM.fullmatch(addr):
+        raise AccountError("That doesn't look like an email address.")
+    if get_by_email(addr) or identity.resolve(addr):
+        raise AccountError("Someone on the team already has that email.")
+    key = _new_key(name)
+    now = _now()
+    conn = _ensure()
+    try:
+        with conn:
+            conn.execute("INSERT INTO team_people (person_key, name, title, invited_by, invited_at) "
+                         "VALUES (?,?,?,?,?)", (key, name, (title or "").strip()[:80], by, now))
+            conn.execute("INSERT INTO accounts (person_key, role, disabled, created_at, "
+                         "updated_at, email) VALUES (?,?,0,?,?,?)", (key, role, now, now, addr))
+    except sqlite3.IntegrityError:
+        raise AccountError("Someone on the team already has that email.")
+    if not write_team_file():
+        raise AccountError("They were saved, but Jarvis couldn't update the team list. Try again.")
+    _bump("team_invited")
+    return get(key)
+
+
+def features(person_key: str) -> Dict[str, bool]:
+    """Every feature for this person; on unless an admin switched it off. The
+    owner's are always on, so nobody can lock the account out of itself."""
+    out = {f: True for f in FEATURES}
+    if (get(person_key) or {}).get("role") == "owner":
+        return out
+    for r in _ensure().execute("SELECT feature, enabled FROM person_features WHERE person_key = ?",
+                               (person_key,)):
+        if r["feature"] in out:
+            out[r["feature"]] = bool(r["enabled"])
+    return out
+
+
+def feature_on(person_key: Optional[str], feature: str) -> bool:
+    if feature not in FEATURES:
+        raise ValueError(f"unknown feature {feature!r}")
+    if not person_key:
+        return True
+    return features(person_key)[feature]
+
+
+def set_feature(person_key: str, feature: str, enabled: bool, by: str) -> Dict[str, bool]:
+    if feature not in FEATURES:
+        raise AccountError(f"feature must be one of {FEATURES}")
+    acct = get(person_key)
+    if acct is None:
+        raise AccountError("No such person on the team.")
+    if acct["role"] == "owner":
+        raise AccountError("The owner always has every feature.")
+    conn = _ensure()
+    with conn:
+        conn.execute(
+            "INSERT INTO person_features (person_key, feature, enabled, set_by, set_at) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(person_key, feature) DO UPDATE SET enabled=excluded.enabled, "
+            "set_by=excluded.set_by, set_at=excluded.set_at",
+            (person_key, feature, 1 if enabled else 0, by, _now()))
+    if not write_team_file():
+        _bump("team_feature_file_stale")
+    _bump(f"team_feature_{'on' if enabled else 'off'}")
+    return features(person_key)
+
+
+def team() -> List[Dict[str, Any]]:
+    """The Team screen: everyone who can sign in or has been invited."""
+    invited = {r["person_key"]: dict(r) for r in _ensure().execute("SELECT * FROM team_people")}
+    out = []
+    for r in roster():
+        acct = get(r["person_key"]) or {}
+        out.append({**r, "email": acct.get("email"), "invited": r["person_key"] in invited,
+                    "invited_at": (invited.get(r["person_key"]) or {}).get("invited_at"),
+                    "has_account": bool(acct), "features": features(r["person_key"])})
+    return out

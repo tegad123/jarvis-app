@@ -35,6 +35,6 @@ PASS is a sha256 match of one DB between archive and dest.
 3. Copy `{archive}/*.db` over `/opt/{slug}/hermes/state/` (and JSONL if replacing ledgers).
 4. Remove leftover `-wal`/`-shm` next to those files so SQLite does not replay a stale WAL against a replaced DB.
 5. `systemctl start {slug}-app {slug}-gateway`
-6. `GET /api/health` and a PIN login.
+6. `GET /api/health`, and sign in with Google.
 
 Do not run that against live or testco from this slice.

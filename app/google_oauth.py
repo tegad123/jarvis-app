@@ -1,4 +1,5 @@
-"""Staff Google sign-in (OpenID) and tenant mailbox connect (five scopes).
+"""Staff Google sign-in (OpenID), the fresh sign-in that confirms a deletion
+(app/reauth.py), and tenant mailbox connect (five scopes).
 
 LOGIN SCOPES ARE openid / email / profile. CONNECT SCOPES ARE the five
 Restricted/Sensitive mailbox scopes. Mixing them onto login would put mailbox
@@ -12,10 +13,13 @@ one in-memory value for the whole process.
 
 from __future__ import annotations
 
+import html
+import json
 import logging
 import os
 import re
 import secrets
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -55,13 +59,32 @@ assert all("googleapis.com/auth/" in s for s in CONNECT_SCOPES)
 
 PURPOSE_LOGIN = "login"
 PURPOSE_CONNECT = "connect"
-_GENERIC = "That PIN is not right."
+# A person's own Google, for chat: their mail (read, and send once they approve
+# each email) and their calendar. No Sheets or Drive on a personal account.
+PURPOSE_CONNECT_PERSON = "connect_person"
+PERSON_SCOPES = google_connection.PERSON_SCOPES
+assert set(PERSON_SCOPES) <= set(CONNECT_SCOPES)
+# A sign-in done again, to confirm a deletion (app/reauth.py). Login scopes;
+# it signs nobody in and stores no token.
+PURPOSE_REAUTH = "reauth"
+# Google sends auth_time only when asked for it this way.
+_AUTH_TIME_CLAIM = json.dumps({"id_token": {"auth_time": {"essential": True}}}, separators=(",", ":"))
+_SCOPES_FOR = {PURPOSE_CONNECT: CONNECT_SCOPES, PURPOSE_CONNECT_PERSON: PERSON_SCOPES}
+_GENERIC = "That sign-in did not work."
 _STATE_SALT = "jarvis-oauth-state-v1"
 _PARTIAL_MSG = "all five permissions are required"
 _SIGNIN_AGAIN = "sign in again then connect"
+GMAIL_PROFILE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
 
 # Mock authorization codes: code -> record. Testco only. Never logged.
 _mock_codes: Dict[str, Dict[str, Any]] = {}
+# Mock Gmail users.getProfile('me') bodies, keyed by access_token. Same JSON
+# shape as Google. Connect must not learn the mailbox from an id_token.
+_mock_gmail_profiles: Dict[str, Dict[str, Any]] = {}
+
+
+class GmailProfileError(RuntimeError):
+    """users.getProfile('me') failed or had no emailAddress."""
 
 
 def _state_serializer() -> URLSafeTimedSerializer:
@@ -85,6 +108,34 @@ def _missing_origin_page() -> HTMLResponse:
     )
 
 
+def offered() -> bool:
+    """Whether this tenant can sign anyone in, or connect anything, with Google."""
+    return (not config.google_off() and bool(config.public_origin())
+            and (config.oauth_mock() or config.oauth_client_path() is not None))
+
+
+def _google_off_page() -> HTMLResponse:
+    """APP_GOOGLE=off. Said here, on this tenant's own page, before a browser
+    is sent to Google with an address Google does not know."""
+    log.warning("google: a sign-in or connect start was refused; Google is off on this tenant")
+    try:
+        from . import tenant_delete  # noqa: PLC0415
+        # A deleted team's databases stay empty: nothing is counted there.
+        if not tenant_delete.closed():
+            threads_mod.bump_counter("google_off_refused")
+    except Exception:
+        log.error("google: counter bump failed (google_off_refused)")
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Google is not used here</title>"
+        "<body style='font-family:sans-serif;max-width:36em;margin:4em auto'>"
+        "<h1>This Jarvis does not use Google</h1>"
+        "<p>Nobody signs in to this team with Google, and no Google account can be "
+        "connected to it.</p>"
+        "<p><a href='/'>Back</a></p>",
+        status_code=404,
+    )
+
+
 def _missing_client_page() -> HTMLResponse:
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>Google sign-in unavailable</title>"
@@ -104,7 +155,7 @@ def _missing_token_key_page() -> HTMLResponse:
         "<body style='font-family:sans-serif;max-width:36em;margin:4em auto'>"
         "<h1>Google connection cannot start</h1>"
         "<p>APP_GOOGLE_TOKEN_KEY is not set. Connect routes cannot encrypt a "
-        "mailbox token without it. Sign-in with PIN is unaffected.</p>"
+        "mailbox token without it. Signing in is unaffected.</p>"
         "<p><a href='/'>Back</a></p>",
         status_code=503,
     )
@@ -134,6 +185,80 @@ def _signin_again_page(status_code: int = 401) -> HTMLResponse:
     )
 
 
+def _no_email_page() -> HTMLResponse:
+    return _mailbox_unidentified_page()
+
+
+def _mailbox_unidentified_page() -> HTMLResponse:
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Google connection incomplete</title>"
+        "<body style='font-family:sans-serif;max-width:36em;margin:4em auto'>"
+        "<h1>The mailbox could not be identified</h1>"
+        "<p>The grant completed but Gmail did not return the mailbox address. "
+        "Nothing was stored. Retry Connect Google signed in as the assistant "
+        "account.</p>"
+        "<p><a href='/'>Back</a></p>",
+        status_code=401,
+    )
+
+
+def _mismatch_page(got: str, expected: str) -> HTMLResponse:
+    """Owner/admin already has a session — naming both addresses is not enumeration."""
+    g = html.escape(got)
+    e = html.escape(expected)
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Wrong Google account</title>"
+        "<body style='font-family:sans-serif;max-width:36em;margin:4em auto'>"
+        "<h1>Connected Google account does not match the assistant mailbox</h1>"
+        f"<p>Google returned <code>{g}</code>. This tenant's assistant is "
+        f"<code>{e}</code>.</p>"
+        "<p>Nothing was stored. Sign out of other Google accounts or use a "
+        "dedicated browser profile, then Connect Google signed in as the "
+        "assistant account.</p>"
+        "<p><a href='/'>Back</a></p>",
+        status_code=403,
+    )
+
+
+def _assistant_address() -> str:
+    try:
+        shared = str(config.SHARED)
+        if shared not in sys.path:
+            sys.path.insert(0, shared)
+        import identity  # noqa: WPS433
+        return (identity.load().get("assistant_address") or "").strip()
+    except Exception:
+        log.warning(
+            "google connect: could not read identity.assistant_address",
+            exc_info=True,
+        )
+        return ""
+
+
+def _emails_match(got: str, expected: str) -> bool:
+    return got.strip().lower() == expected.strip().lower()
+
+
+def _log_connect_refusal(
+    reason: str,
+    *,
+    google_email: str = "",
+    expected: str = "",
+    granted: str = "",
+    outcome: str = "",
+) -> None:
+    """INFO only. Never tokens. google_email/granted/outcome on every refuse."""
+    log.info(
+        "google connect refused: reason=%s google_email=%s expected=%s "
+        "granted=%s outcome=%s",
+        reason,
+        google_email or "(none)",
+        expected or "(none)",
+        granted or "(none)",
+        outcome or reason,
+    )
+
+
 def _set_state_cookie(response: Response, token: str) -> None:
     response.set_cookie(
         config.OAUTH_STATE_COOKIE,
@@ -158,7 +283,7 @@ def _fail_response(request: Request, status_code: int = 401) -> JSONResponse:
 
 
 def _begin_state(purpose: str) -> Tuple[str, int]:
-    nonce = secrets.token_urlsafe(32)
+    nonce = config.oauth_state_prefix() + secrets.token_urlsafe(32)
     expires_at = int(time.time()) + config.OAUTH_STATE_MAX_AGE
     accounts.put_oauth_state(nonce, purpose, expires_at)
     return nonce, expires_at
@@ -169,8 +294,11 @@ def _sign_state_cookie(
     purpose: str,
     expires_at: int,
     code_verifier: Optional[str] = None,
+    person: Optional[str] = None,
+    extra: Optional[Dict[str, str]] = None,
 ) -> str:
-    """Signed state cookie. code_verifier is PKCE, never logged."""
+    """Signed state cookie. code_verifier is PKCE, never logged. person binds a
+    personal connect, or a confirmation, to whoever started it."""
     payload: Dict[str, Any] = {
         "nonce": nonce,
         "purpose": purpose,
@@ -178,6 +306,10 @@ def _sign_state_cookie(
     }
     if code_verifier:
         payload["code_verifier"] = code_verifier
+    if person:
+        payload["person"] = person
+    if extra:
+        payload.update(extra)
     return _state_serializer().dumps(payload)
 
 
@@ -188,11 +320,17 @@ def _mint_state(purpose: str, code_verifier: Optional[str] = None) -> Tuple[str,
 
 def start_login(request: Request, response: Response):
     """Redirect to Google (or the local mock) with OpenID scopes only."""
+    from . import tenant_delete  # noqa: PLC0415
+    if tenant_delete.closed():
+        # Before a state row is written: a deleted team's databases stay empty.
+        return JSONResponse({"detail": "This team was deleted. Sign-in is off."}, status_code=401)
     if auth.throttled(request):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Try again shortly.",
         )
+    if config.google_off():
+        return _google_off_page()
     origin = _origin_or_page()
     if not origin:
         return _missing_origin_page()
@@ -201,7 +339,7 @@ def start_login(request: Request, response: Response):
         return _missing_client_page()
 
     nonce, expires_at = _begin_state(PURPOSE_LOGIN)
-    redirect_uri = f"{origin}/oauth/callback"
+    redirect_uri = config.oauth_redirect_uri()
     verifier = None
     if mock:
         loc = f"{origin}/api/auth/google/mock/authorize?{urlencode({'state': nonce})}"
@@ -226,8 +364,52 @@ def start_login(request: Request, response: Response):
     return redir
 
 
-def start_connect(request: Request, response: Response, sess: dict):
-    """Five-scope tenant connect. Caller already required owner/admin person."""
+def start_reauth(request: Request, person: str, confirm: str, redirect: str, email: str):
+    """Send the browser to Google to sign in again as `email`. The ticket was
+    spent by app/reauth.py; this only starts the round trip. Asks Google for
+    auth_time, the one thing that says how recent the sign-in is."""
+    if config.google_off():
+        return _google_off_page()
+    origin = _origin_or_page()
+    if not origin:
+        return _missing_origin_page()
+    mock = config.oauth_mock()
+    if not mock and config.oauth_client_path() is None:
+        return _missing_client_page()
+    nonce, expires_at = _begin_state(PURPOSE_REAUTH)
+    verifier = None
+    if mock:
+        loc = f"{origin}/api/auth/google/mock/authorize?{urlencode({'state': nonce, 'purpose': PURPOSE_REAUTH})}"
+    else:
+        from google_auth_oauthlib.flow import Flow
+        flow = Flow.from_client_secrets_file(
+            str(config.oauth_client_path()),
+            scopes=list(LOGIN_SCOPES),
+            redirect_uri=config.oauth_redirect_uri(),
+        )
+        loc, _ = flow.authorization_url(
+            state=nonce,
+            prompt="select_account",
+            login_hint=email,
+            claims=_AUTH_TIME_CLAIM,
+            include_granted_scopes="false",
+        )
+        verifier = flow.code_verifier
+        if not verifier:
+            log.error("google reauth: Flow produced no code_verifier")
+    token = _sign_state_cookie(nonce, PURPOSE_REAUTH, expires_at, verifier, person=person,
+                               extra={"confirm": confirm, "redirect": redirect})
+    redir = RedirectResponse(loc, status_code=302)
+    _set_state_cookie(redir, token)
+    return redir
+
+
+def start_connect(request: Request, response: Response, sess: dict, purpose: str = PURPOSE_CONNECT):
+    """PURPOSE_CONNECT: five-scope assistant mailbox (caller required owner/admin).
+    PURPOSE_CONNECT_PERSON: the signed-in person's own Google (caller required a person)."""
+    scopes = _SCOPES_FOR[purpose]
+    if config.google_off():
+        return _google_off_page()
     origin = _origin_or_page()
     if not origin:
         return _missing_origin_page()
@@ -237,19 +419,19 @@ def start_connect(request: Request, response: Response, sess: dict):
     if not mock and config.oauth_client_path() is None:
         return _missing_client_page()
 
-    nonce, expires_at = _begin_state(PURPOSE_CONNECT)
-    redirect_uri = f"{origin}/oauth/callback"
+    nonce, expires_at = _begin_state(purpose)
+    redirect_uri = config.oauth_redirect_uri()
     verifier = None
     if mock:
         loc = (
             f"{origin}/api/auth/google/mock/authorize?"
-            + urlencode({"state": nonce, "purpose": PURPOSE_CONNECT})
+            + urlencode({"state": nonce, "purpose": purpose})
         )
     else:
         from google_auth_oauthlib.flow import Flow
         flow = Flow.from_client_secrets_file(
             str(config.oauth_client_path()),
-            scopes=list(CONNECT_SCOPES),
+            scopes=list(scopes),
             redirect_uri=redirect_uri,
         )
         loc, _ = flow.authorization_url(
@@ -261,7 +443,8 @@ def start_connect(request: Request, response: Response, sess: dict):
         verifier = flow.code_verifier
         if not verifier:
             log.error("google connect: Flow produced no code_verifier")
-    token = _sign_state_cookie(nonce, PURPOSE_CONNECT, expires_at, verifier)
+    token = _sign_state_cookie(nonce, purpose, expires_at, verifier,
+                               person=auth.person_of(sess) if purpose == PURPOSE_CONNECT_PERSON else None)
     redir = RedirectResponse(loc, status_code=302)
     _set_state_cookie(redir, token)
     return redir
@@ -273,11 +456,16 @@ def mock_authorize(
     state: Optional[str],
     purpose: Optional[str] = None,
     grant: Optional[str] = None,
+    auth_time: Optional[str] = None,
 ):
     """Local fake consent. Exists only when APP_GOOGLE_OAUTH_MOCK is on.
 
     grant=partial mints 4 of 5 connect scopes. grant=full (default for connect)
     mints all five. Login ignores grant.
+
+    purpose=reauth answers like a sign-in and adds auth_time: now by default,
+    the epoch seconds given, or none at all for auth_time=none (a Google app
+    without Session age claims).
     """
     if not config.oauth_mock():
         raise HTTPException(status_code=404, detail="Not found.")
@@ -288,38 +476,56 @@ def mock_authorize(
     if not addr or not state:
         raise HTTPException(status_code=400, detail=_GENERIC)
     purpose = (purpose or PURPOSE_LOGIN).strip() or PURPOSE_LOGIN
-    if purpose not in (PURPOSE_LOGIN, PURPOSE_CONNECT):
+    if purpose not in (PURPOSE_LOGIN, PURPOSE_CONNECT, PURPOSE_CONNECT_PERSON, PURPOSE_REAUTH):
         raise HTTPException(status_code=400, detail=_GENERIC)
-    if purpose == PURPOSE_CONNECT:
-        if (grant or "full").strip().lower() == "partial":
-            scopes = CONNECT_SCOPES[:-1]  # 4 of 5; drop drive.file
-        else:
-            scopes = CONNECT_SCOPES
+    if purpose in _SCOPES_FOR:
+        want = _SCOPES_FOR[purpose]
+        scopes = want[:-1] if (grant or "full").strip().lower() == "partial" else want
     else:
         scopes = LOGIN_SCOPES
     code = secrets.token_urlsafe(24)
-    _mock_codes[code] = {
-        "email": addr,
+    access_token = "mock-access-" + secrets.token_urlsafe(8)
+    rec: Dict[str, Any] = {
         "exp": time.time() + 120,
         "purpose": purpose,
         "scopes": list(scopes),
         "refresh_token": "mock-refresh-" + secrets.token_urlsafe(16),
-        "access_token": "mock-access-" + secrets.token_urlsafe(8),
+        "access_token": access_token,
     }
-    loc = f"{origin}/oauth/callback?{urlencode({'code': code, 'state': state})}"
+    if purpose in _SCOPES_FOR:
+        # Same JSON shape as GET .../gmail/v1/users/me/profile. No id_token.
+        _mock_gmail_profiles[access_token] = {"emailAddress": addr}
+    else:
+        rec["email"] = addr
+    if purpose == PURPOSE_REAUTH:
+        raw = (auth_time or "").strip().lower()
+        if raw != "none":
+            try:
+                rec["auth_time"] = int(raw) if raw else int(time.time())
+            except ValueError:
+                raise HTTPException(status_code=400, detail=_GENERIC)
+    _mock_codes[code] = rec
+    loc = f"{config.oauth_redirect_uri()}?{urlencode({'code': code, 'state': state})}"
     return RedirectResponse(loc, status_code=302)
 
 
 def mock_token_response(code: str) -> dict:
-    """Google-shaped token JSON. Mock mode only; never logs the code."""
+    """Google-shaped token JSON. Mock mode only; never logs the code.
+
+    Connect tokens match real Google: no id_token (openid was not requested).
+    Login may include email for the OpenID mock; connect must not.
+    """
     rec = _exchange_mock(code)
-    return {
+    out: Dict[str, Any] = {
         "token_type": "Bearer",
         "access_token": rec.get("access_token") or "mock",
         "expires_in": 3600,
         "scope": " ".join(rec.get("scopes") or LOGIN_SCOPES),
-        "email": rec["email"],
+        "refresh_token": rec.get("refresh_token"),
     }
+    if rec.get("purpose") == PURPOSE_LOGIN and rec.get("email"):
+        out["email"] = rec["email"]
+    return out
 
 
 def _exchange_mock(code: str) -> Dict[str, Any]:
@@ -352,12 +558,17 @@ def _log_exchange_failure(op: str, exc: BaseException) -> None:
 def _exchange_google_login(
     code: str, origin: str, code_verifier: Optional[str] = None,
 ) -> str:
+    return _exchange_google_claims(code, code_verifier)["email"]
+
+
+def _exchange_google_claims(code: str, code_verifier: Optional[str] = None) -> Dict[str, Any]:
+    """The verified ID token of a sign-in: {"email": …, "auth_time": … or None}."""
     from google.auth.transport import requests as greq
     from google.oauth2 import id_token as gid
     from google_auth_oauthlib.flow import Flow
 
     _relax_token_scope()
-    redirect_uri = f"{origin}/oauth/callback"
+    redirect_uri = config.oauth_redirect_uri()
     flow = Flow.from_client_secrets_file(
         str(config.oauth_client_path()),
         scopes=list(LOGIN_SCOPES),
@@ -374,45 +585,84 @@ def _exchange_google_login(
     email = (claims.get("email") or "").strip()
     if not email:
         raise ValueError("no email")
-    return email
+    if claims.get("email_verified") is not True:
+        raise ValueError("email not verified")
+    return {"email": email, "auth_time": claims.get("auth_time")}
+
+
+def _mock_gmail_get_profile(access_token: str) -> dict:
+    """In-process GET .../users/me/profile. Same JSON shape as Google."""
+    body = _mock_gmail_profiles.get(access_token)
+    if body is None:
+        raise KeyError("unknown mock access_token")
+    return dict(body)
+
+
+def _gmail_profile_email(access_token: str) -> str:
+    """Mailbox address from Gmail users.getProfile('me').emailAddress.
+
+    No extra scopes. Mock and real parse the same JSON key. Never reads id_token.
+    """
+    if not access_token:
+        raise GmailProfileError("no access_token")
+    try:
+        if config.oauth_mock():
+            data = _mock_gmail_get_profile(access_token)
+        else:
+            req = urllib.request.Request(
+                GMAIL_PROFILE_URL,
+                headers={"Authorization": "Bearer " + access_token},
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict):
+            raise GmailProfileError("gmail profile is not an object")
+        email = (data.get("emailAddress") or "").strip()
+        if not email:
+            raise GmailProfileError("gmail profile has no emailAddress")
+        return email
+    except GmailProfileError:
+        raise
+    except Exception as exc:
+        log.info("google connect: gmail profile failed (%s)", type(exc).__name__)
+        raise GmailProfileError(type(exc).__name__) from exc
 
 
 def _exchange_google_connect(
-    code: str, origin: str, code_verifier: Optional[str] = None,
+    code: str, origin: str, code_verifier: Optional[str] = None, scopes: tuple = CONNECT_SCOPES,
 ) -> Dict[str, Any]:
-    from google_auth_oauthlib.flow import Flow
+    """Token exchange then Gmail profile. Never takes email from an id_token."""
+    if config.oauth_mock():
+        rec = _exchange_mock(code)
+        access = rec.get("access_token") or ""
+        granted = " ".join(rec.get("scopes") or [])
+        refresh = rec.get("refresh_token")
+        expiry = None
+    else:
+        from google_auth_oauthlib.flow import Flow
 
-    redirect_uri = f"{origin}/oauth/callback"
-    _relax_token_scope()
-    flow = Flow.from_client_secrets_file(
-        str(config.oauth_client_path()),
-        scopes=list(CONNECT_SCOPES),
-        redirect_uri=redirect_uri,
-    )
-    if code_verifier:
-        flow.code_verifier = code_verifier
-    flow.fetch_token(code=code)
-    creds = flow.credentials
-    granted = " ".join(creds.scopes or [])
-    email = ""
-    raw = getattr(creds, "id_token", None)
-    if raw:
-        try:
-            from google.auth.transport import requests as greq
-            from google.oauth2 import id_token as gid
-            client_id = flow.client_config.get("client_id") if flow.client_config else None
-            claims = gid.verify_oauth2_token(raw, greq.Request(), audience=client_id)
-            email = (claims.get("email") or "").strip()
-        except Exception:
-            log.info("google connect: id_token email unavailable")
-    expiry = None
-    if creds.expiry:
-        expiry = creds.expiry.isoformat()
+        redirect_uri = config.oauth_redirect_uri()
+        _relax_token_scope()
+        flow = Flow.from_client_secrets_file(
+            str(config.oauth_client_path()),
+            scopes=list(scopes),
+            redirect_uri=redirect_uri,
+        )
+        if code_verifier:
+            flow.code_verifier = code_verifier
+        flow.fetch_token(code=code)
+        creds = flow.credentials
+        access = creds.token or ""
+        granted = " ".join(creds.scopes or [])
+        refresh = creds.refresh_token
+        expiry = creds.expiry.isoformat() if creds.expiry else None
+
+    email = _gmail_profile_email(access)
     return {
         "email": email,
         "scopes": granted,
-        "refresh_token": creds.refresh_token,
-        "access_token": creds.token,
+        "refresh_token": refresh,
+        "access_token": access,
         "expiry": expiry,
     }
 
@@ -440,17 +690,26 @@ def _scope_set(raw: str) -> set:
 
 
 def granted_all_five(granted: str) -> bool:
+    return granted_all(granted, CONNECT_SCOPES)
+
+
+def granted_all(granted: str, scopes: tuple) -> bool:
     have = _scope_set(granted)
-    return all(s in have for s in CONNECT_SCOPES)
+    return all(s in have for s in scopes)
 
 
 def callback(request: Request, response: Response):
     """Dispatch on signed-state purpose. Login is unauthenticated; connect is not."""
+    from . import tenant_delete  # noqa: PLC0415
+    if tenant_delete.closed():
+        return JSONResponse({"detail": "This team was deleted. Sign-in is off."}, status_code=401)
     if auth.throttled(request):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Try again shortly.",
         )
+    if config.google_off():
+        return _google_off_page()
     origin = config.public_origin()
     if not origin:
         resp = JSONResponse({"detail": "APP_PUBLIC_ORIGIN is not set."}, status_code=503)
@@ -468,16 +727,29 @@ def callback(request: Request, response: Response):
         return _callback_login(request, code, q_state, origin, cookie)
     if purpose == PURPOSE_CONNECT:
         return _callback_connect(request, code, q_state, origin, cookie)
+    if purpose == PURPOSE_CONNECT_PERSON:
+        return _callback_connect_person(request, code, q_state, origin, cookie)
+    if purpose == PURPOSE_REAUTH:
+        return _callback_reauth(request, code, q_state, cookie)
     return _fail_response(request, status_code=400)
+
+
+def _login_failed(request: Request) -> RedirectResponse:
+    """A person in a browser: back to the sign-in screen with one sentence,
+    not a JSON body. Counted as a failure like any other."""
+    auth.record_failure(request)
+    resp = RedirectResponse("/?signin=failed", status_code=302)
+    _clear_state_cookie(resp)
+    return resp
 
 
 def _callback_login(
     request: Request, code: str, q_state: str, origin: str, cookie: dict,
 ):
     if not accounts.consume_oauth_state(q_state, PURPOSE_LOGIN):
-        return _fail_response(request, status_code=401)
+        return _login_failed(request)
     if not code:
-        return _fail_response(request, status_code=400)
+        return _login_failed(request)
 
     verifier = (cookie.get("code_verifier") or "").strip() or None
     try:
@@ -487,19 +759,54 @@ def _callback_login(
             email = _exchange_google_login(code, origin, code_verifier=verifier)
     except Exception as exc:
         _log_exchange_failure("google login", exc)
-        return _fail_response(request, status_code=401)
+        return _login_failed(request)
 
     acct = accounts.get_by_email(email)
     if not acct or acct.get("disabled"):
-        return _fail_response(request, status_code=401)
+        return _login_failed(request)
 
     auth.clear_failures(request)
     accounts.mark_login(acct["person_key"])
     threads_mod.ensure_direct(acct["person_key"])
-    redir = RedirectResponse("/", status_code=302)
+    from . import devices  # noqa: PLC0415
+    redir = RedirectResponse(devices.after_login_path(request), status_code=302)
     _clear_state_cookie(redir)
     auth.issue_cookie(redir, person_key=acct["person_key"], role=acct["role"])
     return redir
+
+
+def _callback_reauth(request: Request, code: str, q_state: str, cookie: dict):
+    """Google's answer to a confirmation. Signs nobody in and sets no session
+    cookie: the result is a one-time proof, or a sentence, sent to the app."""
+    from . import devices, reauth  # noqa: PLC0415
+    person = str(cookie.get("person") or "")
+    confirm = str(cookie.get("confirm") or "")
+    redirect = str(cookie.get("redirect") or "")
+    if not person or confirm not in reauth.PURPOSES or redirect not in devices.redirects():
+        return _fail_response(request, status_code=400)
+
+    def back(result: Dict[str, Any]):
+        resp = reauth.answer(redirect, result, confirm)
+        _clear_state_cookie(resp)
+        return resp
+
+    if not accounts.consume_oauth_state(q_state, PURPOSE_REAUTH) or not code:
+        auth.record_failure(request)
+        return back({"error": "failed"})
+    verifier = (cookie.get("code_verifier") or "").strip() or None
+    try:
+        if config.oauth_mock():
+            rec = _exchange_mock(code)
+            if rec.get("purpose") != PURPOSE_REAUTH:
+                raise ValueError("code was not made for a confirmation")
+            claims = {"email": rec["email"], "auth_time": rec.get("auth_time")}
+        else:
+            claims = _exchange_google_claims(code, verifier)
+    except Exception as exc:
+        _log_exchange_failure("google reauth", exc)
+        auth.record_failure(request)
+        return back({"error": "failed"})
+    return back(reauth.check_and_mint(request, person, confirm, claims["email"], claims.get("auth_time")))
 
 
 def _callback_connect(
@@ -533,34 +840,69 @@ def _callback_connect(
 
     verifier = (cookie.get("code_verifier") or "").strip() or None
     try:
-        if config.oauth_mock():
-            rec = _exchange_mock(code)
-            granted = " ".join(rec.get("scopes") or [])
-            payload = {
-                "email": rec["email"],
-                "scopes": granted,
-                "refresh_token": rec.get("refresh_token"),
-                "access_token": rec.get("access_token"),
-                "expiry": None,
-            }
-        else:
-            payload = _exchange_google_connect(
-                code, origin, code_verifier=verifier,
-            )
-            granted = payload.get("scopes") or ""
+        payload = _exchange_google_connect(
+            code, origin, code_verifier=verifier,
+        )
+        granted = payload.get("scopes") or ""
+    except GmailProfileError as exc:
+        cause = type(exc.__cause__).__name__ if exc.__cause__ else type(exc).__name__
+        log.info("google connect: mailbox unidentified (%s)", cause)
+        _log_connect_refusal(
+            "no_email",
+            google_email="",
+            expected=_assistant_address(),
+            outcome=cause,
+        )
+        resp = _mailbox_unidentified_page()
+        _clear_state_cookie(resp)
+        return resp
     except Exception as exc:
         _log_exchange_failure("google connect", exc)
+        _log_connect_refusal(
+            "exchange",
+            outcome=type(exc).__name__,
+        )
         return _fail_response(request, status_code=401)
 
+    email = (payload.get("email") or "").strip()
+    expected = _assistant_address()
+    granted = (payload.get("scopes") or granted or "").strip()
+
     if not granted_all_five(granted):
+        _log_connect_refusal(
+            "partial_grant",
+            google_email=email,
+            expected=expected,
+            granted=granted,
+            outcome="partial_grant",
+        )
         resp = _partial_grant_page()
         _clear_state_cookie(resp)
         return resp
 
-    email = (payload.get("email") or "").strip()
     if not email:
-        log.info("google connect: no mailbox email on grant")
-        return _fail_response(request, status_code=401)
+        _log_connect_refusal(
+            "no_email",
+            google_email="",
+            expected=expected,
+            granted=granted,
+            outcome="no_email",
+        )
+        resp = _no_email_page()
+        _clear_state_cookie(resp)
+        return resp
+
+    if expected and not _emails_match(email, expected):
+        _log_connect_refusal(
+            "mismatch",
+            google_email=email,
+            expected=expected,
+            granted=granted,
+            outcome="mismatch",
+        )
+        resp = _mismatch_page(email, expected)
+        _clear_state_cookie(resp)
+        return resp
 
     try:
         cipher = google_connection.encrypt_tokens({
@@ -581,8 +923,109 @@ def _callback_connect(
             type(exc).__name__,
             _safe_exc_text(exc),
         )
+        _log_connect_refusal(
+            "store",
+            google_email=email,
+            expected=expected,
+            granted=granted,
+            outcome=type(exc).__name__,
+        )
         return _fail_response(request, status_code=401)
 
+    log.info(
+        "google connect: google_email=%s expected=%s granted=%s outcome=connected",
+        email,
+        expected or "(none)",
+        granted,
+    )
+    redir = RedirectResponse("/", status_code=302)
+    _clear_state_cookie(redir)
+    return redir
+
+
+def _person_partial_page() -> HTMLResponse:
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Google not connected</title>"
+        "<body style='font-family:sans-serif;max-width:36em;margin:4em auto'>"
+        "<h1>Google wasn't connected</h1>"
+        "<p>Your assistant needs every box ticked on Google's screen: reading your email, sending email "
+        "you approve, and your calendar. Nothing was stored. Go back and connect again, leaving them all "
+        "ticked.</p>"
+        "<p><a href='/'>Back</a></p>",
+        status_code=403,
+    )
+
+
+def _callback_connect_person(
+    request: Request, code: str, q_state: str, origin: str, cookie: dict,
+):
+    """The signed-in person's own Google. Stored only for the person who started it."""
+    if not accounts.consume_oauth_state(q_state, PURPOSE_CONNECT_PERSON):
+        return _fail_response(request, status_code=401)
+    raw = request.cookies.get(config.COOKIE_NAME)
+    if not raw:
+        resp = _signin_again_page(401)
+        _clear_state_cookie(resp)
+        return resp
+    try:
+        sess = auth.current_session(jarvis_session=raw)
+        auth.require_person(sess)
+    except HTTPException as exc:
+        resp = _signin_again_page(exc.status_code if exc.status_code in (401, 403) else 401)
+        _clear_state_cookie(resp)
+        return resp
+    person = auth.person_of(sess)
+    if not person or person != cookie.get("person"):
+        log.warning("google connect (person): the session that came back is not the person who started it")
+        _log_connect_refusal("person_mismatch", outcome="person_mismatch")
+        resp = _signin_again_page(403)
+        _clear_state_cookie(resp)
+        return resp
+    if config.google_token_key_list() is None:
+        resp = _missing_token_key_page()
+        _clear_state_cookie(resp)
+        return resp
+    if not code:
+        return _fail_response(request, status_code=400)
+    verifier = (cookie.get("code_verifier") or "").strip() or None
+    try:
+        payload = _exchange_google_connect(code, origin, code_verifier=verifier, scopes=PERSON_SCOPES)
+    except GmailProfileError as exc:
+        _log_connect_refusal("no_email", outcome=type(exc).__name__)
+        resp = _mailbox_unidentified_page()
+        _clear_state_cookie(resp)
+        return resp
+    except Exception as exc:
+        _log_exchange_failure("google connect (person)", exc)
+        _log_connect_refusal("exchange", outcome=type(exc).__name__)
+        return _fail_response(request, status_code=401)
+    email = (payload.get("email") or "").strip()
+    granted = (payload.get("scopes") or "").strip()
+    if not granted_all(granted, PERSON_SCOPES):
+        _log_connect_refusal("partial_grant", google_email=email, granted=granted, outcome="partial_grant")
+        resp = _person_partial_page()
+        _clear_state_cookie(resp)
+        return resp
+    if not email:
+        _log_connect_refusal("no_email", granted=granted, outcome="no_email")
+        resp = _no_email_page()
+        _clear_state_cookie(resp)
+        return resp
+    try:
+        cipher = google_connection.encrypt_tokens({
+            "refresh_token": payload.get("refresh_token"),
+            "access_token": payload.get("access_token"),
+            "expiry": payload.get("expiry"),
+            "scopes": granted,
+        })
+        google_connection.put_person(person, google_email=email, scopes=granted, token_cipher=cipher)
+    except Exception as exc:
+        log.exception("google connect (person): encrypt/store failed (%s: %s)",
+                      type(exc).__name__, _safe_exc_text(exc))
+        _log_connect_refusal("store", google_email=email, granted=granted, outcome=type(exc).__name__)
+        return _fail_response(request, status_code=401)
+    log.info("google connect (person): person=%s google_email=%s granted=%s outcome=connected",
+             person, email, granted)
     redir = RedirectResponse("/", status_code=302)
     _clear_state_cookie(redir)
     return redir
@@ -624,6 +1067,23 @@ def disconnect(sess: dict) -> dict:
     if token:
         _revoke_at_google(token)
     google_connection.clear()
+    return {"ok": True, "status": google_connection.STATUS_DISCONNECTED}
+
+
+def disconnect_person(sess: dict) -> dict:
+    """The signed-in person's own Google: revoke (best-effort), then delete their row only."""
+    person = auth.person_of(sess)
+    token = None
+    try:
+        creds = google_connection.person_credentials(person)
+        token = creds.refresh_token or creds.token
+    except google_connection.PersonNotConnected:
+        log.info("google disconnect (person): no usable token, skipping revoke")
+    except Exception:
+        log.info("google disconnect (person): no usable token, skipping revoke")
+    if token:
+        _revoke_at_google(token)
+    google_connection.clear_person(person)
     return {"ok": True, "status": google_connection.STATUS_DISCONNECTED}
 
 

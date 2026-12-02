@@ -2,8 +2,8 @@
 
 The sheet stays the write surface (spec: "No editing in v1 — the sheet remains
 the write surface"). This module only reads, through _shared/google_creds.py so
-credentials resolve exactly as they do for every skill: a service account with
-domain-wide delegation impersonating identity.assistant_address.
+credentials resolve exactly as they do for every skill: the tenant's stored
+Google connection, or a "reconnect Google" refusal.
 
 SHEET SHAPE — read off the live sheet, not assumed:
 
@@ -163,6 +163,8 @@ def load() -> Dict[str, Any]:
 
     try:
         client = google_creds.gspread_client()
+    except google_creds.GoogleNotConnected as exc:
+        raise LeadsUnavailable(google_creds.RECONNECT_MESSAGE, exc.reason) from exc
     except Exception as exc:
         raise LeadsUnavailable(
             "Jarvis could not authenticate with Google.",

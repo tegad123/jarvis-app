@@ -76,20 +76,75 @@ export interface SessionResponse {
   /** Who is signed in. Null on a break-glass operator session. */
   person_key?: string | null
   role?: Role
+  /** This person's switches from Settings → Team. The API enforces each one. */
+  features?: Partial<Record<Feature, boolean>>
+}
+
+export type Feature = 'ask' | 'leads' | 'tasks' | 'send' | 'browser' | 'imessage'
+
+export interface TeamPerson {
+  person_key: string
+  name: string
+  full_name: string
+  title: string
+  role: 'owner' | 'admin' | 'member'
+  email: string | null
+  disabled: boolean
+  invited: boolean
+  has_account: boolean
+  last_login: string | null
+  features: Record<Feature, boolean>
+}
+
+export interface TeamResponse {
+  people: TeamPerson[]
+  features: Feature[]
+  feature_labels: Record<Feature, string>
+  can_invite_admins: boolean
+  invites_ready: boolean
+}
+
+export interface Category {
+  category_id: string
+  name: string
+  position: number
 }
 
 /** What a session may do. 'operator' is the shared break-glass passphrase:
  *  it reaches every channel's STRUCTURE and none of its message content. */
 export type Role = 'owner' | 'admin' | 'member' | 'operator'
 
-/** GET /api/google/connection. Exactly these keys — never token/refresh/cipher. */
+/** GET /api/google/connection: the signed-in person's own Google. Exactly these
+ *  keys — never token/refresh/cipher. */
 export type GoogleConnectionStatusName = 'connected' | 'needs_reauth' | 'disconnected'
+
+/** One message in Jarvis's own inbox. A log line, not the full letter. */
+export interface InboxMessage {
+  id: string
+  from: string
+  subject: string
+  date: string
+  unread: boolean
+  snippet: string
+  /** What Jarvis did with it, once the watcher has handled it. */
+  handling?: string
+}
+
+export interface InboxResponse {
+  status: 'connected' | 'disconnected' | 'needs_reauth' | 'unavailable'
+  mailbox: string | null
+  unread: number
+  messages: InboxMessage[]
+  notice: string | null
+}
 
 export interface GoogleConnectionStatus {
   status: GoogleConnectionStatusName
   google_email: string | null
   connected_at: string | null
   refreshed_at: string | null
+  /** Owner/admin only: the tenant's assistant mailbox, used by background jobs. */
+  assistant?: Omit<GoogleConnectionStatus, 'assistant'>
 }
 
 export interface LoginResponse {
@@ -147,11 +202,20 @@ export interface Thread {
    *  the backend never sets this, so the badge row collapses in production.
    *  Declared so the design exists and a future unread-counter has a target. */
   badges?: string[]
-  /** Unread indicator. Same: no producer yet, dot simply does not render. */
+  /** Something arrived since this person last read the thread, not written
+   *  by them (threads.thread_reads). Only threads they are part of count. */
   unread?: boolean
+  unread_count?: number
+  /** Unread messages that @mention this person by name. */
+  mentions?: number
+  /** Who wrote the preview line: the viewer themself, or someone by name. */
+  preview_mine?: boolean
+  preview_author_name?: string | null
   /** Person keys in this channel, from GET /api/threads. Empty for direct
    *  lines — a direct line is not a one-member channel (app/threads.py). */
   members?: string[]
+  /** The sidebar section this channel sits in; null is ungrouped. */
+  category_id?: string | null
 }
 
 export interface ThreadsResponse {
@@ -161,6 +225,20 @@ export interface ThreadsResponse {
   /** False for a break-glass operator session: rows and membership are listed,
    *  message content is not. The API enforces this; the UI reflects it. */
   bodies_visible?: boolean
+  /** Sidebar sections, in order. Membership still decides which channels show. */
+  categories?: Category[]
+  /** Settings → Channels: when Jarvis answers in a channel. */
+  jarvis_replies?: JarvisReplies
+}
+
+/** 'mention': only a message that says @jarvis; 'every': every message. */
+export type JarvisReplies = 'mention' | 'every'
+
+export interface ChannelSettings {
+  jarvis_replies: JarvisReplies
+  updated_by: string | null
+  updated_at: string | null
+  can_change: boolean
 }
 
 export interface ThreadMember {
@@ -188,26 +266,49 @@ export const DIRECT_THREAD = 'direct'
 
 /** As stored by the backend's in-memory history and replayed by /api/chat/history. */
 export interface ChatMessage {
+  /** The stored row's id; absent until the server has saved it. */
+  id?: number
+  /** This screen's own handle for a message it is still sending or streaming. */
+  localId?: string
   thread_id: string
   role: 'user' | 'assistant'
   content: string
+  /** Who wrote a 'user' message. Null on Jarvis's replies and on messages
+   *  saved before authors were recorded (never guessed). */
+  author?: string | null
+  author_name?: string | null
   /** Unix seconds from the server; absent on messages created optimistically. */
   ts?: number
   /** True when the turn ended before the model finished. */
   partial?: boolean
   attachments?: Attachment[]
+  /** The app's own controls saved under this reply, already re-checked by the server. */
+  actions?: SavedChatAction[]
+}
+
+export interface SavedChatAction {
+  action: string
+  label: string
 }
 
 export interface ChatHistoryResponse {
   thread_id: string
   messages: Array<{
+    id: number
     role: 'user' | 'assistant'
     content: string
+    author?: string | null
+    author_name?: string | null
     ts?: number
     partial?: boolean
     attachments?: Attachment[]
+    actions?: SavedChatAction[]
   }>
   count: number
+  /** The thread's newest message id: where the next poll starts. */
+  last_id?: number
+  /** Channels: whom Jarvis is answering right now, by name. */
+  jarvis_answering?: string[]
 }
 
 /* --------------------------------------------------------------- approvals */
@@ -239,9 +340,86 @@ export interface Approval {
   summary: string
   /** Free-form per producing skill; rendered as a key/value detail list. */
   payload: Record<string, unknown>
+  /** Broker actions: what will happen, in readable fields (to, subject, message; title, starts…). */
+  display?: Record<string, string>
   status: ApprovalStatus
+  /** A browser approval: the person whose browser it is. Only they can approve it. */
+  for_person?: string | null
+  /** What this signed-in person may do with a pending request; the server enforces it. */
+  can_approve?: boolean
+  can_reject?: boolean
   decided_by?: string
   decided_at?: string
+}
+
+export interface BrowserStatus {
+  enabled: boolean
+  running?: boolean
+  url?: string | null
+  title?: string | null
+  taken_over?: boolean
+  /** Sites with an approved task, and when that access ends. */
+  access?: { site: string; until: string | null }[]
+  /** Set when Jarvis needs them to take over (no saved login, a code, a check); the card's reason line. */
+  needs_you?: string | null
+}
+
+export interface BrowserScreen {
+  running: boolean
+  url?: string
+  title?: string
+  jpeg?: string
+  width?: number
+  height?: number
+  taken_over: boolean
+  http_status?: number | null
+  /** Set when the page answered 4xx/5xx: the sentence to show instead of a silent blank page. */
+  site_refused?: string | null
+}
+
+export interface BrowserInput {
+  kind: 'click' | 'type' | 'key' | 'open' | 'back' | 'scroll'
+  x?: number
+  y?: number
+  text?: string
+  key?: string
+  url?: string
+}
+
+export interface MacDevice {
+  device_id: string
+  name: string
+  created_at: string
+  last_sync_at: string | null
+}
+
+export interface MacStatus {
+  devices: MacDevice[]
+  messages: number
+  retention_days: number
+  /** The server can hand out Jarvis.app pointed at itself. */
+  mac_app?: boolean
+  reminder?: ReplyReminder
+}
+
+/** The twice-daily email of texts waiting for a reply (app/text_followup.py). */
+export interface ReplyReminder {
+  enabled: boolean
+  times_local: string[]
+  older_than_hours: number
+  lookback_days: number
+  /** Their own Gmail, when connected: the reminder goes from it, to it. */
+  to: string | null
+  google_status: string
+  send_on: boolean
+  last: { slot: string; result: string; at: string } | null
+}
+
+export interface WebsiteLogin {
+  site: string
+  username: string
+  updated_at: string
+  last_used_at: string | null
 }
 
 export interface ApprovalsResponse {
@@ -263,11 +441,20 @@ export interface Lead {
   temperature: string
   /** 3/2/1/0, for the temperature bars. */
   temperature_rank: number
-  /** 'No Response' | 'Responded' | 'Not Interested' | '' */
+  /** Status Of Lead: No Response, Responded, Scheduled, Not Interested, Closed, Dead? (confirm), Dead, Won, Lost. */
   status: string
-  /** Free text: 'New', 'Contacted', 'Emailed 6/15'. Never chip this. */
+  /** Follow-up Status when it is a pipeline stage. Freeform notes stay in follow_up. */
+  pipeline?: string
+  /** The follow-up cell as written, including 'Emailed 6/15'. Not a stage by itself. */
   follow_up: string
   next_follow_up: string
+  /** Sheet Lead ID, when this row was imported. */
+  external_ref?: string
+  capture_date?: string
+  nudge_count?: number | null
+  /** '' | 'old' | 'purchased' | 'sold' */
+  archive_bucket?: string
+  internal_email?: string
   last_nudge: string
   agent: string
   tab: string
@@ -342,6 +529,45 @@ export interface LeadsResponse {
   sheet_id: string
   sheet_title: string
   counts: { all: number; needs_touch: number; hot: number; new: number }
+  /** YYYY-MM-DD in the tenant's zone (store only): what "due today" means. */
+  today?: string
+  /** In-app follow-up schedule (store only). Not read from a spreadsheet. */
+  cadence?: { hot: number; warm: number; other: number; later: number[] }
+}
+
+export type LeadTouchKind = 'call' | 'text' | 'email' | 'met' | 'showing' | 'note'
+
+export interface LeadTouch {
+  touch_id: string
+  lead_id: string
+  at: string
+  by_person: string | null
+  by_name: string
+  kind: LeadTouchKind | 'created' | 'imported'
+  /** Null on an operator session: the server withheld it. */
+  note: string | null
+  reached: boolean | null
+  next_touch_at: string | null
+}
+
+export interface LeadImportPreview {
+  token: string
+  leads: number
+  new: number
+  already_imported: number
+  due_now: number
+  bad_dates: number
+  co_listed: number
+  tabs: { tab: string; leads: number; skipped?: string; unmatched_headers?: string[] }[]
+  /** One per agent name in the file; person_key null = the team list can't place it. */
+  agents: { name: string; leads: number; person_key: string | null }[]
+  collisions: { ref: string; first: string; second: string }[]
+}
+
+export interface LeadDetailResponse {
+  lead: Lead & { email: string; phone: string; source: string; owner_person: string; notes: string }
+  timeline: LeadTouch[]
+  today: string
 }
 
 /** 503 body when the sheet cannot be read. */
@@ -389,3 +615,10 @@ export type ChatStreamEvent =
    * was written. Generated by the server, never by the model.
    */
   | { type: 'verified'; ok: boolean; message: string; task_ids?: string[] }
+  /** One of the app's own controls, asked for by the agent and drawn by the app. */
+  | { type: 'action'; action: string; label?: string }
+  /** Channels: the person's message is saved (first line, always), and
+   *  whether Jarvis is answering it. */
+  | { type: 'posted'; message: ChatHistoryResponse['messages'][number]; jarvis: boolean }
+  /** Channels: the rows this turn wrote (Jarvis's reply and any receipt). */
+  | { type: 'saved'; ids: number[] }

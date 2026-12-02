@@ -1,8 +1,9 @@
-"""Tenant Google mailbox connection: one encrypted row per accounts DB.
+"""Google connections: the tenant's assistant mailbox (one row, background
+jobs) and each person's own Google (person_google, one row per person, chat).
 
 Decrypt happens ONLY inside build_credentials. Status GET never touches the
-cipher. A missing APP_GOOGLE_TOKEN_KEY is a connect-route failure, not a PIN
-login failure — this module is not imported by the PIN path.
+cipher. A missing APP_GOOGLE_TOKEN_KEY is a connect-route failure, not a
+sign-in failure — signing in with Google never reads the key.
 
 Never log cipher bytes, refresh tokens, or the Fernet key.
 """
@@ -26,10 +27,29 @@ STATUS_NEEDS_REAUTH = "needs_reauth"
 STATUS_DISCONNECTED = "disconnected"
 
 COUNTER_DECRYPT_FAILED = "google_connection_decrypt_failed"
+COUNTER_OAUTH_CLIENT_MISSING = "google_connection_oauth_client_missing"
+DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+
+
+class OAuthClientMissing(RuntimeError):
+    """No usable OAuth client file, so a stored grant can never be refreshed."""
 
 
 class ConnectionCipherError(Exception):
     """Cipher missing or undecryptable. Never a silent None."""
+
+
+# A person's own Google (chat). Sending runs only after the owner approves each email.
+PERSON_SCOPES = (
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/calendar.events",
+)
+COUNTER_PERSON_SCOPES_SHORT = "person_google_scopes_short"
+
+
+class PersonNotConnected(Exception):
+    """This person has no usable Google connection (none, or it needs reconnecting)."""
 
 
 def _now() -> str:
@@ -62,12 +82,16 @@ def _decrypt_tokens(cipher: bytes) -> Dict[str, Any]:
     return data
 
 
-def _bump_decrypt_failed() -> None:
+def _bump_counter(name: str) -> None:
     try:
         from . import threads as threads_mod
-        threads_mod.bump_counter(COUNTER_DECRYPT_FAILED)
+        threads_mod.bump_counter(name)
     except Exception:
-        log.error("google_connection: decrypt-failed counter bump failed")
+        log.error("google_connection: counter bump failed (%s)", name)
+
+
+def _bump_decrypt_failed() -> None:
+    _bump_counter(COUNTER_DECRYPT_FAILED)
 
 
 def _mark_last_error(kind: str) -> None:
@@ -165,14 +189,38 @@ def clear() -> None:
 
 
 def write_refreshed_cipher(token_cipher: bytes) -> None:
-    """After credentials.refresh — new cipher, refreshed_at. Encrypt happened outside."""
+    """After credentials.refresh — new cipher, refreshed_at. Encrypt happened outside.
+
+    A successful refresh proves the grant works, so it also clears needs_reauth."""
     conn = accounts._ensure()
     conn.execute(
-        "UPDATE google_connection SET token_cipher=?, refreshed_at=?, last_error=NULL "
-        "WHERE id=1",
-        (token_cipher, _now()),
+        "UPDATE google_connection SET token_cipher=?, refreshed_at=?, last_error=NULL, "
+        "status=? WHERE id=1",
+        (token_cipher, _now(), STATUS_CONNECTED),
     )
     conn.commit()
+
+
+def _oauth_client() -> Dict[str, str]:
+    """client_id, client_secret and token_uri from YAMIN_OAUTH_CLIENT.
+
+    Google refuses a refresh without the client pair, so a missing or unreadable
+    file is a loud OAuthClientMissing, never a credential that fails later."""
+    path = config.oauth_client_path()
+    cfg: Dict[str, Any] = {}
+    if path is not None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            cfg = data.get("web") or data.get("installed") or {}
+        except (OSError, ValueError) as exc:
+            log.error("google_connection: OAuth client file unreadable (%s)", type(exc).__name__)
+    if not cfg.get("client_id") or not cfg.get("client_secret"):
+        _bump_counter(COUNTER_OAUTH_CLIENT_MISSING)
+        _mark_last_error("oauth_client_missing")
+        log.error("google_connection: no usable OAuth client (YAMIN_OAUTH_CLIENT); refresh is impossible")
+        raise OAuthClientMissing("OAuth client not configured (YAMIN_OAUTH_CLIENT)")
+    return {"client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
+            "token_uri": cfg.get("token_uri") or DEFAULT_TOKEN_URI}
 
 
 def build_credentials():
@@ -216,8 +264,14 @@ def build_credentials():
         log.error("google_connection: decrypted payload had no tokens")
         raise ConnectionCipherError("google connection cipher payload empty")
 
+    return _credentials(payload)
+
+
+def _credentials(payload: Dict[str, Any]):
     from google.oauth2.credentials import Credentials
 
+    refresh = payload.get("refresh_token") or ""
+    access = payload.get("access_token") or ""
     expiry = None
     raw_exp = payload.get("expiry")
     if isinstance(raw_exp, str) and raw_exp:
@@ -232,12 +286,127 @@ def build_credentials():
     scopes = payload.get("scopes") or []
     if isinstance(scopes, str):
         scopes = scopes.split()
+    if config.oauth_mock():
+        client = {"client_id": "mock", "client_secret": "mock", "token_uri": DEFAULT_TOKEN_URI}
+    else:
+        client = _oauth_client()
     return Credentials(
         token=access or None,
         refresh_token=refresh or None,
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id="mock" if config.oauth_mock() else None,
-        client_secret="mock" if config.oauth_mock() else None,
+        token_uri=client["token_uri"],
+        client_id=client["client_id"],
+        client_secret=client["client_secret"],
         scopes=list(scopes) if scopes else None,
         expiry=expiry,
     )
+
+
+# ── each person's own Google ─────────────────────────────────────────────────
+
+COUNTER_PERSON_REFRESHED = "person_google_refreshed"
+COUNTER_PERSON_NEEDS_REAUTH = "person_google_needs_reauth"
+
+
+def person_row(person_key: str) -> Optional[Dict[str, Any]]:
+    if not person_key:
+        return None
+    r = accounts._ensure().execute(
+        "SELECT * FROM person_google WHERE person_key = ?", (person_key,)
+    ).fetchone()
+    return dict(r) if r else None
+
+
+def person_count() -> int:
+    n = accounts._ensure().execute("SELECT COUNT(*) AS n FROM person_google").fetchone()
+    return int(n["n"] or 0)
+
+
+def person_status(person_key: str) -> Dict[str, Any]:
+    """This person's own connection. No token-ish keys, no cipher."""
+    row = person_row(person_key)
+    if not row or not row.get("token_cipher"):
+        return {"status": STATUS_DISCONNECTED, "google_email": None, "connected_at": None, "refreshed_at": None}
+    status = row.get("status") or STATUS_DISCONNECTED
+    if status == STATUS_CONNECTED and not set(PERSON_SCOPES) <= set((row.get("scopes") or "").split()):
+        # Connected before a permission was added: they reconnect once to grant it.
+        _bump_counter(COUNTER_PERSON_SCOPES_SHORT)
+        log.warning("google_connection: person connection lacks a required permission (needs reconnecting)")
+        status = STATUS_NEEDS_REAUTH
+    return {"status": status, "google_email": row.get("google_email"),
+            "connected_at": row.get("connected_at"), "refreshed_at": row.get("refreshed_at")}
+
+
+def put_person(person_key: str, *, google_email: str, scopes: str, token_cipher: bytes) -> None:
+    if not person_key:
+        raise ValueError("person_key is required")
+    conn = accounts._ensure()
+    conn.execute(
+        """INSERT INTO person_google
+           (person_key, google_email, scopes, token_cipher, status, connected_at, refreshed_at, last_error)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
+           ON CONFLICT(person_key) DO UPDATE SET google_email=excluded.google_email,
+             scopes=excluded.scopes, token_cipher=excluded.token_cipher, status=excluded.status,
+             connected_at=excluded.connected_at, refreshed_at=NULL, last_error=NULL""",
+        (person_key, google_email, scopes, token_cipher, STATUS_CONNECTED, _now()),
+    )
+    conn.commit()
+
+
+def clear_person(person_key: str) -> int:
+    conn = accounts._ensure()
+    cur = conn.execute("DELETE FROM person_google WHERE person_key = ?", (person_key,))
+    conn.commit()
+    return cur.rowcount
+
+
+def _mark_person_error(person_key: str, kind: str) -> None:
+    try:
+        conn = accounts._ensure()
+        conn.execute("UPDATE person_google SET last_error=?, status=? WHERE person_key=?",
+                     (kind, STATUS_NEEDS_REAUTH, person_key))
+        conn.commit()
+    except Exception:
+        log.error("google_connection: could not record a person's last_error class")
+
+
+def person_credentials(person_key: str):
+    """THE decrypt site for a person's grant: valid credentials, refreshed and
+    re-encrypted when expired. Raises PersonNotConnected; never another
+    person's grant and never the tenant row."""
+    row = person_row(person_key)
+    if not row or not row.get("token_cipher"):
+        raise PersonNotConnected("not connected")
+    if row.get("status") != STATUS_CONNECTED:
+        raise PersonNotConnected("needs reconnecting")
+    try:
+        payload = _decrypt_tokens(row["token_cipher"])
+    except Exception as exc:
+        _bump_decrypt_failed()
+        _mark_person_error(person_key, "decrypt_failed")
+        log.error("google_connection: a person's grant cannot be decrypted (%s)", type(exc).__name__)
+        raise PersonNotConnected("needs reconnecting") from exc
+    if not (payload.get("refresh_token") or payload.get("access_token")):
+        _mark_person_error(person_key, "empty_payload")
+        raise PersonNotConnected("needs reconnecting")
+    creds = _credentials(payload)
+    if config.oauth_mock() or creds.valid:
+        return creds
+    from google.auth.exceptions import RefreshError
+    from google.auth.transport.requests import Request
+    try:
+        creds.refresh(Request())
+    except RefreshError as exc:
+        _bump_counter(COUNTER_PERSON_NEEDS_REAUTH)
+        _mark_person_error(person_key, "refresh_failed")
+        log.error("google_connection: a person's grant could not be refreshed; marked needs_reauth")
+        raise PersonNotConnected("needs reconnecting") from exc
+    cipher = encrypt_tokens({"refresh_token": creds.refresh_token or payload.get("refresh_token"),
+                             "access_token": creds.token,
+                             "expiry": creds.expiry.isoformat() if creds.expiry else None,
+                             "scopes": payload.get("scopes")})
+    conn = accounts._ensure()
+    conn.execute("UPDATE person_google SET token_cipher=?, refreshed_at=?, last_error=NULL WHERE person_key=?",
+                 (cipher, _now(), person_key))
+    conn.commit()
+    _bump_counter(COUNTER_PERSON_REFRESHED)
+    return creds

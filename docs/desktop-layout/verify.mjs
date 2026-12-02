@@ -1,11 +1,13 @@
 // Desktop layout pass — acceptance checks against a running bundle.
+// dana signs in through the sandbox's Google mock (docs/signin_mock.mjs); the
+// sign-in screen itself is checked as drawn, and by keyboard alone.
 import { chromium } from 'playwright'
 import { readFileSync, existsSync, mkdirSync } from 'node:fs'
 import { PNG } from 'pngjs'
+import { signIn, emailOf } from '../signin_mock.mjs'
 const BASE = process.argv[2]
 const OUT = new URL('./shots/', import.meta.url).pathname
 mkdirSync(OUT, { recursive: true })
-const pins = JSON.parse(readFileSync('/opt/testco/SEEDED_PINS.json','utf8'))
 const ok=[]; const ck=(n,c,x='')=>{console.log(`  ${c?'PASS':'FAIL'}  ${n}${x?' — '+x:''}`);ok.push(c)}
 const b=await chromium.launch({headless:true})
 
@@ -32,82 +34,92 @@ async function fresh(W,H,scheme='light'){
   await p.goto(BASE,{waitUntil:'networkidle'}); await p.evaluate(()=>localStorage.clear()); await p.reload({waitUntil:'networkidle'})
   return {ctx,p,errs}
 }
-
-// ---- 1. mobile pixel-match (390): login, login-selected, feed
-console.log('\n=== 390 pixel-match vs baseline ===')
-for (const s of ['login','login-selected','feed']) {
-  const d = diffPng(`${OUT}before-390-${s}.png`, `${OUT}after-390-${s}.png`)
-  // the feed carries live relative timestamps ("22m") and a polling list, so
-  // its diff is reported but only the login shots are held to zero.
-  if (s==='feed') console.log(`  info  feed 390 diff: ${d.err ?? d.n+' px ('+d.pct.toFixed(3)+'%)'} (live relative timestamps; informational)`)
-  else console.log(`  info  390 ${s} diff: ${d.err ?? d.n+' px ('+d.pct.toFixed(3)+'%)'} — INTENTIONAL: baseline had the containment bug at 390 too (rows spilled, card pushed off-screen when selected); see sbs-390-*.png`)
+async function asDana(ctx,p){
+  const seen = await signIn(ctx, BASE, 'dana')
+  if (seen !== 'dana') throw new Error(`sign-in dana: the app sees ${seen}`)
+  await p.goto(BASE,{waitUntil:'networkidle'})
 }
 
-// ---- 2. login containment + desktop layout facts
-console.log('\n=== login layout ===')
+// ---- 1. mobile pixel-match (390): login, login-operator, feed
+console.log('\n=== 390 pixel-match vs baseline ===')
+for (const s of ['login','login-operator','feed']) {
+  const d = diffPng(`${OUT}before-390-${s}.png`, `${OUT}after-390-${s}.png`)
+  // the feed carries live relative timestamps ("22m") and a polling list, so
+  // every diff here is reported, not held to zero.
+  if (s==='feed') console.log(`  info  feed 390 diff: ${d.err ?? d.n+' px ('+d.pct.toFixed(3)+'%)'} (live relative timestamps; informational)`)
+  else console.log(`  info  390 ${s} diff: ${d.err ?? d.n+' px ('+d.pct.toFixed(3)+'%)'} (informational)`)
+}
+
+// ---- 2. sign-in screen: what is drawn, where, and nothing wider than the window
+console.log('\n=== sign-in layout ===')
 for (const W of [390, 1024, 1440]) {
   const {ctx,p}=await fresh(W,900)
   const m = await p.evaluate(() => {
-    const card = document.querySelector('.glass-moment').getBoundingClientRect()
-    const rows = [...document.querySelectorAll('ul li button')].map(b=>b.getBoundingClientRect())
-    const ul = document.querySelector('ul').getBoundingClientRect()
-    const cs = getComputedStyle(document.querySelector('.glass-moment'))
-    const overflowRows = rows.filter(r => r.right > card.right - 1 || r.left < card.left + 1).length
-    const tester = [...document.querySelectorAll('ul li button')].find(b=>/Tester/.test(b.textContent))
-    const roleEl = tester && tester.querySelector('span[title]')
-    const cols = new Set(rows.map(r=>Math.round(r.left))).size
-    return { cardW: card.width, pad: cs.paddingLeft, overflowRows, ulW: ul.width, rowW: rows[0].width, cols,
-      testerText: tester && tester.innerText.replace(/\n/g,' | '), testerTitle: roleEl && roleEl.getAttribute('title'),
-      sameShadowLayers: document.querySelectorAll('.glass-moment').length,
-      opLeft: document.evaluate("//button[contains(.,'Operator access')]",document,null,9,null).singleNodeValue.getBoundingClientRect() }
+    const box = el => { if(!el) return null; const r=el.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height} }
+    const buttons = [...document.querySelectorAll('main button')]
+    const named = t => buttons.find(b=>b.textContent.trim()===t)
+    return { buttons: buttons.map(b=>b.textContent.trim()), inputs: document.querySelectorAll('main input').length,
+      lists: document.querySelectorAll('main ul, main ol').length, h1: box(document.querySelector('main h1')),
+      google: box(named('Continue with Google')), op: box(named('Operator access')) }
   })
-  ck(`${W}: no profile row spills past the card`, m.overflowRows===0, `${m.overflowRows} rows outside; row ${m.rowW}px in list ${m.ulW}px, card ${m.cardW}px`)
-  if (W>=1024) {
-    ck(`${W}: card max 640 / padding 48`, Math.round(m.cardW)===640 && m.pad==='48px', `card ${m.cardW} pad ${m.pad}`)
-    ck(`${W}: 2×2 tile grid`, m.cols===2, `${m.cols} column x-positions`)
-    ck(`${W}: tester tile shows short role, full title in tooltip`, /Tester \| qa contractor$/.test(m.testerText||'') && /not part of the fixture cast/.test(m.testerTitle||''), `${m.testerText} / ${m.testerTitle}`)
-    const centre = (m.opLeft.left+m.opLeft.right)/2, cardMid = W/2
-    ck(`${W}: operator link bottom-centre`, Math.abs(centre-cardMid)<4, `centre ${centre} vs ${cardMid}`)
-  } else {
-    ck(`${W}: single column, full title kept on mobile`, m.cols===1 && /qa contractor \(external/.test(m.testerText||''), `${m.cols} cols; ${m.testerText}`)
+  ck(`${W}: the screen is a heading, Continue with Google and Operator access`, !!m.h1 && !!m.google && !!m.op && m.buttons.length===2, m.buttons.join(' | '))
+  ck(`${W}: nobody to pick and nothing to type (no list, no field)`, m.lists===0 && m.inputs===0, `${m.lists} lists, ${m.inputs} fields`)
+  if (m.google && m.op && m.h1) {
+    ck(`${W}: Continue with Google is inside the window, at most 360 wide, touch height`, m.google.left>=0 && m.google.right<=W && m.google.width<=360.5 && m.google.height>=44, `${m.google.left}–${m.google.right} of ${W}, ${m.google.height}px high`)
+    if (W>=1024) ck(`${W}: the sign-in column is 360 wide, centred`, Math.round(m.google.width)===360 && Math.abs((m.google.left+m.google.right)/2-W/2)<4, `width ${m.google.width}, centre ${(m.google.left+m.google.right)/2} vs ${W/2}`)
+    ck(`${W}: heading above the button, operator link below it, centred`, m.h1.bottom<=m.google.top && m.op.top>=m.google.bottom && Math.abs((m.op.left+m.op.right)/2-W/2)<4, `h1 ${m.h1.bottom} / button ${m.google.top}–${m.google.bottom} / link ${m.op.top}, centre ${(m.op.left+m.op.right)/2}`)
   }
-  const o = await overflow(p); ck(`${W}: login has no horizontal scroll`, o.sw<=o.cw && !o.bad.length, `sw=${o.sw} cw=${o.cw} ${o.bad.join(',')}`)
+  const o = await overflow(p); ck(`${W}: sign-in has no horizontal scroll`, o.sw<=o.cw && !o.bad.length, `sw=${o.sw} cw=${o.cw} ${o.bad.join(',')}`)
+  await p.getByRole('button',{name:'Operator access',exact:true}).click(); await p.waitForTimeout(150)
+  const f = await p.evaluate(() => {
+    const i=document.querySelector('main input'); const r=i&&i.getBoundingClientRect()
+    return { inputs: document.querySelectorAll('main input').length, placeholder: i&&i.placeholder, left: r&&r.left, right: r&&r.right,
+      google: [...document.querySelectorAll('main button')].some(b=>b.textContent.trim()==='Continue with Google') }
+  })
+  ck(`${W}: Operator access swaps the Google button for one passphrase field, inside the window`, f.inputs===1 && f.placeholder==='Operator passphrase' && !f.google && f.left>=0 && f.right<=W, JSON.stringify(f))
+  const of = await overflow(p); ck(`${W}: the operator form has no horizontal scroll`, of.sw<=of.cw && !of.bad.length, `sw=${of.sw} cw=${of.cw} ${of.bad.join(',')}`)
   await ctx.close()
 }
 
-// ---- 3. keyboard-only login at 1440: Tab to tiles → arrows → Enter → PIN → Enter
-console.log('\n=== keyboard-only login (1440) ===')
+// ---- 3. keyboard-only sign-in at 1440: Tab → operator form and back → Enter on Continue with Google
+console.log('\n=== keyboard-only sign-in (1440) ===')
 {
   const {ctx,p}=await fresh(1440,900)
   await p.mouse.move(0,0)
-  // Tab from the document start until a tile has focus
-  let focused=''; for (let i=0;i<8;i++){ await p.keyboard.press('Tab'); focused = await p.evaluate(()=>document.activeElement?.textContent||''); if(/Dana/.test(focused)) break }
-  ck('Tab reaches the first tile', /Dana/.test(focused), focused.slice(0,30))
-  await p.keyboard.press('ArrowRight'); focused = await p.evaluate(()=>document.activeElement?.textContent||'')
-  ck('ArrowRight moves focus to the next tile', /Omar/.test(focused), focused.slice(0,30))
-  await p.keyboard.press('ArrowDown'); focused = await p.evaluate(()=>document.activeElement?.textContent||'')
-  ck('ArrowDown moves a row (2-col grid)', /Tester/.test(focused), focused.slice(0,30))
-  await p.keyboard.press('ArrowLeft'); await p.keyboard.press('ArrowUp'); focused = await p.evaluate(()=>document.activeElement?.textContent||'')
-  ck('ArrowLeft+ArrowUp returns to Dana', /Dana/.test(focused), focused.slice(0,30))
+  const focusText = () => p.evaluate(()=>(document.activeElement?.textContent||'').trim())
+  const form = () => p.evaluate(()=>{const i=document.querySelector('main input'); const s=document.querySelector('main button[type=submit]')
+    return { field: !!i, type: i?i.type:null, active: document.activeElement===i, disabled: s?s.disabled:null }})
+  // Tab from the document start until the Google button has focus
+  let focused=''; for (let i=0;i<8;i++){ await p.keyboard.press('Tab'); focused = await focusText(); if(focused==='Continue with Google') break }
+  ck('Tab reaches Continue with Google', focused==='Continue with Google', focused.slice(0,30))
+  await p.keyboard.press('Tab'); focused = await focusText()
+  ck('the next Tab reaches Operator access', focused==='Operator access', focused.slice(0,30))
   await p.keyboard.press('Enter'); await p.waitForTimeout(150)
-  const st = await p.evaluate(()=>({ pressed: document.querySelector('button[aria-pressed="true"]')?.textContent||'', active: document.activeElement?.id, disabled: document.querySelector('button[type=submit]').disabled }))
-  ck('Enter selects the tile', /Dana/.test(st.pressed), st.pressed.slice(0,20))
-  ck('PIN field autofocused on select', st.active==='passphrase', `active=${st.active}`)
-  ck('Continue disabled before the PIN is complete', st.disabled===true)
-  const bare = pins.dana.replace(/-/g,'')
-  await p.keyboard.type(bare.slice(0,6))
-  let v = await p.inputValue('#passphrase'); const d1 = await p.evaluate(()=>document.querySelector('button[type=submit]').disabled)
-  ck('dashes auto-inserted while typing', v===bare.slice(0,4)+'-'+bare.slice(4,6), v)
-  ck('Continue still disabled at a partial PIN', d1===true)
-  await p.keyboard.type(bare.slice(6))
-  v = await p.inputValue('#passphrase'); const d2 = await p.evaluate(()=>document.querySelector('button[type=submit]').disabled)
-  ck('full PIN formats to xxxx-xxxx-xxxx', v===pins.dana, v)
-  ck('Continue enabled at a complete PIN', d2===false)
-  const cs = await p.evaluate(()=>{const c=getComputedStyle(document.querySelector('#passphrase')); return {ff:c.fontFamily, ta:c.textAlign, type:document.querySelector('#passphrase').type}})
-  ck('PIN field is mono + centred + masked at lg', /Plex Mono/.test(cs.ff) && cs.ta==='center' && cs.type==='password', JSON.stringify(cs))
-  await p.click('button[aria-label="Show PIN"]'); ck('reveal toggle unmasks', (await p.evaluate(()=>document.querySelector('#passphrase').type))==='text')
-  await p.focus('#passphrase'); await p.keyboard.press('Enter')
-  await p.waitForSelector('ol > li',{timeout:20000}).then(()=>ck('Enter from the PIN field logs in', true)).catch(()=>ck('Enter from the PIN field logs in', false))
+  let st = await form()
+  ck('Enter on Operator access opens the passphrase form', st.field===true)
+  ck('Continue disabled before a passphrase is typed', st.disabled===true)
+  await p.keyboard.press('Shift+Tab'); st = await form()
+  ck('Shift+Tab from the link lands in the passphrase field', st.active===true)
+  await p.keyboard.type('not-the-passphrase'); st = await form()
+  ck('the passphrase is masked', st.type==='password', String(st.type))
+  ck('Continue enabled once something is typed', st.disabled===false)
+  await p.click('button[aria-label="Show passphrase"]'); ck('reveal toggle unmasks', (await form()).type==='text')
+  await p.focus('main input'); await p.keyboard.press('Tab'); await p.keyboard.press('Tab'); focused = await focusText()
+  ck('Tab, Tab from the field reaches Back to sign in', focused==='Back to sign in', focused.slice(0,30))
+  await p.keyboard.press('Enter'); await p.waitForTimeout(150)
+  ck('Enter on it closes the form', (await form()).field===false)
+  await p.keyboard.press('Shift+Tab'); focused = await focusText()
+  ck('Shift+Tab returns to Continue with Google', focused==='Continue with Google', focused.slice(0,30))
+  await p.keyboard.press('Enter')
+  const atGoogle = await p.waitForURL(/\/api\/auth\/google\/mock\/authorize\?/,{timeout:8000}).then(()=>true).catch(()=>false)
+  ck('Enter on Continue with Google goes to Google (the sandbox mock)', atGoogle, p.url().replace(/\?.*/,''))
+  if (atGoogle) {
+    // The mock stops to ask which account; the answer goes on its address.
+    const u = new URL(p.url()); u.searchParams.set('email', emailOf('dana'))
+    await p.goto(u.toString(),{waitUntil:'networkidle'})
+  }
+  const who = await p.evaluate(()=>fetch('/api/session',{credentials:'include'}).then(r=>r.ok?r.json():{}).then(j=>j.person_key||null).catch(()=>null))
+  ck("picking dana's Google account there signs dana in", who==='dana', String(who))
   await ctx.close()
 }
 
@@ -115,7 +127,7 @@ console.log('\n=== keyboard-only login (1440) ===')
 console.log('\n=== shell ===')
 for (const W of [1024, 1280, 1440, 1920]) {
   const {ctx,p,errs}=await fresh(W,900)
-  await p.getByRole('button',{name:/^Dana/}).click(); await p.getByPlaceholder('PIN').fill(pins.dana); await p.keyboard.press('Enter')
+  await asDana(ctx,p)
   await p.waitForSelector('ol > li',{timeout:20000}); await p.waitForTimeout(800)
   const g = await p.evaluate(() => {
     const r=s=>document.querySelector(s).getBoundingClientRect()
@@ -144,7 +156,7 @@ for (const W of [1024, 1280, 1440, 1920]) {
   ck(`${W}: filter rows 12px apart`, g.filterGap!==null && Math.round(g.filterGap)===12, `${g.filterGap}`)
   if (W===1440) {
     // hover lift + details chevron + dark mode
-    await p.mouse.move(0,0); await p.waitForTimeout(250)   // the tile click left the pointer over the first card
+    await p.mouse.move(0,0); await p.waitForTimeout(250)   // start with the pointer off the cards
     const before = await p.evaluate(()=>getComputedStyle(document.querySelector('ol article')).boxShadow)
     await p.hover('ol article'); await p.waitForTimeout(250)
     const after = await p.evaluate(()=>getComputedStyle(document.querySelector('ol article')).boxShadow)
@@ -171,7 +183,7 @@ for (const W of [1024, 1280, 1440, 1920]) {
 console.log('\n=== 900px (md band, must be the pre-existing layout) ===')
 {
   const {ctx,p}=await fresh(900,900)
-  await p.getByRole('button',{name:/^Dana/}).click(); await p.getByPlaceholder('PIN').fill(pins.dana); await p.keyboard.press('Enter')
+  await asDana(ctx,p)
   await p.waitForSelector('ol > li',{timeout:20000}); await p.waitForTimeout(500)
   const g = await p.evaluate(()=>{const n=document.querySelector('nav').getBoundingClientRect(); const m=document.querySelector('main').getBoundingClientRect(); const hero=document.querySelectorAll('.smoked-hero')[0].getBoundingClientRect(); return {navW:n.width, mainW:m.width, heroH:hero.height, strip: getComputedStyle(document.querySelectorAll('.smoked-hero')[1]).display}})
   ck('900: rail still 72px, main 788, mobile hero block, strip hidden', Math.round(g.navW)===72 && Math.round(g.mainW)===788 && g.heroH>120 && g.strip==='none', JSON.stringify(g))

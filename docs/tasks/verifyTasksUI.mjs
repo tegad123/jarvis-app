@@ -7,23 +7,26 @@
  * that looks like nobody wrote one, is a screen that lies about the backend
  * even though the backend is right.
  *
- * Run:  node docs/tasks/verifyTasksUI.mjs --base http://127.0.0.1:8710
+ * dana and omar sign in through the sandbox's Google mock
+ * (docs/signin_mock.mjs); the operator types the passphrase into the sign-in
+ * screen's operator form.
+ *
+ * Run:  node docs/tasks/verifyTasksUI.mjs --base http://127.0.0.1:8711
  */
 import { chromium } from '/usr/local/lib/hermes-agent/node_modules/playwright/index.mjs'
 import { readFileSync, mkdirSync } from 'node:fs'
+import { signIn as googleSignIn } from '../signin_mock.mjs'
 
 const arg = (n, d) => {
   const i = process.argv.indexOf(n)
   return i > -1 ? process.argv[i + 1] : d
 }
-const BASE = arg('--base', 'http://127.0.0.1:8710')
-const PINS = JSON.parse(readFileSync(arg('--pins', '/opt/testco/SEEDED_PINS.json'), 'utf8'))
-const pinOf = (who) => (typeof PINS[who] === 'object' ? PINS[who].pin : PINS[who])
+const BASE = arg('--base', 'http://127.0.0.1:8711')
 const SHOTS = new URL('./vis/', import.meta.url).pathname
 mkdirSync(SHOTS, { recursive: true })
 
 function passphrase() {
-  for (const l of readFileSync('/opt/testco/hermes/.env', 'utf8').split('\n')) {
+  for (const l of readFileSync('/opt/jarvis-verify-fixture/hermes/.env', 'utf8').split('\n')) {
     const m = /^\s*(?:export\s+)?APP_PASSPHRASE=(.*)$/.exec(l)
     if (m) return m[1].trim().replace(/^["']|["']$/g, '')
   }
@@ -37,16 +40,18 @@ const ck = (n, c, x = '') => {
 }
 
 async function signIn(page, who) {
-  await page.goto(BASE, { waitUntil: 'networkidle' })
-  await page.waitForTimeout(700)
   if (who === 'operator') {
+    await page.goto(BASE, { waitUntil: 'networkidle' })
+    await page.waitForTimeout(700)
     await page.getByRole('button', { name: 'Operator access' }).click()
     await page.getByPlaceholder('Operator passphrase').fill(passphrase())
+    await page.getByRole('button', { name: 'Continue', exact: true }).click()
   } else {
-    await page.getByRole('button', { name: new RegExp(who, 'i') }).first().click()
-    await page.getByPlaceholder('PIN').fill(pinOf(who))
+    const seen = await googleSignIn(page.context(), BASE, who)
+    if (seen !== who) throw new Error(`sign-in ${who}: the app sees ${seen}`)
+    // The cookie is in the context; the app loads signed in.
+    await page.goto(BASE, { waitUntil: 'networkidle' })
   }
-  await page.getByRole('button', { name: 'Continue' }).click()
   await page.waitForTimeout(2200)
 }
 

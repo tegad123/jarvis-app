@@ -14,6 +14,7 @@ anything without editing it.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -26,8 +27,6 @@ SKILLS_ROOT = Path(
     os.environ.get("JARVIS_SKILLS_ROOT", HERMES_HOME / "skills" / "openclaw-imports")
 ).expanduser()
 SHARED = SKILLS_ROOT / "_shared"
-
-GOOGLE_TOKEN_PATH = HERMES_HOME / "credentials" / "google_token.json"
 
 
 def _parse_env_file(path: Path) -> Dict[str, str]:
@@ -142,6 +141,76 @@ def public_origin() -> Optional[str]:
     return raw.rstrip("/")
 
 
+def oauth_front() -> Optional[str]:
+    """APP_OAUTH_FRONT: the front door's origin (https://join.yamin.io). When
+    set, Google answers there — one redirect URI for every tenant — and the
+    front door sends the browser on to this tenant by the state's slug prefix."""
+    raw = (get("APP_OAUTH_FRONT") or "").strip().rstrip("/")
+    return raw or None
+
+
+def tenant_slug() -> str:
+    return (get("APP_TENANT_SLUG") or "").strip().lower()
+
+
+def oauth_redirect_uri() -> Optional[str]:
+    front = oauth_front()
+    if front:
+        return f"{front}/oauth/callback"
+    origin = public_origin()
+    return f"{origin}/oauth/callback" if origin else None
+
+
+def oauth_state_prefix() -> str:
+    """'<slug>.' when Google answers the front door, else ''."""
+    if not oauth_front():
+        return ""
+    slug = tenant_slug()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", slug):
+        raise RuntimeError("APP_OAUTH_FRONT needs APP_TENANT_SLUG (the front door routes Google's answer by it)")
+    return slug + "."
+
+
+def google_only_in_public() -> bool:
+    """APP_SIGNIN=google: requests that came through Cloudflare or the front
+    door can only sign in with Google (or Apple, on the phone); the operator
+    passphrase stays loopback-only."""
+    return (get("APP_SIGNIN") or "").strip().lower() == "google"
+
+
+def signin_setting_is_legacy_pin() -> bool:
+    return (get("APP_SIGNIN") or "").strip().lower() == "pin"
+
+
+def google_off() -> bool:
+    """APP_GOOGLE=off: this tenant has no Google. The sign-in screen does not
+    offer it and the pages that would send a browser to Google refuse, so
+    nobody lands on Google's error page for an address Google was never told
+    about."""
+    return (get("APP_GOOGLE") or "on").strip().lower() == "off"
+
+
+def operator_host_only() -> bool:
+    """APP_OPERATOR_ACCESS=host: the operator passphrase signs in from this
+    host only. From the public side it is neither offered nor accepted."""
+    return (get("APP_OPERATOR_ACCESS") or "public").strip().lower() == "host"
+
+
+def signin_settings_problem() -> Optional[str]:
+    """A misspelt value must not read as the open setting."""
+    # "pin" was the old name for "not Google-only". It still means that, and
+    # no longer means a PIN: main.py logs when a unit still carries it.
+    if (get("APP_SIGNIN") or "").strip().lower() not in ("", "google", "pin"):
+        return "APP_SIGNIN must be google or unset"
+    if (get("APP_GOOGLE") or "on").strip().lower() not in ("on", "off"):
+        return "APP_GOOGLE must be on or off"
+    if (get("APP_OPERATOR_ACCESS") or "public").strip().lower() not in ("public", "host"):
+        return "APP_OPERATOR_ACCESS must be public or host"
+    if google_off() and google_only_in_public():
+        return "APP_GOOGLE=off with APP_SIGNIN=google leaves the public side no way to sign in"
+    return None
+
+
 def oauth_mock() -> bool:
     """Testco (and boxed tests) use a local fake instead of accounts.google.com."""
     return (get("APP_GOOGLE_OAUTH_MOCK") or "").strip().lower() in ("1", "true", "yes")
@@ -160,7 +229,7 @@ def google_token_key_list() -> Optional[List[str]]:
     """Fernet keys from APP_GOOGLE_TOKEN_KEY (comma-separated new,old).
 
     Returns the list, or None if unset. Never logs the values. Connect routes
-    call config.require when they need the key; PIN login never does.
+    call config.require when they need the key; signing in never does.
     """
     raw = get("APP_GOOGLE_TOKEN_KEY")
     if not raw:

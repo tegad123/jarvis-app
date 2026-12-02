@@ -1,222 +1,74 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import SparkMark from '../components/SparkMark'
-import FilterChips from '../components/FilterChips'
-import { ErrorState } from '../components/States'
-import { Unauthorized, getLeads, createLead, patchLead, archiveLead } from '../lib/api'
-import { CHIP, DOT_BG, type KindSemantic } from '../lib/kinds'
-import type { Lead, LeadsResponse } from '../lib/types'
+import Page from '../components/Page'
+import LeadSheet from '../components/LeadSheet'
+import { type Person, Unauthorized, getLeads, createLead, patchLead, archiveLead } from '../lib/api'
+import { Button, EmptyState, ErrorState, Field, FilterChips, LeadRow, List, type LeadRowProps } from '../jm'
+import { Select } from '../jm/shared/primitives'
+import { dueLabel, isDue } from '../lib/leadDates'
+import { canManageTeam } from '../lib/roles'
+import type { Lead, LeadsResponse, Role } from '../lib/types'
 
 /**
- * Leads — read-only. The sheet stays the write surface in v1.
+ * Leads. Sheet-backed tenants are read-only here — the sheet stays the place
+ * you edit; app-native tenants edit in place.
  *
- * Status chip is driven by 'Status Of Lead' (col H), which has a small, stable
- * vocabulary that maps onto the tokens' kind semantics. 'Follow-up Status'
- * (col G) is free text per agent ('Emailed 6/15', 'Called on 7/9') so it feeds
- * the last-activity line instead of a chip.
+ * TODAY IS THE DEFAULT on an app-native tenant: the leads whose follow-up date
+ * has come, overdue first. A member sees their own (the API scopes the list);
+ * an owner or admin sees everyone's, with each agent's due count on the Who
+ * chips.
+ *
+ * 'Status Of Lead' (col H) has a small, stable vocabulary, so it is the status
+ * control. 'Follow-up Status' (col G) is free text per agent ('Emailed 6/15')
+ * so it feeds the last-activity line instead.
  */
 
-type FilterId = 'all' | 'needs_touch' | 'hot' | 'new'
+type FilterId = 'due' | 'all' | 'needs_touch' | 'hot' | 'new'
 
 const FILTERS: { id: FilterId; label: string }[] = [
-  { id: 'all', label: 'All' },
+  { id: 'due', label: 'Today' },
   { id: 'needs_touch', label: 'Needs touch' },
   { id: 'hot', label: 'Hot' },
   { id: 'new', label: 'New' },
 ]
 
-function statusSemantic(status: string): KindSemantic {
-  const s = status.toLowerCase()
-  if (s === 'responded') return 'success'
-  if (s === 'no response') return 'warning'
-  if (s === 'not interested') return 'neutral'
-  return 'neutral'
-}
+const TEMPS = ['Hot', 'Warm', 'Cold']
 
-/**
- * Temperature bars: 3 = Hot, 2 = Warm, 1 = Cold, 0 = blank.
- * Blank is common in this sheet, so an all-empty meter has to look deliberate
- * rather than broken — hence the visible unfilled track.
- */
-function TemperatureBars({ rank, temperature }: { rank: number; temperature: string }) {
-  const semantic: KindSemantic = rank >= 3 ? 'alert' : rank === 2 ? 'warning' : 'info'
-  return (
-    <span
-      className="flex items-center gap-[3px]"
-      title={temperature || 'No temperature set'}
-      aria-label={temperature ? `Temperature ${temperature}` : 'No temperature set'}
-    >
-      {[1, 2, 3].map((i) => (
-        <span
-          key={i}
-          aria-hidden="true"
-          className={[
-            'block h-3 w-[3px] rounded-full',
-            i <= rank
-              ? DOT_BG[semantic]
-              : 'bg-light-neutral/40 dark:bg-dark-neutral/40',
-          ].join(' ')}
-        />
-      ))}
-    </span>
-  )
-}
-
-const STATUS_CYCLE = ['New', 'No Response', 'Responded', 'Not Interested']
-const TEMP_CYCLE = ['', 'Cold', 'Warm', 'Hot']
-
-function LeadRow({
-  lead,
-  canEdit,
-  onPatch,
-  onArchive,
-  busy,
-}: {
-  lead: Lead
-  canEdit: boolean
-  onPatch: (id: string, fields: Record<string, string>) => void
-  onArchive: (id: string) => void
-  busy: boolean
-}) {
-  const semantic = statusSemantic(lead.status)
-  // Most recent signal we have about this lead, in preference order.
-  const activity =
-    lead.follow_up || (lead.last_nudge ? `Nudged ${lead.last_nudge}` : '') || 'No activity yet'
-
-  return (
-    <li
-      // min-w-0 on the GRID ITEM. A grid item defaults to min-width:auto, so a
-      // row whose content cannot shrink expands past its own track — the ul
-      // measures 350px while the li measures 371px. Same failure as the
-      // step-2 filter chips; same fix. The parent already has min-w-0 and that
-      // is NOT sufficient: the constraint has to be on the item.
-      className="min-w-0 rounded-list border border-light-border bg-light-surface p-card-x shadow-lift
-                 dark:border-dark-border dark:bg-dark-surface dark:shadow-lift-dark"
-    >
-      <div className="flex items-center gap-2">
-        {/* CHIP, NOT DOT-PLUS-WORD. The status was the loudest thing on the row
-            in colour terms and the quietest in area — a 7px dot and six
-            coloured glyphs. As a tinted chip it reads at a glance from across
-            the list, which is what a status is for. */}
-        {/* The temperature bars and status chip were already the design; making
-            them CONTROLS is the whole change. Tapping advances to the next
-            value — the vocabularies are short and closed, so a cycle beats a
-            picker for the common case (nudging a lead warmer after a call).
-            Read-only tenants get the identical markup without the handlers, so
-            a sheet-backed screen looks exactly as it did. */}
-        {canEdit ? (
-          <button
-            type="button"
-            disabled={busy}
-            aria-label={`Temperature: ${lead.temperature || 'unset'} — tap to change`}
-            onClick={() =>
-              onPatch(lead.lead_id, {
-                temperature:
-                  TEMP_CYCLE[(TEMP_CYCLE.indexOf(lead.temperature) + 1) % TEMP_CYCLE.length],
-              })
-            }
-            className="shrink-0 rounded-btn disabled:opacity-50"
-          >
-            <TemperatureBars rank={lead.temperature_rank} temperature={lead.temperature} />
-          </button>
-        ) : (
-          <TemperatureBars rank={lead.temperature_rank} temperature={lead.temperature} />
-        )}
-
-        <span className="min-w-0 flex-1 truncate text-row-title">{lead.name}</span>
-
-        {lead.created_by === 'jarvis' && (
-          <SparkMark size={11} className="shrink-0 text-light-accent dark:text-ink-300" />
-        )}
-
-        {lead.status &&
-          (canEdit ? (
-            <button
-              type="button"
-              disabled={busy}
-              aria-label={`Status: ${lead.status} — tap to change`}
-              onClick={() =>
-                onPatch(lead.lead_id, {
-                  status:
-                    STATUS_CYCLE[(STATUS_CYCLE.indexOf(lead.status) + 1) % STATUS_CYCLE.length],
-                })
-              }
-              className={`${CHIP[semantic]} chip-state shrink-0 disabled:opacity-50`}
-            >
-              <span
-                aria-hidden="true"
-                className={`block h-[6px] w-[6px] shrink-0 rounded-full ${DOT_BG[semantic]}`}
-              />
-              {lead.status}
-            </button>
-          ) : (
-            <span className={`${CHIP[semantic]} chip-state shrink-0`}>
-              <span
-                aria-hidden="true"
-                className={`block h-[6px] w-[6px] shrink-0 rounded-full ${DOT_BG[semantic]}`}
-              />
-              {lead.status}
-            </span>
-          ))}
-      </div>
-
-      {(lead.property || lead.price) && (
-        <p className="mt-1 truncate text-body-s text-light-text-secondary dark:text-dark-text-secondary">
-          {lead.property}
-          {lead.property && lead.price ? ' · ' : ''}
-          {lead.price}
-        </p>
-      )}
-
-      {/* min-w-0 on BOTH the row and the truncating span: without it the
-          truncate child reports its full text as min-content, the flex line
-          refuses to shrink, and the whole card grows past the gutter. Adding
-          the Archive button is what surfaced this — it gave the line something
-          that could not shrink to absorb the overflow. */}
-      <p className="mt-1.5 flex min-w-0 flex-wrap items-baseline gap-x-2 text-caption text-light-text-muted dark:text-dark-text-muted">
-        <span className="min-w-0 truncate">{activity}</span>
-        <span>· {lead.agent}</span>
-        {lead.date && <span>· {lead.date}</span>}
-        {canEdit && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onArchive(lead.lead_id)}
-            className="ml-auto shrink-0 rounded-btn text-light-text-muted underline-offset-2
-                       hover:underline disabled:opacity-50 dark:text-dark-text-muted"
-          >
-            Archive
-          </button>
-        )}
-      </p>
-    </li>
-  )
+function firstFollowUp(c?: { hot: number; warm: number; other: number }): string {
+  const day = (n: number) => (n === 1 ? 'tomorrow' : n === 2 ? 'in two days' : `in ${n} days`)
+  return `Jarvis sets the first follow-up: ${day(c?.hot ?? 1)} if hot, ${day(c?.warm ?? 2)} if warm, otherwise ${day(c?.other ?? 3)}.`
 }
 
 interface Props {
+  role: Role
   /** Null on a break-glass operator session. Editing needs a person — see
       auth.require_person; this only REFLECTS that, the API enforces it. */
   personKey: string | null
+  people: Person[]
   onUnauthorized: () => void
 }
 
-export default function Leads({ personKey, onUnauthorized }: Props) {
+const EMPTY_DRAFT = { name: '', phone: '', email: '', property: '', temperature: '', notes: '', owner: '' }
+
+export default function Leads({ role, personKey, people, onUnauthorized }: Props) {
   const [data, setData] = useState<LeadsResponse | null>(null)
   const [error, setError] = useState<{ message: string; detail?: string } | null>(null)
-  const [filter, setFilter] = useState<FilterId>('all')
-
+  const [filter, setFilter] = useState<FilterId>('due')
+  const [agent, setAgent] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [composing, setComposing] = useState(false)
-  const [newName, setNewName] = useState('')
+  const [draft, setDraft] = useState(EMPTY_DRAFT)
+  const [open, setOpen] = useState<string | null>(null)
 
   // TWO CONDITIONS, and they fail for different reasons.
   //   SOURCE: writes exist only against the app-native store. A sheet-backed
-  //     tenant gets the identical read-only screen — controls absent rather
-  //     than present-and-409ing, because a button that always fails is worse
-  //     than no button.
+  //     tenant gets the read-only screen — controls absent rather than
+  //     present-and-409ing, because a button that always fails is worse.
   //   PERSON: a break-glass operator has no person key, and a lead edit is a
-  //     claim about the business that needs someone to have made it. Same line
-  //     as the operator body gate, one step further: observe, do not act.
-  const canEdit = data?.source === 'store' && personKey !== null
+  //     claim about the business that needs someone to have made it.
+  const store = data?.source === 'store'
+  const canEdit = store && personKey !== null
+  const manager = canManageTeam(role) || role === 'operator'
+  const today = data?.today
 
   const load = useCallback(async () => {
     try {
@@ -255,18 +107,28 @@ export default function Leads({ personKey, onUnauthorized }: Props) {
     [load, onUnauthorized],
   )
 
-  const onPatch = useCallback(
-    (id: string, fields: Record<string, string>) => void mutate(() => patchLead(id, fields)),
-    [mutate],
-  )
-  const onArchive = useCallback(
-    (id: string) => void mutate(() => archiveLead(id)),
-    [mutate],
-  )
+  const due = (l: Lead) => isDue(l.next_follow_up, today, l.status)
+  const active: FilterId = filter === 'due' && !store ? 'all' : filter
+
+  const agents = useMemo(() => {
+    const m = new Map<string, { name: string; due: number }>()
+    for (const l of data?.leads ?? []) {
+      if (!l.tab) continue
+      const a = m.get(l.tab) ?? { name: l.agent || l.tab, due: 0 }
+      if (isDue(l.next_follow_up, today, l.status)) a.due += 1
+      m.set(l.tab, a)
+    }
+    return m
+  }, [data, today])
 
   const visible = useMemo(() => {
-  const all = data?.leads ?? []
-    switch (filter) {
+    let all = data?.leads ?? []
+    if (agent) all = all.filter((l) => l.tab === agent)
+    switch (active) {
+      case 'due':
+        return all
+          .filter((l) => isDue(l.next_follow_up, today, l.status))
+          .sort((a, b) => a.next_follow_up.localeCompare(b.next_follow_up) || b.temperature_rank - a.temperature_rank)
       case 'needs_touch':
         return all.filter((l) => l.needs_touch)
       case 'hot':
@@ -276,126 +138,181 @@ export default function Leads({ personKey, onUnauthorized }: Props) {
       default:
         return all
     }
-  }, [data, filter])
+  }, [data, active, agent, today])
+
+  const dueCount = (data?.leads ?? []).filter(due).length
+
+  // The subtitle tells the truth about where leads LIVE, which differs per tenant.
+  const subtitle = !data
+    ? 'From your open-house tracker'
+    : store
+      ? `${data.count} lead${data.count === 1 ? '' : 's'} · ${dueCount} to follow up today`
+      : `${data.count} from ${data.tabs.length} agent tabs · the sheet stays the place you edit`
+
+  const roster = people.map((p) => ({ value: p.person_key, label: p.name || p.person_key }))
+  const set = (k: keyof typeof EMPTY_DRAFT) => (e: { target: { value: string } }) => setDraft((d) => ({ ...d, [k]: e.target.value }))
 
   return (
-    <div className="grid min-w-0 gap-4">
-      <header className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-screen-title">Leads</h2>
-          {/* The subtitle tells the truth about where leads LIVE, which differs
-              per tenant during the migration: a sheet-backed tenant still edits
-              in the sheet, an app-native one edits here. */}
-          <p className="mt-0.5 text-body-s text-light-text-secondary dark:text-dark-text-secondary">
-            {!data
-              ? 'From your open-house tracker'
-              : canEdit
-                ? `${data.count} lead${data.count === 1 ? '' : 's'} · tap a status or temperature to change it`
-                : `${data.count} from ${data.tabs.length} agent tabs · the sheet stays the place you edit`}
-          </p>
-        </div>
-        {canEdit && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setComposing(true)}
-            className="shrink-0 rounded-btn bg-light-accent px-3 py-1.5 text-[12px] font-semibold
-                       text-white shadow-accent-btn disabled:opacity-50
-                       dark:bg-dark-accent-fill"
-          >
+    <Page
+      title="Leads"
+      subtitle={subtitle}
+      actions={
+        canEdit && (
+          <Button variant="primary" size="sm" icon="plus" disabled={busy} onClick={() => setComposing(true)}>
             New lead
-          </button>
-        )}
-      </header>
-
+          </Button>
+        )
+      }
+    >
       {composing && (
         <form
+          data-testid="quick-add"
           onSubmit={(e) => {
             e.preventDefault()
-            const name = newName.trim()
+            const name = draft.name.trim()
             if (!name) return
+            const d = draft
             setComposing(false)
-            setNewName('')
-            void mutate(() => createLead({ name, source: 'Added by hand' }))
+            setDraft(EMPTY_DRAFT)
+            void mutate(() =>
+              createLead({
+                name,
+                phone: d.phone.trim() || undefined,
+                email: d.email.trim() || undefined,
+                property: d.property.trim() || undefined,
+                temperature: d.temperature || undefined,
+                notes: d.notes.trim() || undefined,
+                source: 'Open house',
+                ...(manager && d.owner ? { owner_person: d.owner } : {}),
+              }),
+            )
           }}
-          className="glass-featured grid gap-2 rounded-card p-3.5"
+          className="grid gap-jm-3 rounded-jm-lg border border-jm-border bg-jm-panel p-jm-4"
         >
-          <label className="font-mono text-[10.5px] font-medium uppercase tracking-[0.07em] text-light-text-secondary dark:text-dark-text-secondary">
-            New lead
-          </label>
-          <input
-            autoFocus
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder="Name"
-            className="w-full rounded-btn border border-light-border bg-light-surface px-3 py-2
-                       text-body-s text-light-text-primary outline-none
-                       dark:border-dark-border dark:bg-dark-surface dark:text-dark-text-primary"
+          <Field autoFocus value={draft.name} onChange={set('name')} placeholder="Name" aria-label="Name" />
+          <div className="grid gap-jm-2 sm:grid-cols-2">
+            <Field value={draft.phone} onChange={set('phone')} placeholder="Phone" aria-label="Phone" inputMode="tel" />
+            <Field value={draft.email} onChange={set('email')} placeholder="Email" aria-label="Email" inputMode="email" />
+          </div>
+          <Field value={draft.property} onChange={set('property')} placeholder="Property they saw" aria-label="Property" />
+          <Field value={draft.notes} onChange={set('notes')} placeholder="What they want (optional)" aria-label="Notes" />
+          <FilterChips
+            label="How hot"
+            options={TEMPS}
+            active={draft.temperature || null}
+            allLabel="Not sure"
+            onChange={(v) => setDraft((d) => ({ ...d, temperature: v ?? '' }))}
           />
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              disabled={busy || !newName.trim()}
-              className="rounded-btn bg-light-accent px-3 py-1.5 text-[12px] font-semibold text-white
-                         disabled:opacity-50 dark:bg-dark-accent-fill"
-            >
+          {manager && roster.length > 0 && (
+            <label className="flex items-center justify-between gap-jm-3 text-jm-body-sm text-jm-fg-secondary">
+              Agent
+              <Select
+                label="Agent"
+                value={draft.owner}
+                options={[{ value: '', label: 'Me' }, ...roster.filter((r) => r.value !== personKey)]}
+                onChange={(v) => setDraft((d) => ({ ...d, owner: v }))}
+              />
+            </label>
+          )}
+          <p className="m-0 text-jm-caption text-jm-fg-secondary">{firstFollowUp(data?.cadence)}</p>
+          <div className="flex gap-jm-2">
+            <Button type="submit" variant="primary" disabled={busy || !draft.name.trim()}>
               Add
-            </button>
-            <button
-              type="button"
-              onClick={() => { setComposing(false); setNewName('') }}
-              className="rounded-btn px-3 py-1.5 text-[12px] font-medium text-light-text-secondary dark:text-dark-text-secondary"
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setComposing(false)
+                setDraft(EMPTY_DRAFT)
+              }}
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </form>
       )}
 
       {error && (
         <ErrorState
+          label="Leads unavailable"
           message={error.message}
           detail={error.detail}
           onRetry={() => void load()}
           stale={(data?.leads.length ?? 0) > 0}
-          label="Leads unavailable"
         />
       )}
 
-      <FilterChips
-        label="Show"
-        options={FILTERS.filter((f) => f.id !== 'all').map((f) => f.id)}
-        active={filter === 'all' ? null : filter}
-        onChange={(v) => setFilter((v as FilterId) ?? 'all')}
-        format={(id) => FILTERS.find((f) => f.id === id)?.label ?? id}
-      />
+      <div className="grid gap-jm-2">
+        <FilterChips
+          label="Show"
+          options={FILTERS.filter((f) => store || f.id !== 'due').map((f) => ({
+            value: f.id,
+            label: f.id === 'due' ? `Today (${dueCount})` : f.label,
+          }))}
+          active={active === 'all' ? null : active}
+          onChange={(v) => setFilter((v as FilterId) ?? 'all')}
+        />
+        {manager && store && agents.size > 1 && (
+          <FilterChips
+            label="Who"
+            allLabel="All agents"
+            options={[...agents.entries()].map(([key, a]) => ({ value: key, label: `${a.name} · ${a.due}` }))}
+            active={agent}
+            onChange={setAgent}
+          />
+        )}
+      </div>
 
       {data === null && !error ? (
-        <p className="py-8 text-center text-body-s text-light-text-muted dark:text-dark-text-muted">
-          Loading…
-        </p>
+        <p className="m-0 py-jm-8 text-center text-jm-body-sm text-jm-fg-secondary">Loading…</p>
       ) : visible.length === 0 && !error ? (
-        <p className="rounded-list border border-light-border bg-light-surface p-card-x
-                      text-body text-light-text-secondary shadow-card
-                      dark:border-dark-border dark:bg-dark-surface dark:text-dark-text-secondary">
-          {filter === 'all'
-            ? 'No leads in the tracker yet.'
-            : `No leads match ${FILTERS.find((f) => f.id === filter)?.label}.`}
-        </p>
+        <EmptyState icon="leads">
+          {active === 'due'
+            ? 'Nobody to follow up with today.'
+            : active === 'all'
+              ? 'No leads in the tracker yet.'
+              : `No leads match ${FILTERS.find((f) => f.id === active)?.label}.`}
+        </EmptyState>
       ) : (
-        <ul className="grid min-w-0 gap-3">
-          {visible.map((l, i) => (
-            <LeadRow
-              key={`${l.lead_id || l.name}-${i}`}
-              lead={l}
-              canEdit={canEdit}
-              busy={busy}
-              onPatch={onPatch}
-              onArchive={onArchive}
-            />
-          ))}
-        </ul>
+        <List>
+          {visible.map((l, i) => {
+            const d = store ? dueLabel(l.next_follow_up, today, l.status) : null
+            return (
+              <LeadRow
+                key={`${l.lead_id || l.name}-${i}`}
+                name={l.name}
+                property={l.property || undefined}
+                price={l.price || undefined}
+                temperature={l.temperature as LeadRowProps['temperature']}
+                temperatureRank={l.temperature_rank}
+                status={l.status}
+                pipeline={l.pipeline}
+                activity={(l.follow_up && l.follow_up !== l.pipeline ? l.follow_up : '') || (l.last_nudge ? `Nudged ${l.last_nudge}` : '') || undefined}
+                agent={l.agent || undefined}
+                date={l.date || undefined}
+                due={d?.text}
+                dueNow={d?.now}
+                byJarvis={l.created_by === 'jarvis'}
+                canEdit={canEdit}
+                onOpen={store && l.lead_id ? () => setOpen(l.lead_id) : undefined}
+                onChange={(fields) => void mutate(() => patchLead(l.lead_id, fields as Record<string, string>))}
+                onArchive={() => void mutate(() => archiveLead(l.lead_id))}
+                busy={busy}
+              />
+            )
+          })}
+        </List>
       )}
-    </div>
+
+      {open && (
+        <LeadSheet
+          leadId={open}
+          canEdit={canEdit}
+          onClose={() => setOpen(null)}
+          onChanged={() => void load()}
+          onUnauthorized={onUnauthorized}
+        />
+      )}
+    </Page>
   )
 }

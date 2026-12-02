@@ -30,15 +30,15 @@
  *
  * LOGIN IS W3's. The old version filled a `Passphrase` placeholder that has
  * not existed since per-user auth shipped — this file would have failed on its
- * first line. It now drives the person picker + PIN, and falls back to the
- * break-glass operator only when no PIN file is supplied.
+ * first line. It signs in as the break-glass operator. It used to take a
+ * PIN file and drive the person picker; PIN sign-in was removed, so --pins
+ * is refused.
  *
  *   node verifyLeadsUI.mjs --store http://127.0.0.1:8701 \
- *                          --sheet http://127.0.0.1:8700 \
- *                          --pins  /path/to/pins.json
+ *                          --sheet http://127.0.0.1:8700
  */
 import { chromium } from 'playwright'
-import { readFileSync, mkdirSync, existsSync } from 'node:fs'
+import { readFileSync, mkdirSync } from 'node:fs'
 
 const argv = process.argv.slice(2)
 const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null }
@@ -49,7 +49,7 @@ const OUT = new URL('./vis/', import.meta.url).pathname
 mkdirSync(OUT, { recursive: true })
 
 if (!STORE && !SHEET) {
-  console.error('usage: verifyLeadsUI.mjs [--store <url>] [--sheet <url>] [--pins <file>]')
+  console.error('usage: verifyLeadsUI.mjs [--store <url>] [--sheet <url>]')
   process.exit(2)
 }
 
@@ -64,9 +64,11 @@ function passphrase() {
   return null
 }
 
-const PINS = PINS_PATH && existsSync(PINS_PATH)
-  ? JSON.parse(readFileSync(PINS_PATH, 'utf8'))
-  : null
+if (PINS_PATH) {
+  console.error('REFUSING: --pins / JARVIS_TEST_PINS signed a person in by PIN, and PIN sign-in was removed. '
+    + 'Run without it: the suite signs in as the operator.')
+  process.exit(2)
+}
 
 async function signInOperator(page, base) {
   await page.goto(base, { waitUntil: 'networkidle' })
@@ -80,16 +82,8 @@ async function signInOperator(page, base) {
 async function signIn(page, base) {
   await page.goto(base, { waitUntil: 'networkidle' })
   await page.waitForTimeout(900)
-  if (PINS) {
-    // The real path: pick a person, type their PIN. Whoever the file lists
-    // first will do — the Leads gate keys on the tenant's SOURCE, not on role.
-    const who = Object.keys(PINS)[0]
-    await page.getByRole('button', { name: new RegExp(who, 'i') }).click()
-    await page.getByPlaceholder('PIN').fill(PINS[who])
-  } else {
-    await page.getByRole('button', { name: 'Operator access' }).click()
-    await page.getByPlaceholder('Operator passphrase').fill(passphrase())
-  }
+  await page.getByRole('button', { name: 'Operator access' }).click()
+  await page.getByPlaceholder('Operator passphrase').fill(passphrase())
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.waitForTimeout(2500)
 }

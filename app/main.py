@@ -20,9 +20,10 @@ version, credential scopes, tenant slugs) and is reachable from the internet.
 
 import copy
 import logging
+import os
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -36,11 +37,15 @@ from pydantic import BaseModel, Field  # noqa: E402
 from fastapi.responses import FileResponse, StreamingResponse  # noqa: E402
 
 from app import approvals as approvals_mod  # noqa: E402
+from app import sentinel as sentinel_mod  # noqa: E402
 from app import attachments as attachments_mod  # noqa: E402
 from app import accounts as accounts_mod  # noqa: E402
+from app import agent_status  # noqa: E402
 from app import google_connection as google_conn_mod  # noqa: E402
 from app import google_oauth  # noqa: E402
+from app import inbox as inbox_mod  # noqa: E402
 from app import auth, chat as chat_mod, config, health, whoami  # noqa: E402
+from app import channels as channels_mod  # noqa: E402
 from app import feed as feed_mod  # noqa: E402
 from app import leads as leads_mod  # noqa: E402
 from app import leads_source as leads_src  # noqa: E402
@@ -65,6 +70,58 @@ app = FastAPI(
     openapi_url=None,
 )
 
+from app import broker as broker_mod  # noqa: E402
+
+if os.environ.get("JARVIS_APP_BROKER_URL"):
+    # Broker mode makes app.threads send counters to the broker, which is this
+    # process: every bump would call itself.
+    raise SystemExit("REFUSED: JARVIS_APP_BROKER_URL is set on the app itself; it belongs on the gateway only")
+if broker_mod.sentinel_mode() not in ("enforce", broker_mod.SHADOW):
+    # A misspelt "shadow" must not quietly run as enforce.
+    raise SystemExit("REFUSED: JARVIS_SENTINEL_MODE must be enforce or shadow")
+if config.signin_settings_problem():
+    raise SystemExit(f"REFUSED: {config.signin_settings_problem()}")
+from app import switches as switches_mod  # noqa: E402
+from app import platform_db  # noqa: E402
+
+try:
+    SWITCHES = switches_mod.state()
+except switches_mod.BadSwitch as _exc:
+    raise SystemExit(f"REFUSED: {_exc}")
+if SWITCHES["sentinel"]:
+    # Sentinel's policies, grants, approvals and audit log live here; without
+    # them every write would be undecidable, so the app does not start.
+    try:
+        PLATFORM_DB = platform_db.check()
+    except platform_db.Unavailable as _exc:
+        raise SystemExit(f"REFUSED: Sentinel is on but {_exc}")
+else:
+    PLATFORM_DB = None
+app.include_router(broker_mod.router)
+from app import browser as browser_mod  # noqa: E402
+if os.environ.get("JARVIS_BROWSER", "off").strip().lower() not in ("on", "off"):
+    raise SystemExit("REFUSED: JARVIS_BROWSER must be on or off")
+app.include_router(browser_mod.broker_router)
+app.include_router(browser_mod.router)
+from app import imessage as imessage_mod  # noqa: E402
+app.include_router(imessage_mod.broker_router)
+app.include_router(imessage_mod.router)
+app.include_router(imessage_mod.settings_router)
+from app import lead_tools as lead_tools_mod  # noqa: E402
+app.include_router(lead_tools_mod.broker_router)
+from app import model_proxy as model_proxy_mod  # noqa: E402
+app.include_router(model_proxy_mod.router)
+from app import devices as devices_mod  # noqa: E402
+app.include_router(devices_mod.router)
+from app import apple_signin as apple_mod  # noqa: E402
+app.include_router(apple_mod.router)
+from app import reauth as reauth_mod  # noqa: E402
+app.include_router(reauth_mod.router)
+from app import team as team_mod  # noqa: E402
+app.include_router(team_mod.router)
+app.include_router(team_mod.categories_router)
+app.include_router(team_mod.channels_router)
+
 
 def _uvicorn_log_config() -> dict:
     """uvicorn's default dictConfig never attaches a handler to root.
@@ -82,14 +139,80 @@ def _uvicorn_log_config() -> dict:
 
 @app.on_event("startup")
 def _announce_app_logging() -> None:
-    logging.getLogger("app").info("app logging wired to stderr at INFO")
+    lg = logging.getLogger("app")
+    lg.info("app logging wired to stderr at INFO")
+    lg.warning("switches: %s; sentinel mode %s; platform db %s",
+               " ".join(f"{k}={'on' if v else 'off'}" for k, v in SWITCHES.items()),
+               broker_mod.sentinel_mode(), PLATFORM_DB or "not used (sentinel off)")
+
+
+@app.on_event("startup")
+def _announce_signin() -> None:
+    """Say at every start which ways in a person has, and loudly when there
+    is none or when a unit still carries the retired PIN setting."""
+    lg = logging.getLogger("app")
+    google, apple = google_oauth.offered(), apple_mod.enabled()
+    lg.warning("sign-in: google %s, apple %s, operator passphrase %s",
+               "on" if google else "off", "on" if apple else "off",
+               "host only" if config.operator_host_only() or config.google_only_in_public() else "host and public")
+    if config.signin_setting_is_legacy_pin():
+        _count_signin("signin_legacy_pin_setting")
+        lg.warning("sign-in: APP_SIGNIN=pin is set on this unit. PIN sign-in was removed; the setting is "
+                   "read as unset. Re-apply the tenant's manifest to drop it")
+    if not google and not apple:
+        _count_signin("signin_no_person_method")
+        lg.error("sign-in: NO PERSON CAN SIGN IN on this tenant. Google is off or not set up, Sign in with "
+                 "Apple is not turned on, and there is no PIN. Set signin: google with oauth_front, or "
+                 "apple_signin, in the manifest and re-apply it")
+
+
+def _count_signin(name: str) -> None:
+    try:
+        from app import tenant_delete  # noqa: PLC0415
+        # A deleted team's databases stay empty: nothing is counted there.
+        if tenant_delete.closed():
+            return
+        threads_mod.bump_counter(name)
+    except Exception:
+        logging.getLogger("app").error("sign-in: counter bump failed (%s)", name)
+
+
+@app.on_event("startup")
+def _start_text_followup() -> None:
+    from app import text_followup  # noqa: PLC0415
+    text_followup.start()
+
+
+@app.on_event("startup")
+def _start_inbox_watch() -> None:
+    from app import inbox_watch  # noqa: PLC0415
+    inbox_watch.start()
+
+
+@app.on_event("startup")
+def _start_imessage_watch() -> None:
+    from app import imessage_watch  # noqa: PLC0415
+    imessage_watch.start()
+
+
+@app.on_event("startup")
+def _start_lead_followup() -> None:
+    from app import lead_followup  # noqa: PLC0415
+    lead_followup.start()
+
+
+@app.on_event("startup")
+def _reconcile_tenant_delete() -> None:
+    from app import tenant_delete  # noqa: PLC0415
+    tenant_delete.reconcile()
 
 
 class LoginRequest(BaseModel):
-    """Either a per-person sign-in, or the break-glass operator passphrase.
+    """The break-glass operator passphrase -> an OPERATOR session (support and
+    recovery, no person). A person signs in with Google or Apple, not here.
 
-    person_key + pin  -> a PERSON session (this is the normal path)
-    passphrase only   -> an OPERATOR session (support/recovery, no person)
+    person_key and pin are named only so a request that still sends them is
+    told PIN sign-in was removed, instead of "passphrase missing".
     """
     person_key: Optional[str] = Field(None, max_length=64)
     pin: Optional[str] = Field(None, max_length=64)
@@ -111,6 +234,13 @@ def _viewer(sess: dict):
     even from a session that sees everything else. See _thread_scope().
     """
     return None if auth.sees_everything(sess) else auth.person_of(sess)
+
+
+def _needs(feature: str):
+    """A session dependency that also requires a per-person feature."""
+    def dep(sess: dict = Depends(auth.current_session)) -> dict:
+        return auth.require_feature(sess, feature)
+    return dep
 
 
 def _tasks_writable() -> None:
@@ -178,53 +308,29 @@ def ping():
     return {"ok": True, "service": "jarvis-app", "version": APP_VERSION}
 
 
-@app.get("/api/people")
-def get_people():
-    """Sign-in roster. UNAUTHENTICATED on purpose — the login screen needs it.
-
-    Deliberately minimal: person key, display name, title. NO email addresses,
-    no roles, no account state. Enough to render a picker for a small team on a
-    private deployment, and nothing that turns the login page into a directory.
-    """
-    try:
-        return {"people": [
-            {"person_key": r["person_key"], "name": r["name"], "title": r["title"]}
-            for r in accounts_mod.roster() if r["has_pin"] and not r["disabled"]
-        ]}
-    except Exception:
-        return {"people": []}
-
-
 @app.post("/api/login")
 def login(body: LoginRequest, request: Request, response: Response):
+    from app import tenant_delete  # noqa: PLC0415
+    if tenant_delete.closed():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="This team was deleted. Sign-in is off.")
     if auth.throttled(request):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Try again shortly.",
         )
-    # ── per-person sign-in ────────────────────────────────────────────────
-    if body.person_key:
-        acct = auth.verify_pin(body.person_key, body.pin or "")
-        if not acct:
-            auth.record_failure(request)
-            # One message for "no such person", "wrong PIN" and "disabled": a
-            # login form that distinguishes them tells an attacker which person
-            # keys are real.
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                                detail="That PIN is not right.")
-        auth.clear_failures(request)
-        # Their private line, created on first sight rather than at account
-        # creation — a person added to the registry outside the app still gets
-        # one the moment they sign in.
-        threads_mod.ensure_direct(acct["person_key"])
-        session = auth.issue_cookie(response, person_key=acct["person_key"], role=acct["role"])
-        return {"ok": True, "session": {"iat": session["iat"]},
-                "person_key": acct["person_key"], "role": acct["role"],
-                "expires_in": config.SESSION_MAX_AGE}
-
+    if body.person_key is not None or body.pin is not None:
+        auth.refuse_pin("/api/login")
+    if not auth.secret_signin_allowed(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Sign in with Google on this address.")
     # ── break-glass operator sign-in ──────────────────────────────────────
     if not body.passphrase:
-        raise HTTPException(status_code=422, detail="Choose who you are, then enter your PIN.")
+        raise HTTPException(status_code=422, detail="Operator access needs the passphrase. "
+                                                    "To sign in as yourself, use Google or Apple.")
+    if not auth.operator_signin_allowed(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Operator access is not available on this address.")
     try:
         valid = auth.verify_passphrase(body.passphrase)
     except RuntimeError as exc:      # APP_PASSPHRASE not configured
@@ -242,6 +348,19 @@ def login(body: LoginRequest, request: Request, response: Response):
             "expires_in": config.SESSION_MAX_AGE}
 
 
+@app.get("/api/auth/methods")
+def auth_methods(request: Request):
+    """Which sign-in the login screen offers here. UNAUTHENTICATED; the server
+    enforces the same rule in /api/login. "pin" is always false: nothing here
+    signs anyone in with a PIN. The key stays so an app build or a cached web
+    page from before reads "no PIN here" instead of failing to read the
+    answer."""
+    secret = not (config.google_only_in_public() and auth.from_public(request))
+    operator = secret and not (config.operator_host_only() and auth.from_public(request))
+    return {"pin": False, "passphrase": operator, "google": google_oauth.offered(),
+            "apple": apple_mod.enabled()}
+
+
 @app.get("/api/auth/google/start")
 def google_login_start(request: Request, response: Response):
     """OpenID staff sign-in. Sets a signed state cookie, redirects to Google or the mock."""
@@ -255,8 +374,9 @@ def google_mock_authorize(
     email: Optional[str] = Query(None),
     purpose: Optional[str] = Query(None),
     grant: Optional[str] = Query(None),
+    auth_time: Optional[str] = Query(None),
 ):
-    return google_oauth.mock_authorize(request, email, state, purpose, grant)
+    return google_oauth.mock_authorize(request, email, state, purpose, grant, auth_time)
 
 
 @app.post("/api/auth/google/mock/token")
@@ -268,7 +388,7 @@ async def google_mock_token(request: Request):
     try:
         return google_oauth.mock_token_response(code)
     except KeyError:
-        raise HTTPException(status_code=400, detail="That PIN is not right.")
+        raise HTTPException(status_code=400, detail="That sign-in did not work.")
 
 
 @app.get("/oauth/callback")
@@ -283,22 +403,43 @@ def google_connect_start(
     response: Response,
     sess: dict = Depends(auth.current_session),
 ):
-    """Five-scope tenant connect. Owner or admin person session required."""
+    """The signed-in person's own Google (any role; never the operator)."""
+    auth.require_person(sess)
+    return google_oauth.start_connect(request, response, sess, google_oauth.PURPOSE_CONNECT_PERSON)
+
+
+@app.get("/api/google/connection")
+def google_connection_get(sess: dict = Depends(auth.current_session)):
+    """This person's own connection; owner/admin also see the assistant mailbox.
+    Status only. No token, refresh, client_secret, or cipher fields."""
+    auth.require_person(sess)
+    out = google_conn_mod.person_status(auth.person_of(sess))
+    if auth.role_of(sess) in ("owner", "admin"):
+        out["assistant"] = google_conn_mod.status_public()
+    return out
+
+
+@app.post("/api/google/connection/disconnect")
+def google_connection_disconnect(sess: dict = Depends(auth.current_session)):
+    """Disconnects this person's own Google only."""
+    auth.require_person(sess)
+    return google_oauth.disconnect_person(sess)
+
+
+@app.get("/api/google/assistant/connect/start")
+def google_assistant_connect_start(
+    request: Request,
+    response: Response,
+    sess: dict = Depends(auth.current_session),
+):
+    """Five-scope assistant mailbox (background jobs). Owner or admin person session required."""
     auth.require_person(sess)
     auth.require_admin(sess)
     return google_oauth.start_connect(request, response, sess)
 
 
-@app.get("/api/google/connection")
-def google_connection_get(sess: dict = Depends(auth.current_session)):
-    """Status only. No token, refresh, client_secret, or cipher fields."""
-    auth.require_person(sess)
-    auth.require_admin(sess)
-    return google_conn_mod.status_public()
-
-
-@app.post("/api/google/connection/disconnect")
-def google_connection_disconnect(sess: dict = Depends(auth.current_session)):
+@app.post("/api/google/assistant/disconnect")
+def google_assistant_disconnect(sess: dict = Depends(auth.current_session)):
     auth.require_person(sess)
     auth.require_admin(sess)
     return google_oauth.disconnect(sess)
@@ -308,6 +449,159 @@ def google_connection_disconnect(sess: dict = Depends(auth.current_session)):
 def logout(response: Response):
     auth.clear_cookie(response)
     return {"ok": True}
+
+
+class FreshSignIn(BaseModel):
+    """Proof that the person holding the session is the person: a sign-in
+    done now. Either a Google proof from app/reauth.py, or an Apple identity
+    token with the nonce the server issued for it. `pin` is named only so a
+    request that still sends one is told PIN sign-in was removed."""
+    google_proof: Optional[str] = Field(None, min_length=20, max_length=200)
+    apple_identity_token: Optional[str] = Field(None, min_length=20, max_length=apple_mod.MAX_TOKEN_BYTES)
+    apple_nonce: Optional[str] = Field(None, min_length=20, max_length=200)
+    pin: Optional[str] = Field(None, max_length=64)
+
+
+def _fresh_signin(request: Request, caller: str, purpose: str, body: FreshSignIn, where: str) -> dict:
+    """Who confirmed, and how. Raises unless a fresh Apple or Google sign-in
+    by `caller` came with the request. Checked before anything is changed."""
+    if body.pin is not None:
+        auth.refuse_pin(where)
+    if body.apple_identity_token and body.apple_nonce:
+        if not apple_mod.proves(request, caller, body.apple_identity_token, body.apple_nonce):
+            raise HTTPException(status_code=401,
+                                detail="That Apple Account is not the one linked to you. Nothing was changed.")
+        return {"by": "apple", "sign_in_time_checked": True}
+    if body.google_proof:
+        return reauth_mod.spend(request, caller, purpose, body.google_proof)
+    raise HTTPException(status_code=422, detail="Confirm with Google or with Apple first.")
+
+
+class DeletionRequestBody(FreshSignIn):
+    confirm: str = Field(..., max_length=80)
+    person_key: Optional[str] = Field(None, max_length=64)
+
+
+@app.post("/api/account/deletion-request")
+def post_deletion_request(body: DeletionRequestBody, request: Request,
+                          sess: dict = Depends(auth.current_session)):
+    """Turn off one person's sign-in and record a pending deletion request.
+
+    Re-checks who is asking first: a fresh sign-in by the caller, with Google
+    or with the Apple Account linked to them. A member may ask only for
+    themselves. An owner or admin may ask for someone else. Shared leads,
+    tasks, and messages are left in place. The response's deleted field is
+    false.
+    """
+    auth.require_person(sess)
+    if body.confirm != "request-account-deletion":
+        raise HTTPException(
+            status_code=422,
+            detail="Type request-account-deletion to confirm. This turns off sign-in. "
+                   "It does not delete leads, tasks, or messages.",
+        )
+    caller = auth.person_of(sess)
+    target = body.person_key or caller
+    if target != caller and auth.role_of(sess) not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="You can only turn off your own sign-in.")
+    confirmed = _fresh_signin(request, caller, reauth_mod.ACCOUNT_DELETION, body, "/api/account/deletion-request")
+    try:
+        rec = accounts_mod.request_deletion(target, caller)
+    except accounts_mod.AccountError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {
+        "ok": True,
+        "deleted": False,
+        "deactivated": True,
+        "deletion": "pending",
+        "person_key": rec["person_key"],
+        "request_id": rec["request_id"],
+        "apple": rec.get("apple"),
+        "confirmed_with": confirmed,
+        "detail": "Sign-in is turned off and a deletion request is recorded. "
+                  "Leads, tasks, and messages were not deleted.",
+    }
+
+
+class TeamDeletionBody(FreshSignIn):
+    confirm: str = Field(..., max_length=80)
+    nonce: str = Field(..., min_length=10, max_length=80)
+
+
+def _deletion_origin_ok(request: Request) -> None:
+    """A browser on another site cannot ride the cookie. SameSite=lax already
+    drops it on a cross-site POST; the header and Origin check are the rest.
+    A native client sends no Origin, which is allowed."""
+    from urllib.parse import urlparse
+    header = (request.headers.get("x-jarvis-confirm") or "").strip()
+    if header != "delete-tenant":
+        raise HTTPException(status_code=403, detail="Missing confirmation header. Nothing was deleted.")
+    origin = request.headers.get("origin")
+    if origin:
+        if urlparse(origin).netloc != request.url.netloc:
+            raise HTTPException(status_code=403, detail="Cross-origin request refused. Nothing was deleted.")
+    referer = request.headers.get("referer")
+    if referer and not origin:
+        if urlparse(referer).netloc != request.url.netloc:
+            raise HTTPException(status_code=403, detail="Cross-origin request refused. Nothing was deleted.")
+
+
+@app.get("/api/account/tenant-deletion")
+def get_tenant_deletion(sess: dict = Depends(auth.current_session)):
+    """What full team deletion would remove. Does not delete anything."""
+    auth.require_owner(sess)
+    from app import tenant_delete  # noqa: PLC0415
+    try:
+        return tenant_delete.impact()
+    except tenant_delete.TenantDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.post("/api/account/tenant-deletion/challenge")
+def post_tenant_deletion_challenge(request: Request, sess: dict = Depends(auth.current_session)):
+    """Mint a one-time nonce. Does not delete anything."""
+    auth.require_owner(sess)
+    _deletion_origin_ok(request)
+    from app import tenant_delete  # noqa: PLC0415
+    try:
+        return tenant_delete.issue_challenge(auth.person_of(sess))
+    except tenant_delete.TenantDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.post("/api/account/tenant-deletion")
+def post_tenant_deletion(body: TeamDeletionBody, request: Request, response: Response,
+                         sess: dict = Depends(auth.current_session)):
+    """Delete this tenant's local records. The owner, a fresh sign-in by them
+    (Apple, or Google with a recent auth_time), the typed phrase, and the
+    one-time nonce.
+
+    Not the per-person deactivation request. A member or admin gets 403.
+    """
+    auth.require_owner(sess)
+    _deletion_origin_ok(request)
+    from app import tenant_delete  # noqa: PLC0415
+    caller = auth.person_of(sess)
+    if body.pin is not None:
+        auth.refuse_pin("/api/account/tenant-deletion")
+    # The phrase first: a typo must not spend the sign-in that confirms it.
+    if body.confirm != tenant_delete.phrase_for(tenant_delete.slug()):
+        raise HTTPException(status_code=422, detail="Type the tenant phrase exactly. Nothing was deleted.")
+    confirmed = _fresh_signin(request, caller, reauth_mod.TEAM_DELETION, body, "/api/account/tenant-deletion")
+    apple_links = apple_mod.take_all_links()
+    try:
+        result = tenant_delete.erase(caller, body.nonce, body.confirm)
+    except tenant_delete.TenantDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+    # After the wipe, and without writing a row: see revoke_links_after_wipe.
+    missed = apple_mod.revoke_links_after_wipe(apple_links)
+    if missed:
+        result["still_exists"].append(
+            f"{missed} of {len(apple_links)} Apple sign-in links were not revoked at Apple. Each person "
+            "can remove Jarvis on their iPhone: Settings, their name, Sign in with Apple.")
+    auth.clear_cookie(response)
+    result["confirmed_with"] = confirmed
+    return result
 
 
 @app.get("/api/session")
@@ -324,6 +618,8 @@ def session(sess: dict = Depends(auth.current_session)):
     name = whoami.display_name_for(person) if person else None
     if name:
         body["display_name"] = name
+    # What the UI shows. The routes behind each one enforce the same switches.
+    body["features"] = accounts_mod.features(person) if person else {f: True for f in accounts_mod.FEATURES}
     return body
 
 
@@ -365,6 +661,7 @@ class ChatRequest(BaseModel):
 
 class ThreadCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
+    category_id: Optional[str] = Field(None, max_length=40)
 
 
 class ThreadRename(BaseModel):
@@ -378,6 +675,8 @@ def post_chat(body: ChatRequest, sess: dict = Depends(auth.current_session)):
     # be a suggestion rather than a state.
     auth.require_bodies(sess)
     thread = _reach_thread(body.thread_id, sess)
+    if thread["is_direct"]:
+        auth.require_feature(sess, "ask")
     if thread["archived"]:
         raise HTTPException(status_code=409, detail="That channel is archived.")
 
@@ -395,9 +694,18 @@ def post_chat(body: ChatRequest, sess: dict = Depends(auth.current_session)):
                 status_code=403, detail="That attachment belongs to another conversation."
             )
 
+    if thread["is_direct"]:
+        stream = chat_mod.stream_chat(body.thread_id, body.message, body.attachments,
+                                      person_key=auth.person_of(sess), role=auth.role_of(sess))
+    else:
+        # A team channel: people talk here, and Jarvis answers when called
+        # (app/channels.py). Posting needs a person — it is their message.
+        auth.require_person(sess)
+        stream = chat_mod.stream_channel_post(
+            thread, body.message, body.attachments, auth.person_of(sess), auth.role_of(sess),
+            can_ask=accounts_mod.feature_on(auth.person_of(sess), "ask"))
     return StreamingResponse(
-        chat_mod.stream_chat(body.thread_id, body.message, body.attachments,
-                             person_key=auth.person_of(sess)),
+        stream,
         media_type="application/x-ndjson",
         headers={
             "Cache-Control": "no-cache",
@@ -412,17 +720,30 @@ def post_chat(body: ChatRequest, sess: dict = Depends(auth.current_session)):
 def get_chat_history(
     sess: dict = Depends(auth.current_session),
     thread_id: str = Query(chat_mod.DIRECT_THREAD, min_length=1, max_length=64),
+    after: int = Query(0, ge=0, description="only messages newer than this id (a channel's poll)"),
 ):
     """Durable per-thread transcript. Survives reload AND service restart."""
     auth.require_bodies(sess)
-    _reach_thread(thread_id, sess)
-    messages = chat_mod.get_history(thread_id)
+    thread = _reach_thread(thread_id, sess)
+    if thread["is_direct"]:
+        auth.require_feature(sess, "ask")
+    people = channels_mod.directory()
+    messages = [chat_mod.public_message(m, people) for m in chat_mod.get_history(thread_id, after_id=after)]
     # Resolve attachment ids to full records so a reload can re-render chips
     # without one request per attachment.
+    role = auth.role_of(sess)
     for m in messages:
         ids = m.get("attachments") or []
         m["attachments"] = attachments_mod.public_many(ids) if ids else []
-    return {"thread_id": thread_id, "messages": messages, "count": len(messages)}
+        saved = m.get("actions") or []
+        m["actions"] = agent_status.live_actions(saved, role, auth.person_of(sess) or "") if saved else []
+        if len(m["actions"]) < len(saved):
+            threads_mod.bump_counter("chat_history_action_hidden")
+    # Whom Jarvis is answering in this channel right now, so the others see it working.
+    answering = [] if thread["is_direct"] else [
+        channels_mod.name_of(k, people) for k in channels_mod.answering(thread_id) if k]
+    return {"thread_id": thread_id, "messages": messages, "count": len(messages),
+            "last_id": threads_mod.max_message_id(thread_id), "jarvis_answering": answering}
 
 
 # ------------------------------------------------------------------- threads
@@ -436,6 +757,8 @@ def get_threads(
     viewer, unscoped = _thread_scope(sess)
     items = threads_mod.list_threads(include_archived=include_archived,
                                      viewer=viewer, unscoped=unscoped)
+    if viewer and not accounts_mod.feature_on(viewer, "ask"):
+        items = [t for t in items if not t["is_direct"]]
     # The list screen shows a preview line per row; fetching it here keeps the
     # client to one request instead of one per channel.
     #
@@ -443,11 +766,23 @@ def get_threads(
     # meet, so the operator gate applies to it too — an operator sees the row,
     # the name, the timestamp and the membership, and no text from inside.
     bodies = not auth.is_operator(sess)
+    people = channels_mod.directory()
+    # UNREAD IS ALSO CONTENT-ADJACENT (a mention count reads the text), so the
+    # operator gets none; it has no person to have read anything anyway.
+    unread = threads_mod.unread(viewer, [t["thread_id"] for t in items]) if bodies else {}
     for t in items:
         last = threads_mod.last_message(t["thread_id"]) if bodies else None
         t["preview"] = last["content"][:160] if last else None
         t["preview_role"] = last["role"] if last else None
+        t["preview_mine"] = bool(last and last.get("author") and last["author"] == viewer)
+        t["preview_author_name"] = (channels_mod.name_of(last["author"], people)
+                                    if last and last.get("author") else None)
         t["members"] = [m["person_key"] for m in threads_mod.members(t["thread_id"])]
+        u = unread.get(t["thread_id"])
+        t["unread"] = bool(u)
+        t["unread_count"] = u["count"] if u else 0
+        t["mentions"] = sum(1 for m in u["messages"] if m["role"] == "user"
+                            and channels_mod.mentioned(m["content"], people, among=[viewer])) if u else 0
     counts = threads_mod.counts() if unscoped else {
         "active": len(items),
         "archived": 0,
@@ -455,25 +790,51 @@ def get_threads(
         "messages": 0,
     }
     return {"threads": items, "count": len(items), "counts": counts,
-            "bodies_visible": bodies}
+            "bodies_visible": bodies, "categories": threads_mod.categories(),
+            "jarvis_replies": channels_mod.mode()}
 
 
 @app.post("/api/threads", status_code=201)
 def post_thread(body: ThreadCreate, sess: dict = Depends(auth.current_session)):
+    """Owner and admins open channels; members are added to them."""
+    auth.require_person(sess)
+    if auth.role_of(sess) not in ("owner", "admin"):
+        threads_mod.bump_counter("channel_create_refused")
+        raise HTTPException(status_code=403, detail="Only an admin or the owner can create channels.")
     try:
         # created_by='user' — the UI shows the spark mark only for channels
         # Jarvis opened, which is what that mark means.
         return {"ok": True, "thread": threads_mod.create_thread(
-            body.name, created_by="user", creator=auth.person_of(sess))}
+            body.name, created_by="user", creator=auth.person_of(sess), category_id=body.category_id)}
+    except threads_mod.CategoryNotFound:
+        raise HTTPException(status_code=422, detail="No such category.")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+class ThreadCategory(BaseModel):
+    category_id: Optional[str] = Field(None, max_length=40)
+
+
+@app.put("/api/threads/{thread_id}/category")
+def put_thread_category(thread_id: str, body: ThreadCategory, sess: dict = Depends(auth.current_session)):
+    """Move a channel into a section, or out of every section (null)."""
+    auth.require_person(sess)
+    auth.require_admin(sess)
+    _reach_thread(thread_id, sess)
+    try:
+        return {"ok": True, "thread": threads_mod.set_category(thread_id, body.category_id)}
+    except threads_mod.ThreadProtected as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except threads_mod.CategoryNotFound:
+        raise HTTPException(status_code=422, detail="No such category.")
 
 
 @app.patch("/api/threads/{thread_id}")
 def patch_thread(
     thread_id: str, body: ThreadRename, sess: dict = Depends(auth.current_session)
 ):
-    _reach_thread(thread_id, sess)
+    _manage_channel(_reach_thread(thread_id, sess), sess, "rename")
     try:
         return {"ok": True, "thread": threads_mod.rename_thread(thread_id, body.name)}
     except threads_mod.ThreadProtected as exc:
@@ -491,13 +852,43 @@ def post_thread_archive(
     archived: bool = Query(True, description="false un-archives"),
 ):
     """Archive is a FLAG. Nothing is ever hard-deleted — see app/threads.py."""
-    _reach_thread(thread_id, sess)
+    _manage_channel(_reach_thread(thread_id, sess), sess, "archive")
     try:
         return {"ok": True, "thread": threads_mod.set_archived(thread_id, archived)}
     except threads_mod.ThreadProtected as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except threads_mod.ThreadNotFound:
         raise HTTPException(status_code=404, detail="No such conversation.")
+
+
+def _manage_channel(thread: dict, sess: dict, what: str) -> None:
+    """A team channel is shared, so renaming or archiving it changes it for
+    everyone in it: owner and admins only, like creating one and choosing who
+    is in it. The direct line keeps its own refusal (409, ThreadProtected)."""
+    if thread["is_direct"]:
+        return
+    if auth.role_of(sess) not in ("owner", "admin"):
+        threads_mod.bump_counter(f"channel_{what}_refused")
+        raise HTTPException(status_code=403, detail=f"Only an admin or the owner can {what} a channel.")
+
+
+class ReadMark(BaseModel):
+    last_id: int = Field(..., ge=0)
+
+
+@app.post("/api/threads/{thread_id}/read")
+def post_thread_read(thread_id: str, body: ReadMark, sess: dict = Depends(auth.current_session)):
+    """How far this person has read: the sidebar's unread dot goes out.
+
+    Only for threads that are theirs to have read: their direct line or a
+    channel they were added to. An admin looking into a channel they are not
+    in leaves no position, so it never starts counting unread for them."""
+    auth.require_person(sess)
+    thread = _reach_thread(thread_id, sess)
+    me = auth.person_of(sess)
+    if not (thread["direct_for"] == me or threads_mod.is_member(thread_id, me)):
+        return {"ok": True, "tracked": False, "last_read_id": None}
+    return {"ok": True, "tracked": True, "last_read_id": threads_mod.mark_read(thread_id, me, body.last_id)}
 
 
 class MemberAdd(BaseModel):
@@ -544,20 +935,27 @@ def delete_thread_member(
 
 
 class DecisionRequest(BaseModel):
-    decision: str = Field(..., pattern="^(approve|reject|approved|rejected)$")
+    decision: Optional[str] = Field(None, pattern="^(approve|reject|approved|rejected)$")
+    callback: Optional[str] = Field(None, max_length=2000)
+
+
+def _approvals_on() -> None:
+    if not switches_mod.on("sentinel"):
+        raise HTTPException(status_code=503, detail="sentinel_off: approvals are unavailable while Sentinel is off.")
 
 
 @app.get("/api/approvals")
 def get_approvals(
     sess: dict = Depends(auth.current_session),
-    status: Optional[str] = Query(None, pattern="^(pending|approved|rejected)$"),
+    status: Optional[str] = Query(None, pattern="^(pending|approved|rejected|expired)$"),
 ):
-    # OWNER-ONLY (spec W3). A member must not even see the queue: it contains
-    # draft outbound mail and config changes. Break-glass operator is excluded
-    # too — support may READ the tenant's world but must never approve on their
-    # behalf.
-    auth.require_owner(sess)
-    return approvals_mod.query(status=status)
+    # The tenant's queue is the owner's (spec W3): draft outbound mail and
+    # config changes. Anyone else sees only their own browser approvals
+    # (approvals.may_see). The break-glass operator sees none — support may
+    # READ the tenant's world but must never approve on their behalf.
+    auth.require_person(sess)
+    _approvals_on()
+    return approvals_mod.query(status=status, person=auth.person_of(sess), role=auth.role_of(sess))
 
 
 @app.post("/api/approvals/{request_id}")
@@ -566,22 +964,31 @@ def post_approval(
     body: DecisionRequest,
     sess: dict = Depends(auth.current_session),
 ):
-    # Accept both the imperative and past-tense forms; store the past tense.
-    decision = body.decision.lower()
-    decision = {"approve": "approved", "reject": "rejected"}.get(decision, decision)
-
-    # OWNER-ONLY, enforced server-side.
-    auth.require_owner(sess)
-    # Who decided — now a real person, not "whoever held the shared passphrase".
-    # A person key when there is one. Approvals are owner-only, so the fallback
-    # is unreachable today; it stays as a defined value rather than a None in
-    # the record if that ever changes.
-    decided_by = auth.person_of(sess) or "owner"
-
+    # Who may decide what is approvals.may_decide, enforced in decide().
+    auth.require_person(sess)
+    _approvals_on()
+    decided_by = auth.person_of(sess)
+    decision = {"approve": "approved", "reject": "rejected"}.get((body.decision or "").lower(), body.decision)
+    scope, via = approvals_mod.default_scope(request_id), "pwa_session"
+    if body.callback:
+        try:
+            answer = approvals_mod.answer_from_callback(request_id, body.callback, decided_by)
+        except sentinel_mod.CallbackRefused as exc:
+            threads_mod.bump_counter("approvals_callback_refused")
+            raise HTTPException(status_code=403, detail=f"Approval callback refused: {exc}.")
+        if decision and decision != answer["decision"]:
+            raise HTTPException(status_code=409, detail="The decision does not match the signed callback.")
+        decision, scope, via = answer["decision"], answer["scope"], "signed_callback"
+    if decision not in ("approved", "rejected"):
+        raise HTTPException(status_code=422, detail="Send the card's signed callback or a decision.")
     try:
-        updated = approvals_mod.decide(request_id, decision, decided_by)
+        updated = approvals_mod.decide(request_id, decision, decided_by, scope=scope, via=via,
+                                       role=auth.role_of(sess))
     except LookupError:
         raise HTTPException(status_code=404, detail="No such approval request.")
+    except PermissionError as exc:
+        threads_mod.bump_counter("approvals_decision_refused")
+        raise HTTPException(status_code=403, detail=str(exc))
     except approvals_mod.ConfigChangeRefused as exc:
         # The approval was genuine but the change could not be applied — a
         # forbidden key, or the live value moved since the proposal was written.
@@ -595,6 +1002,20 @@ def post_approval(
     return {"ok": True, "approval": updated}
 
 
+@app.get("/api/sentinel/held/{action_id}")
+def get_held_action(action_id: int, sess: dict = Depends(auth.current_session)):
+    """What a held action would have done, in full, so the owner can judge it.
+    The feed line and the audit row carry structure only; this carries the
+    message. Owner-only: the operator sees structure, never bodies."""
+    auth.require_owner(sess)
+    _approvals_on()
+    from app import platform_store  # noqa: PLC0415
+    row = platform_store.get_held(action_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="No held action with that id.")
+    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in row.items()}
+
+
 class LeadCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     email: Optional[str] = Field(None, max_length=320)
@@ -603,7 +1024,8 @@ class LeadCreate(BaseModel):
     price_point: Optional[str] = Field(None, max_length=64)
     source: Optional[str] = Field(None, max_length=120)
     notes: Optional[str] = Field(None, max_length=4000)
-    status: Optional[str] = Field(None, max_length=40)
+    status: Optional[str] = Field(None, max_length=80)
+    pipeline: Optional[str] = Field(None, max_length=40)
     temperature: Optional[str] = Field(None, max_length=20)
     follow_up: Optional[str] = Field(None, max_length=500)
     owner_person: Optional[str] = Field(None, max_length=64)
@@ -624,7 +1046,8 @@ class LeadPatch(BaseModel):
     price_point: Optional[str] = Field(None, max_length=64)
     source: Optional[str] = Field(None, max_length=120)
     notes: Optional[str] = Field(None, max_length=4000)
-    status: Optional[str] = Field(None, max_length=40)
+    status: Optional[str] = Field(None, max_length=80)
+    pipeline: Optional[str] = Field(None, max_length=40)
     temperature: Optional[str] = Field(None, max_length=20)
     follow_up: Optional[str] = Field(None, max_length=500)
     owner_person: Optional[str] = Field(None, max_length=64)
@@ -632,30 +1055,162 @@ class LeadPatch(BaseModel):
     next_touch_at: Optional[str] = Field(None, max_length=40)
 
 
+class LeadTouch(BaseModel):
+    kind: str = Field(..., pattern=r"^(call|text|email|met|showing|note)$")
+    note: Optional[str] = Field(None, max_length=4000)
+    reached: bool = True
+    next_touch_at: Optional[str] = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _leads_writable() -> None:
+    if leads_src.source() != "store":
+        raise HTTPException(
+            status_code=409,
+            detail="This tenant reads leads from a Google Sheet; editing in-app is "
+                   "disabled until it is migrated to app-native storage.",
+        )
+
+
+def _lead_in_reach(sess: dict, lead_id: str) -> dict:
+    """A member reaches their own leads; owner, admin and operator reach all.
+    Someone else's lead is a 404, not a 403: its existence is not theirs to
+    learn either."""
+    lead = leads_store.get(lead_id)
+    viewer = _viewer(sess)
+    if lead is None or (viewer is not None and lead.get("owner_person") != viewer):
+        raise HTTPException(status_code=404, detail="No such lead.")
+    return lead
+
+
+def _owner_for_write(sess: dict, asked: Optional[str]) -> str:
+    """Who a new or reassigned lead belongs to. A member's leads are their
+    own; only owner and admin hand one to someone else. The key has to name
+    someone on the team — a typo must not park a lead where nobody can see it."""
+    me = auth.person_of(sess)
+    if asked and asked != me and auth.role_of(sess) not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only an admin or the owner can give a lead to someone else.")
+    owner = asked or me
+    if owner not in accounts_mod.known_people():
+        raise HTTPException(status_code=422, detail="That person is not on the team.")
+    return owner
+
+
+def _closed_lead_fields(fields: dict) -> dict:
+    """Status and temperature stay in the screen's closed lists. Case is
+    normalised. Anything else is a 422, not a new word on the chip."""
+    if fields.get("status"):
+        try:
+            fields["status"] = leads_store.canonical_status(fields["status"])
+        except leads_store.LeadError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+    if fields.get("temperature"):
+        try:
+            fields["temperature"] = leads_store.canonical_temperature(fields["temperature"])
+        except leads_store.LeadError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+    if "pipeline" in fields:
+        try:
+            fields["pipeline"] = leads_store.canonical_pipeline(fields.get("pipeline") or "")
+        except leads_store.LeadError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+    if "archive_bucket" in fields and fields["archive_bucket"] not in ("", *leads_store.ARCHIVE_BUCKETS):
+        raise HTTPException(status_code=422, detail="archive_bucket must be old, purchased or sold.")
+    return fields
+
+
 @app.post("/api/leads", status_code=201)
-def create_lead(body: LeadCreate, sess: dict = Depends(auth.current_session)):
+def create_lead(body: LeadCreate, sess: dict = Depends(_needs("leads"))):
     """App-native only. Writing our own store is NOT a shared-surface write, so
     it needs no write-guard arming; exporting to a tenant's Sheet does, and that
     lives in the connector."""
     auth.require_person(sess)
-    if leads_src.source() != "store":
-        raise HTTPException(
-            status_code=409,
-            detail="This tenant reads leads from a Google Sheet; creating in-app is "
-                   "disabled until it is migrated to app-native storage.",
-        )
+    _leads_writable()
+    fields = _closed_lead_fields(body.model_dump(exclude_none=True))
+    fields["owner_person"] = _owner_for_write(sess, fields.get("owner_person"))
+    name = fields.pop("name")
     try:
-        return {"ok": True, "lead": leads_store.create(**body.model_dump(exclude_none=True))}
+        return {"ok": True, "lead": leads_store.create_with_cadence(
+            name, by=auth.person_of(sess), **fields)}
     except leads_store.LeadError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
 
-@app.patch("/api/leads/{lead_id}")
-def patch_lead(lead_id: str, body: LeadPatch, sess: dict = Depends(auth.current_session)):
-    auth.require_person(sess)
+@app.get("/api/leads/{lead_id}")
+def get_lead(lead_id: str, sess: dict = Depends(_needs("leads"))):
+    """One lead and its timeline. The operator sees the timeline's shape — when,
+    who, what kind — and not what was written."""
     if leads_src.source() != "store":
         raise HTTPException(status_code=409, detail="Leads are sheet-backed for this tenant.")
-    fields = body.model_dump(exclude_unset=True, exclude_none=True)
+    lead = _lead_in_reach(sess, lead_id)
+    bodies = not auth.is_operator(sess)
+    timeline = [{**t, "by_name": leads_src._display_name(t.get("by_person")),
+                 "note": t.get("note") if bodies else None}
+                for t in leads_store.touches(lead_id)]
+    row = leads_src._to_screen_row(lead)
+    if not bodies:
+        row["follow_up"] = ""
+        row["internal_email"] = ""
+    row.update({"email": (lead.get("email") or "") if bodies else "",
+                "phone": (lead.get("phone") or "") if bodies else "",
+                "source": lead.get("source") or "", "owner_person": lead.get("owner_person") or "",
+                "notes": (lead.get("notes") or "") if bodies else ""})
+    return {"lead": row, "timeline": timeline, "today": leads_store.today_local().isoformat()}
+
+
+@app.post("/api/leads/{lead_id}/touches", status_code=201)
+def log_lead_touch(lead_id: str, body: LeadTouch, sess: dict = Depends(_needs("leads"))):
+    auth.require_person(sess)
+    _leads_writable()
+    _lead_in_reach(sess, lead_id)
+    try:
+        res = leads_store.log_contact(lead_id, auth.person_of(sess), body.kind, note=body.note,
+                                      reached=body.reached, next_touch_at=body.next_touch_at)
+    except leads_store.LeadNotFound:
+        raise HTTPException(status_code=404, detail="No such lead.")
+    except leads_store.LeadError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"ok": True, "lead": leads_src._to_screen_row(res["lead"]), "touch": res["touch"]}
+
+
+class LeadImportRun(BaseModel):
+    token: str = Field(..., max_length=64)
+    #: Each agent name the team list couldn't place -> a person key, or null for nobody.
+    agents: Dict[str, Optional[str]] = Field(default_factory=dict)
+
+
+@app.post("/api/leads/import/preview")
+async def preview_lead_import(file: UploadFile = File(...), sess: dict = Depends(auth.current_session)):
+    """Owner only: read an uploaded tracker and say what importing it would do.
+    Writes nothing."""
+    auth.require_owner(sess)
+    _leads_writable()
+    from app import leads_upload  # noqa: PLC0415
+    data = await file.read(leads_upload.MAX_BYTES + 1)
+    try:
+        return leads_upload.preview(auth.person_of(sess), file.filename or "", data)
+    except leads_upload.UploadError as exc:
+        return JSONResponse(status_code=422, content={"error": exc.error, "detail": exc.detail})
+
+
+@app.post("/api/leads/import/run")
+def run_lead_import(body: LeadImportRun, sess: dict = Depends(auth.current_session)):
+    auth.require_owner(sess)
+    _leads_writable()
+    from app import leads_upload  # noqa: PLC0415
+    try:
+        return leads_upload.run(auth.person_of(sess), body.token, body.agents, accounts_mod.known_people())
+    except leads_upload.UploadError as exc:
+        return JSONResponse(status_code=422, content={"error": exc.error, "detail": exc.detail})
+
+
+@app.patch("/api/leads/{lead_id}")
+def patch_lead(lead_id: str, body: LeadPatch, sess: dict = Depends(_needs("leads"))):
+    auth.require_person(sess)
+    _leads_writable()
+    _lead_in_reach(sess, lead_id)
+    fields = _closed_lead_fields(body.model_dump(exclude_unset=True, exclude_none=True))
+    if "owner_person" in fields:
+        fields["owner_person"] = _owner_for_write(sess, fields["owner_person"])
     try:
         return {"ok": True, "lead": leads_store.update(lead_id, **fields)}
     except leads_store.LeadNotFound:
@@ -665,10 +1220,10 @@ def patch_lead(lead_id: str, body: LeadPatch, sess: dict = Depends(auth.current_
 
 
 @app.post("/api/leads/{lead_id}/archive")
-def archive_lead(lead_id: str, sess: dict = Depends(auth.current_session)):
+def archive_lead(lead_id: str, sess: dict = Depends(_needs("leads"))):
     auth.require_person(sess)
-    if leads_src.source() != "store":
-        raise HTTPException(status_code=409, detail="Leads are sheet-backed for this tenant.")
+    _leads_writable()
+    _lead_in_reach(sess, lead_id)
     try:
         return {"ok": True, "lead": leads_store.set_archived(lead_id, True)}
     except leads_store.LeadNotFound:
@@ -676,9 +1231,18 @@ def archive_lead(lead_id: str, sess: dict = Depends(auth.current_session)):
 
 
 @app.get("/api/leads")
-def get_leads(sess: dict = Depends(auth.current_session)):
+def get_leads(sess: dict = Depends(_needs("leads")),
+              archive: Optional[str] = Query(None)):
+    if archive and archive not in leads_store.ARCHIVE_BUCKETS:
+        raise HTTPException(status_code=422, detail="archive must be old, purchased or sold.")
     try:
-        return leads_src.load(viewer=_viewer(sess))
+        payload = leads_src.load(viewer=_viewer(sess), archive_bucket=archive)
+        # follow_up and the internal address are the agent's own words.
+        if auth.is_operator(sess):
+            for lead in payload.get("leads") or []:
+                lead["follow_up"] = ""
+                lead["internal_email"] = ""
+        return payload
     except leads_mod.LeadsUnavailable as exc:
         # 503 with a real body, matching /api/health's contract: the client
         # renders this as an honest error, never as an empty lead list.
@@ -728,8 +1292,24 @@ class TaskStatus(BaseModel):
     status: str = Field(..., pattern=r"^(open|in_progress|done)$")
 
 
+@app.get("/api/inbox")
+def get_inbox(sess: dict = Depends(auth.current_session)):
+    """Jarvis's own mailbox, newest first. Owner and admin only.
+
+    A member's mail is not this list, and a break-glass operator does not
+    read subjects. Reading does not mark anything read and does not send.
+    """
+    auth.require_person(sess)
+    if auth.role_of(sess) not in ("owner", "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the owner or an admin can see Jarvis's inbox.",
+        )
+    return inbox_mod.snapshot()
+
+
 @app.get("/api/tasks")
-def get_tasks(sess: dict = Depends(auth.current_session),
+def get_tasks(sess: dict = Depends(_needs("tasks")),
               status_: Optional[str] = Query(None, alias="status"),
               priority: Optional[str] = Query(None),
               assignee: Optional[str] = Query(None),
@@ -744,7 +1324,7 @@ def get_tasks(sess: dict = Depends(auth.current_session),
 
 
 @app.post("/api/tasks", status_code=201)
-def create_task(body: TaskCreate, sess: dict = Depends(auth.current_session)):
+def create_task(body: TaskCreate, sess: dict = Depends(_needs("tasks"))):
     """Any person on the team may add to the shared list."""
     auth.require_person(sess)
     _tasks_writable()
@@ -759,7 +1339,7 @@ def create_task(body: TaskCreate, sess: dict = Depends(auth.current_session)):
 
 
 @app.patch("/api/tasks/{task_id}")
-def patch_task(task_id: str, body: TaskPatch, sess: dict = Depends(auth.current_session)):
+def patch_task(task_id: str, body: TaskPatch, sess: dict = Depends(_needs("tasks"))):
     auth.require_person(sess)
     auth.require_task_admin(sess)
     _tasks_writable()
@@ -774,7 +1354,7 @@ def patch_task(task_id: str, body: TaskPatch, sess: dict = Depends(auth.current_
 
 
 @app.post("/api/tasks/{task_id}/assign")
-def assign_task(task_id: str, body: TaskAssign, sess: dict = Depends(auth.current_session)):
+def assign_task(task_id: str, body: TaskAssign, sess: dict = Depends(_needs("tasks"))):
     auth.require_person(sess)
     auth.require_task_admin(sess)
     _tasks_writable()
@@ -790,7 +1370,7 @@ def assign_task(task_id: str, body: TaskAssign, sess: dict = Depends(auth.curren
 
 @app.post("/api/tasks/{task_id}/status")
 def set_task_status(task_id: str, body: TaskStatus,
-                    sess: dict = Depends(auth.current_session)):
+                    sess: dict = Depends(_needs("tasks"))):
     _tasks_writable()
     task = _task_or_404(task_id)
     _may_change_status(sess, task)
@@ -804,7 +1384,7 @@ def set_task_status(task_id: str, body: TaskStatus,
 
 
 @app.post("/api/tasks/{task_id}/archive")
-def archive_task(task_id: str, sess: dict = Depends(auth.current_session)):
+def archive_task(task_id: str, sess: dict = Depends(_needs("tasks"))):
     auth.require_person(sess)
     auth.require_task_admin(sess)
     _tasks_writable()
@@ -1016,8 +1596,17 @@ def get_health(sess: dict = Depends(auth.current_session)):
     # Connection *status* only — never the cipher or refresh token.
     try:
         report["google_connection"] = google_conn_mod.status_public()
+        report["person_google_connections"] = google_conn_mod.person_count()
     except Exception:
-        pass
+        logging.getLogger("app.health").warning("health: google connection status unavailable", exc_info=True)
+    report["switches"] = {k: ("on" if v else "off") for k, v in switches_mod.state().items()}
+    report["sentinel_mode"] = broker_mod.sentinel_mode()
+    if switches_mod.on("sentinel"):
+        from app import platform_store  # noqa: PLC0415
+        try:
+            report["model_usage"] = [{**r, "day": r["day"].isoformat()} for r in platform_store.usage_by_day(7)]
+        except platform_db.Unavailable as exc:
+            report["model_usage_error"] = str(exc)
     # A failing subsystem is reported with 503 so monitoring does not have to
     # parse the body to notice, while the body still carries the full detail.
     code = 503 if report["status"] == "fail" else 200

@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """
-GET /api/operator/outbox — regression suite against testco (:8710).
+GET /api/operator/outbox — regression suite against the verify sandbox (:8711).
+People sign in through the sandbox's Google mock (docs/signin_mock.py), by the
+address on their account in the sandbox's accounts.db; the operator signs in
+with the sandbox's passphrase.
   roles      owner / admin / member → 403, no session → 401, operator → 200
   limit      default 20; 1 and 200 accepted; 0, 201, -1, 'x', 1.5 → 400
   fidelity   rows equal the last N lines of outbox/captured_mail.jsonl projected to
              (ts, to, cc, subject, body), in file order; count == len(rows)
 """
-import argparse, json, pathlib, subprocess, sys
-ap = argparse.ArgumentParser(); ap.add_argument("--base", default="http://127.0.0.1:8710"); ap.add_argument("-v", "--verbose", action="store_true")
+import argparse, json, os, pathlib, subprocess, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import signin_mock as sm  # noqa: E402
+ap = argparse.ArgumentParser(); ap.add_argument("--base", default="http://127.0.0.1:8711"); ap.add_argument("-v", "--verbose", action="store_true")
 args = ap.parse_args(); BASE = args.base.rstrip("/")
 if BASE.endswith(":8700"): sys.exit("REFUSING: :8700 is the live tenant.")
-HOME = pathlib.Path("/opt/testco/hermes"); OUTBOX = HOME / "outbox" / "captured_mail.jsonl"
+HOME = pathlib.Path(os.environ.get("VERIFY_SANDBOX_HERMES", "/tmp/claude-0/-root/tasks-sandbox/hermes")); OUTBOX = HOME / "outbox" / "captured_mail.jsonl"
+if not OUTBOX.is_file(): sys.exit(f"REFUSING: no sandbox outbox at {OUTBOX} (run docs/tasks/tasks_sandbox.sh start)")
 SCR = pathlib.Path("/tmp/claude-0/-root/5856f8be-0b4c-4374-9aeb-3d70bf132d08/scratchpad/outbox"); SCR.mkdir(parents=True, exist_ok=True)
-PINS = json.loads(pathlib.Path("/opt/testco/SEEDED_PINS.json").read_text())
+ACCOUNTS = os.environ.get("VERIFY_HTTP_ACCOUNTS_DB") or str(HOME.parent / "accounts.db")
 ok = []
 def ck(name, cond, extra=""):
     ok.append(bool(cond)); print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" — {extra}" if (extra and (not cond or args.verbose)) else ""))
@@ -29,9 +35,13 @@ def call(path, jar=None, method="GET", body=None):
     return int(code or 0), data
 def login(who):
     jar = str(SCR / f"{who}.jar"); pathlib.Path(jar).unlink(missing_ok=True)
-    body = {"passphrase": passphrase()} if who == "operator" else {"person_key": who, "pin": PINS[who]}
-    code, d = call("/api/login", jar, "POST", body)
-    if not d.get("ok"): sys.exit(f"login {who} failed {code} {d}")
+    if who == "operator":
+        code, d = call("/api/login", jar, "POST", {"passphrase": passphrase()})
+        if not d.get("ok"): sys.exit(f"login {who} failed {code} {d}")
+        return jar
+    try: signed = sm.curl_signin(BASE, jar, sm.email_of(who, db=ACCOUNTS))
+    except sm.SignInError as exc: sys.exit(f"sign-in as {who} failed: {exc}")
+    if not signed: sys.exit(f"sign-in as {who} failed (is the sandbox's Google mock on, and has {who} a sign-in address?)")
     return jar
 
 print("\n=== roles ===")

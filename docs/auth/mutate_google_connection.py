@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import sys; sys.exit("RETIRED 2026-10-13: testco is retired (docs/platform/decisions.md); this script needs its running services or tree.")  # noqa: E702
 """Companion mutate for slice 4. Corrupt the stored cipher, then prove the
 read path fails LOUDLY (raised error + counter), not as silent None.
 
@@ -171,7 +172,7 @@ for _line in _dropin.read_text().splitlines():
         break
 if not _loaded:
     sys.exit("REFUSING: APP_GOOGLE_TOKEN_KEY missing from drop-in (presence only)")
-sys.path.insert(0, "/root/jarvis-app")
+sys.path.insert(0, os.environ.get("VERIFY_APP_ROOT") or str(pathlib.Path(__file__).resolve().parents[2]))
 from app import google_connection  # noqa: E402
 
 raised = None

@@ -1,0 +1,236 @@
+# appreview: the App Store review demo tenant. Every person and record in it
+# is invented; nothing here is a real team's.
+#
+# It exists so an App Review reviewer can sign in to the iPhone app and find a
+# team, channels, leads and tasks. Stamp it and fill it: ios/APP_STORE.md,
+# "Demo tenant".
+#
+# How the reviewer signs in: with Google, as appreview@34dev.com. That is the
+# one real address in this file: a Google Workspace user a person at 34 DEV
+# makes. Its password goes in App Store Connect's sign-in fields and nowhere
+# else: not here, not in the repository, not on the host. There is no PIN.
+#   signin: google         the public address takes Google and Apple sign-in
+#                          only.
+#   oauth_front            Google answers the front door (join.yamin.io), which
+#                          hands the browser back here by slug. The front door
+#                          needs a route for this tenant: ios/APP_STORE.md.
+#   apple_signin           the iPhone app's Sign in with Apple button (App
+#                          Review guideline 4.8: it sits beside Google). An
+#                          Apple Account signs in once it is linked to a
+#                          person, which that person does in Settings after
+#                          signing in with Google. A new Apple Account that
+#                          nobody linked is refused, and the app says so.
+#                          Signing in needs only bundle_ids. Once the Sign in
+#                          with Apple key (.p8) is on the host, add team_id,
+#                          key_id and key_file beside bundle_ids: the key is
+#                          what lets the server revoke a removed link at Apple.
+#   operator_access: host  the operator passphrase is not offered or accepted
+#                          from the public address. On the host it still works
+#                          (http://127.0.0.1:8830).
+# docs/mobile/verify_demo_signin.py checks all of it on a stamped tenant.
+#
+# Every other address ends in .invalid, like every other placeholder address
+# under docs/tenants. That top-level domain is reserved (RFC 2606): mail to it
+# is never delivered. Do not use .example here: a blocked or live tenant's
+# start-up check (scripts/templates/preflight.sh) refuses to start with
+# .example anywhere in its config, because on a real tenant that is a leftover
+# from a test stamp. docs/mobile/verify_demo_preflight.py runs that check on
+# this file. scripts/seed_demo_tenant.py refuses any other real address.
+#   preflight_person_addresses  the same start-up check refuses a prior
+#                          tenant's name (34dev is one) anywhere in the config.
+#                          The reviewer's address is the one place it is meant
+#                          to be, so the check is told to skip exactly that
+#                          address. The name anywhere else still stops it.
+#
+# writes_posture is blocked and no mailbox is connected: this tenant cannot
+# send mail or write a calendar, so nothing is ever sent to the reviewer's
+# address either. Leave it that way.
+#
+# app_origin_sha is the commit the tenant's app tree is cloned at. It must have
+# scripts/seed_demo_tenant.py and this file's people; verify_demo_seed.py
+# checks that. public_origin is the address a reviewer types; a person makes
+# its route.
+# Discord ids are fixture values; no guild is connected.
+slug: appreview
+display_name: Maple Street Realty (Demo)
+business_description: an invented brokerage shown to App Store reviewers; all of its data is fake
+timezone: America/Chicago
+assistant_address: maple@maplestreet.invalid
+agent_display_name: Maple
+mailbox_strategy: dedicated_account
+ports:
+  app: 8830
+  gateway: 8832
+  hooks: 18830
+public_origin: https://appreview.yamin.io
+signin: google
+oauth_front: https://join.yamin.io
+apple_signin:
+  bundle_ids:
+  - com.34dev.jarvis
+operator_access: host
+preflight_person_addresses:
+- appreview@34dev.com
+sheet_id: ''
+boundary_domains:
+- maplestreet.invalid
+outbound_suffix_policy: production
+skill_loadout: base
+skill_loadout_optional: []
+skills_origin_sha: b8c2d1f164b6e2fd97f4dc6347b2ad4230c3388e
+app_origin_sha: 1f47d9e22b571c8ae840b044c7435e096663a437
+curator_packs: omit
+writes_posture: blocked
+agent_model: claude-sonnet-5-5
+background_model: claude-haiku-5-5
+venv: platform
+isolation: two_user
+sentinel_mode: shadow
+backup:
+  destination: /root/backups/appreview
+  keep_daily: 3
+digest:
+  times_local:
+  - 05:00
+  - '15:00'
+  default_assignee: ''
+sweeps:
+  stale_email_hours: 24
+  email_grace_days: 2
+  task_quiet_hours: 24
+  task_escalate_after: 3
+  lead_quiet_days: 3
+  hot_lead_quiet_days: 1
+  lead_nudge_backoff_days: 3
+  min_interval_minutes: 30
+schedule:
+  digest_tick_seconds: 300
+  sweep_tick_seconds: 1800
+  metrics_calendar: '*-*-* 08:30:00'
+  digest_on_boot_sec: 120
+  sweep_on_boot_sec:
+  - 180
+  - 240
+  - 300
+  digest_accuracy_sec: 30
+  sweep_accuracy_sec: 60
+  metrics_accuracy: 5m
+email_router:
+  lookback_days: 7
+  recording_subject_prefix: 'PLAUD:'
+  deal_channel_prefix: deals-
+email_monitor:
+  lookback_days: 14
+gmail_push_trigger:
+  webhook_port: 18830
+  mailbox: ''
+  gcp_project: ''
+  pubsub_topic: ''
+  pubsub_subscription: ''
+  tunnel_hostname: ''
+cost_guard:
+  spend_warn_usd: 5
+  spend_pause_usd: 10
+leads:
+  source: store
+  export_enabled: false
+  export_sheet_id: ''
+tasks:
+  source: store
+lead_reply:
+  sheet_id: ''
+  exclude_tabs:
+  - SEND LOG
+  - OLD LEADS
+google_calendar:
+  default_calendar_id: ''
+email_to_calendar:
+  calendar_id: ''
+  always_attendee: ''
+meeting_briefing:
+  owner_person: ''
+owner_email_voice:
+  voice_corpus_path: ''
+channels:
+  categories:
+  - Team
+  - Deals
+feed:
+  team_destinations:
+  - ops
+  - deals
+safety:
+  outbound_recipient_suffix: []
+  allow_writes: false
+gateway:
+  base_url: http://127.0.0.1:8832
+paths:
+  app_root: /opt/appreview/jarvis-app
+platform:
+  primary: discord
+  discord:
+    guild_id: '888555666777444555'
+people:
+  owner:
+    name: Morgan Ellis
+    display_name: Morgan
+    title: broker (demo)
+    roles:
+    - owner
+    - internal
+    email:
+    - morgan@maplestreet.invalid
+    platform_ids:
+      discord:
+      - '888555666777444999'
+  riley:
+    name: Riley Okafor
+    display_name: Riley
+    title: transaction coordinator (demo)
+    roles:
+    - internal
+    - admin
+    email:
+    - riley@maplestreet.invalid
+    platform_ids:
+      discord: []
+  sam:
+    name: Sam Whitaker
+    display_name: Sam
+    title: agent (demo)
+    roles:
+    - internal
+    email:
+    - sam@maplestreet.invalid
+    platform_ids:
+      discord: []
+  reviewer:
+    name: Alex Reviewer
+    display_name: Alex
+    title: agent (App Review login)
+    roles:
+    - internal
+    email:
+    - appreview@34dev.com
+    platform_ids:
+      discord: []
+  assistant:
+    name: Maple
+    display_name: Maple
+    title: assistant
+    roles:
+    - assistant
+    email:
+    - maple@maplestreet.invalid
+    platform_ids:
+      discord: []
+destinations:
+  ops:
+    name: ops
+    discord: '888555666777444001'
+  tasks:
+    name: tasks
+    discord: '888555666777444002'
+  assistant:
+    name: assistant
+    discord: '888555666777444003'

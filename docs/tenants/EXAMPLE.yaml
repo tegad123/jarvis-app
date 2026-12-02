@@ -23,6 +23,10 @@ ports:
   hooks: 18792
 
 public_origin: https://acmerealty.app.yamin.io   # feeds APP_PUBLIC_ORIGIN; not runtime.json
+# Optional, each absent by default (scripts/provision_tenant.py, signin_lines):
+#   signin: google           the public side signs in with Google only
+#   google: off              no Google on this tenant: not offered, nothing to connect
+#   operator_access: host    the operator passphrase works on the host only
 
 sheet_id: ""                          # real; empty allowed until wired
 
@@ -37,7 +41,15 @@ skills_origin_sha: 15ea39dcc0499f3fc9cb792411e9234f394d8785
 curator_packs: omit                   # omit | defaults
 
 writes_posture: blocked               # blocked | captured | live
-venv: shared                          # shared | per-tenant (per-tenant is human-yes)
+agent_model: claude-sonnet-5-5        # per tenant; provisional until the bake-off (decisions.md, open question 2)
+background_model: claude-haiku-5-5    # background parsing and extraction jobs
+switches:                             # each piece on or off; off fails closed (decisions.md)
+  broker: "on"
+  sentinel: "on"
+  model_proxy: "on"
+venv: platform                        # shared | platform | per-tenant (per-tenant is human-yes)
+isolation: two_user                   # two_user | none (none: captured loopback scratch only)
+sentinel_mode: shadow                 # shadow | enforce (two_user only; shadow logs every Google write, runs none)
 
 # Digest / sweep / schedule knobs (also stamped into runtime.json).
 digest:

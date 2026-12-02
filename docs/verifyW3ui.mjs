@@ -1,3 +1,4 @@
+console.error("RETIRED 2026-11-28: PIN sign-in was removed (docs/accounts/PIN_COLUMNS_MIGRATION.md), and this script types seeded PINs into the old sign-in screen. The sign-in screen is now proven by docs/frontend/verify_signin_methods.mjs and docs/frontend/verify_mono_ui.mjs."); process.exit(2)
 import { chromium } from 'playwright'
 import { readFileSync, mkdirSync } from 'node:fs'
 const SP = '/tmp/claude-0/-root/84fc1bc9-4f40-4eb5-bd70-60f6beaacf1a/scratchpad'

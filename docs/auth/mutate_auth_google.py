@@ -2,9 +2,11 @@
 """Companion mutate for slice 3. If this cannot fail the Google path, verify is a false green.
 
 Remap dana's accounts.email; mock Google login as dana@testco.example.com MUST
-fail; PIN login MUST still pass; restore the address after.
+fail (back to sign-in, no session); mock Google login as the remapped address
+MUST sign dana in, which proves the address on the account row is what decides;
+restore the address after.
 
-Against http://127.0.0.1:8710 only. Never :8700.
+Against http://127.0.0.1:8711 only. Never :8700.
 """
 import json
 import os
@@ -13,16 +15,16 @@ import subprocess
 import sys
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
-BASE = os.environ.get("AUTH_BASE", "http://127.0.0.1:8710").rstrip("/")
+BASE = os.environ.get("AUTH_BASE", "http://127.0.0.1:8711").rstrip("/")
 if BASE.endswith(":8700"):
     sys.exit("REFUSING: :8700 is the live tenant.")
 
-HOME = pathlib.Path("/opt/testco/hermes")
-ACCOUNTS = HOME / "state" / "jarvis_accounts.db"
-PINS_PATH = pathlib.Path("/opt/testco/SEEDED_PINS.json")
+# The running sandbox's own copies (docs/tasks/tasks_sandbox.sh), never the frozen fixture.
+SB = pathlib.Path(os.environ.get("TASKS_SANDBOX", "/tmp/claude-0/-root/tasks-sandbox"))
+HOME = SB / "hermes"
+ACCOUNTS = SB / "accounts.db"
 SCR = pathlib.Path("/tmp/mutate-auth-google")
 SCR.mkdir(parents=True, exist_ok=True)
-GENERIC = "That PIN is not right."
 REAL = "dana@testco.example.com"
 OTHER = "remap-dana@testco.example.com"
 
@@ -32,13 +34,6 @@ ok = []
 def ck(name, cond, extra=""):
     ok.append(bool(cond))
     print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" — {extra}" if extra else ""))
-
-
-def pins():
-    raw = json.loads(PINS_PATH.read_text())
-    if raw and isinstance(next(iter(raw.values())), dict):
-        return {k: v.get("pin") for k, v in raw.items()}
-    return raw
 
 
 def curl(path, jar=None, method="GET", body=None):
@@ -106,14 +101,14 @@ def mock_google(email, jar):
 os.environ.setdefault("HERMES_HOME", str(HOME))
 os.environ.setdefault("JARVIS_ACCOUNTS_DB", str(ACCOUNTS))
 os.environ.setdefault("JARVIS_SKILLS_ROOT",
-                      "/opt/testco/skills/openclaw-imports")
+                      "/opt/jarvis-verify-fixture/skills/openclaw-imports")
 os.environ.setdefault("JARVIS_IDENTITY_CONFIG",
-                      "/opt/testco/skills/openclaw-imports/_shared/identity.json")
-sys.path.insert(0, "/root/jarvis-app")
+                      "/opt/jarvis-verify-fixture/skills/openclaw-imports/_shared/identity.json")
+sys.path.insert(0, os.environ.get("VERIFY_APP_ROOT") or str(pathlib.Path(__file__).resolve().parents[2]))
 from app import accounts  # noqa: E402
 
 original = (accounts.get("dana") or {}).get("email")
-ck("dana currently has a login email", bool(original), "no email on dana")
+ck("dana currently has a login email", bool(original), "set" if original else "no email on dana")
 
 restored = False
 try:
@@ -124,19 +119,22 @@ try:
 
     jar_g = str(SCR / "google.jar")
     code, d, heads = mock_google(REAL, jar_g)
-    google_failed = code in (400, 401) and not cookie_set(heads, "jarvis_session")
+    sess_code, _, _ = curl("/api/session", jar_g)
+    google_failed = (code == 302 and "signin=failed" in location(heads)
+                     and not cookie_set(heads, "jarvis_session") and sess_code == 401)
     ck("mock Google login as the REAL address now fails",
-       google_failed, f"HTTP {code} {d}")
+       google_failed, f"HTTP {code} {location(heads)} session={sess_code}")
     if not google_failed:
         print("  FALSE GREEN: Google path still succeeded after remap — verify is untested")
 
-    PINS = pins()
-    jar_p = str(SCR / "pin.jar")
-    pathlib.Path(jar_p).unlink(missing_ok=True)
-    code, d, _ = curl("/api/login", jar_p, "POST",
-                      {"person_key": "dana", "pin": PINS["dana"]})
-    ck("PIN login still passes after the remap",
-       code == 200 and d.get("person_key") == "dana", f"HTTP {code}")
+    jar_o = str(SCR / "google-remapped.jar")
+    code, d, heads = mock_google(OTHER, jar_o)
+    sess_code, sess, _ = curl("/api/session", jar_o)
+    ck("mock Google login as the remapped address signs dana in",
+       code == 302 and "signin=failed" not in location(heads)
+       and cookie_set(heads, "jarvis_session")
+       and sess_code == 200 and isinstance(sess, dict) and sess.get("person_key") == "dana",
+       f"HTTP {code} session={sess_code}")
 finally:
     accounts.set_email("dana", original or REAL)
     restored = (accounts.get("dana") or {}).get("email") == (original or REAL)

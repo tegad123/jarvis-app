@@ -10,9 +10,11 @@ value when a row can be read instead.
 
 Runs inside the docs/tasks/env.py box: every store, the feed and sweeps.db
 live under BOX; the live tenant and testco's real state are never touched.
-The role check hits the running testco app on :8710.
+The role check hits the verify sandbox (docs/tasks/tasks_sandbox.sh) on :8711;
+people sign in there through its Google mock (docs/signin_mock.py), the
+operator with VERIFY_OPERATOR_PASSPHRASE.
 
-Run:  /root/jarvis-app/.venv/bin/python docs/metrics/verify_metrics.py [-v] [--no-live]
+Run:  /opt/jarvis/venv/bin/python docs/metrics/verify_metrics.py [-v] [--no-live]
 """
 
 import json
@@ -28,10 +30,17 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tasks"))
 import env  # noqa: E402
+# docs/ holds folders named like modules (metrics, leads, tasks, sweeps), and
+# this suite imports app and skill code in-process: docs/ comes off the path
+# again so none of them can answer an import.
+_DOCS = str(pathlib.Path(__file__).resolve().parents[1])
+sys.path.insert(0, _DOCS)
+import signin_mock as sm  # noqa: E402
+sys.path.remove(_DOCS)
 
 env.apply()
 os.environ["HERMES_HOME"] = str(env.BOX)          # sweeps.db and the outbox live under the home
-os.environ["JARVIS_SHEET_FIXTURE"] = "/opt/testco/fixtures/sheet_fixture.json"
+os.environ["JARVIS_SHEET_FIXTURE"] = "/opt/jarvis-verify-fixture/fixtures/sheet_fixture.json"
 BOX = env.BOX
 for name in ("tasks.db", "threads.db", "leads.db", "feed.jsonl", "approvals.jsonl"):
     (BOX / name).unlink(missing_ok=True)
@@ -40,10 +49,12 @@ shutil.rmtree(BOX / "outbox", ignore_errors=True)
 
 VERBOSE = "-v" in sys.argv
 LIVE = "--no-live" not in sys.argv
-PYBIN = "/root/jarvis-app/.venv/bin/python"
-SK = pathlib.Path("/opt/testco/skills/openclaw-imports")
-FIXTURES = pathlib.Path("/opt/testco/fixtures")
-BASE = "http://127.0.0.1:8710"
+PYBIN = "/opt/jarvis/venv/bin/python"
+SK = env.SKILLS_CODE
+FIXTURES = pathlib.Path("/opt/jarvis-verify-fixture/fixtures")
+BASE = os.environ.get("VERIFY_BASE", "http://127.0.0.1:8711").rstrip("/")
+if BASE.endswith(":8700"):
+    sys.exit("REFUSING: :8700 is the live tenant.")
 
 ok = []
 skipped = []
@@ -142,7 +153,7 @@ from email import policy
 from email import message_from_binary_file
 scratch = pathlib.Path(tempfile.mkdtemp(prefix="metrics-ss-"))
 rt = scratch / "runtime.json"; idn = scratch / "identity.json"
-shutil.copy(SK / "_shared" / "runtime.json", rt); shutil.copy(SK / "_shared" / "identity.json", idn)
+shutil.copy(os.environ["JARVIS_RUNTIME_CONFIG"], rt); shutil.copy(env.TESTCO_SKILLS / "_shared" / "identity.json", idn)
 cfg = json.loads(rt.read_text()); cfg["skills"].setdefault("showingsmart-autoreply", {})["standing_authorization"] = True
 rt.write_text(json.dumps(cfg))
 ss_env = dict(os.environ, JARVIS_RUNTIME_CONFIG=str(rt), JARVIS_IDENTITY_CONFIG=str(idn))
@@ -271,7 +282,7 @@ down = pathlib.Path(tempfile.mkdtemp(prefix="metrics-down-"))
 blocker = down / "threads.db"; blocker.mkdir()   # a DIRECTORY where the db file must be → sqlite cannot open
 code = r'''
 import os, sys, json
-sys.path.insert(0, "/root/jarvis-app"); sys.path.insert(0, "/opt/testco/skills/openclaw-imports/_shared")
+sys.path.insert(0, os.environ["JARVIS_APP_ROOT"]); sys.path.insert(0, os.path.join(os.environ["JARVIS_SKILLS_ROOT"], "_shared"))
 from app import tasks_store
 t = tasks_store.create("Verify while metrics down", created_by="dana", deadline="2030-01-01")
 tasks_store.set_status(t["task_id"], "done", by="dana")
@@ -342,7 +353,9 @@ ck("the whole summary carries no address and no lead/task name",
    "@" not in json.dumps(s) and "Verify" not in json.dumps(s))
 
 # The gate itself, in-process: the live check below sees the RUNNING copy of
-# the app, which a mutation of this tree cannot reach.
+# the app, which a mutation of this tree cannot reach. Importing main runs
+# its boot checks; this box has no platform database, so Sentinel is off.
+os.environ["JARVIS_SWITCH_SENTINEL"] = "off"
 from app import main as app_main  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 def gate(sess):
@@ -355,12 +368,8 @@ ck("gate in-process: owner 200 · admin 200 · operator 200 · member 403",
     (("owner", "dana"), ("admin", "priya"), ("operator", None), ("member", "omar"))] == [200, 200, 200, 403])
 
 if LIVE:
-    PINS = json.loads(pathlib.Path("/opt/testco/SEEDED_PINS.json").read_text())
-    if isinstance(next(iter(PINS.values())), dict):
-        PINS = {k: v.get("pin") for k, v in PINS.items()}
-    passphrase = next((l.split("=", 1)[1].strip().strip('"').strip("'") for l in
-                       pathlib.Path("/opt/testco/hermes/.env").read_text().splitlines()
-                       if l.strip().startswith("APP_PASSPHRASE=")), "")
+    passphrase = os.environ.get("VERIFY_OPERATOR_PASSPHRASE", "")
+    ck("live: VERIFY_OPERATOR_PASSPHRASE is set (value never printed)", bool(passphrase))
     jars = pathlib.Path(tempfile.mkdtemp(prefix="metrics-jars-"))
     def call(path, method="GET", body=None, jar=None):
         cmd = ["curl", "-s", "-o", str(jars / "body"), "-w", "%{http_code}", "-X", method, BASE + path]
@@ -372,9 +381,14 @@ if LIVE:
         return int(code or 0), data
     def login(who):
         jar = str(jars / f"{who}.jar")
-        body = {"passphrase": passphrase} if who == "operator" else {"person_key": who, "pin": PINS[who]}
-        code, d = call("/api/login", "POST", body, jar)
-        return jar if d.get("ok") else None
+        if who == "operator":
+            code, d = call("/api/login", "POST", {"passphrase": passphrase}, jar)
+            return jar if d.get("ok") else None
+        try:
+            return jar if sm.curl_signin_as(BASE, jar, who) else None
+        except sm.SignInError as exc:
+            print(f"  sign-in as {who} refused: {exc}")
+            return None
     code, _ = call("/api/health/summary")
     ck("live: unauthenticated → 401", code == 401, str(code))
     expect = {"dana": 200, "priya": 200, "omar": 403, "operator": 200}

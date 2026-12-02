@@ -31,7 +31,11 @@ skills_origin_sha: 15ea39dcc0499f3fc9cb792411e9234f394d8785
 curator_packs: omit
 
 writes_posture: blocked
-venv: shared
+agent_model: claude-sonnet-5-5  # per tenant; provisional until the bake-off (decisions.md, open question 2)
+background_model: claude-haiku-5-5  # background parsing and extraction jobs
+venv: platform
+isolation: two_user
+sentinel_mode: shadow
 
 backup:
   destination: /root/backups/clientzero
@@ -117,7 +121,7 @@ people:
     name: Owner
     display_name: Owner
     title: owner
-    roles: ["owner"]
+    roles: ["owner", "internal"]
     email: ["owner@cz.local"]
     platform_ids:
       discord: ["999111222333444999"]

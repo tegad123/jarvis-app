@@ -18,22 +18,37 @@
 import type {
   Approval,
   ApprovalsResponse,
+  BrowserInput,
+  BrowserScreen,
+  BrowserStatus,
+  ChannelSettings,
   ChatHistoryResponse,
   ChatStreamEvent,
   FeedResponse,
   FeedSummary,
   GoogleConnectionStatus,
+  InboxResponse,
   HealthResponse,
+  JarvisReplies,
+  LeadDetailResponse,
+  LeadImportPreview,
+  LeadTouchKind,
   LeadsError,
   LeadsResponse,
   Task,
   TasksResponse,
   LoginResponse,
+  MacStatus,
   SessionResponse,
   Attachment,
+  Category,
+  Feature,
+  TeamPerson,
+  TeamResponse,
   Thread,
   ThreadMember,
   ThreadsResponse,
+  WebsiteLogin,
 } from './types'
 import { DIRECT_THREAD } from './types'
 
@@ -132,29 +147,33 @@ async function requestOk<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 /* ------------------------------------------------------------------ session */
 
-/** Sign-in roster for the picker. Unauthenticated by design. */
+/** A person on the team: a name and a title, no address and no role. */
 export interface Person { person_key: string; name: string; title?: string }
 
-export async function getPeople(): Promise<Person[]> {
-  try {
-    const { ok, body } = await request<{ people: Person[] }>('/api/people')
-    return ok && body ? body.people : []
-  } catch {
-    // A roster we cannot read is not fatal — the operator break-glass field
-    // still works, which is the whole point of keeping it.
-    return []
-  }
+/** People sign in with Google, or with Apple in the iPhone app. `passphrase`
+ *  is operator access. */
+export interface AuthMethods {
+  passphrase: boolean
+  google: boolean
+  apple?: boolean
 }
 
-/** Per-person sign-in. `person_key` empty means the break-glass passphrase. */
-export async function login(
-  secret: string,
-  personKey?: string,
-): Promise<LoginResponse> {
-  const payload = personKey ? { person_key: personKey, pin: secret } : { passphrase: secret }
+/** What this address offers. The server refuses the rest in /api/login. */
+export async function getAuthMethods(): Promise<AuthMethods> {
+  try {
+    const { ok, body } = await request<AuthMethods>('/api/auth/methods')
+    if (ok && body) return body
+  } catch {
+    // An older server has no such route; it offers both.
+  }
+  return { passphrase: true, google: true }
+}
+
+/** Operator access: the break-glass passphrase. A person signs in with Google. */
+export async function login(passphrase: string): Promise<LoginResponse> {
   const { ok, status, body } = await request<LoginResponse>('/api/login', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ passphrase }),
   })
   if (ok && body) return body
 
@@ -193,6 +212,59 @@ export function getGoogleConnection(): Promise<GoogleConnectionStatus> {
 
 export function disconnectGoogleConnection(): Promise<{ ok: boolean; status: string }> {
   return requestOk('/api/google/connection/disconnect', { method: 'POST' })
+}
+
+/* ------------------------------------------------------------------ browser */
+
+export function getBrowserStatus(): Promise<BrowserStatus> {
+  return requestOk<BrowserStatus>('/api/browser/status')
+}
+
+export function getBrowserScreen(): Promise<BrowserScreen> {
+  return requestOk<BrowserScreen>('/api/browser/screen')
+}
+
+export function setBrowserTakeover(on: boolean): Promise<{ taken_over: boolean }> {
+  return requestOk('/api/browser/takeover', { method: 'POST', body: JSON.stringify({ on }) })
+}
+
+export function browserInput(input: BrowserInput): Promise<{ ok: boolean; url?: string; error?: string }> {
+  return requestOk('/api/browser/input', { method: 'POST', body: JSON.stringify(input) })
+}
+
+export function closeBrowser(): Promise<{ running: boolean }> {
+  return requestOk('/api/browser/close', { method: 'POST' })
+}
+
+export function getWebsiteLogins(): Promise<{ logins: WebsiteLogin[] }> {
+  return requestOk('/api/browser/logins')
+}
+
+export function saveWebsiteLogin(site: string, username: string, password: string): Promise<{ site: string }> {
+  return requestOk('/api/browser/logins', {
+    method: 'POST',
+    body: JSON.stringify({ site, username, password }),
+  })
+}
+
+export function deleteWebsiteLogin(site: string): Promise<{ ok: boolean }> {
+  return requestOk(`/api/browser/logins/${encodeURIComponent(site)}`, { method: 'DELETE' })
+}
+
+export function getMacStatus(): Promise<MacStatus> {
+  return requestOk('/api/imessage/status')
+}
+
+export function newMacCode(): Promise<{ code: string; expires_at: string }> {
+  return requestOk('/api/imessage/pair', { method: 'POST' })
+}
+
+export function sendReplyReminder(): Promise<{ sent: boolean; waiting: number }> {
+  return requestOk('/api/imessage/reminder/email', { method: 'POST' })
+}
+
+export function disconnectMac(deviceId: string): Promise<{ ok: boolean }> {
+  return requestOk(`/api/imessage/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' })
 }
 
 /* --------------------------------------------------------------------- feed */
@@ -265,6 +337,8 @@ export interface LeadInput {
   temperature?: string
   follow_up?: string
   next_touch_at?: string
+  /** Owner or admin only; the API refuses it from a member. */
+  owner_person?: string
 }
 
 export function createLead(input: LeadInput): Promise<{ ok: boolean }> {
@@ -280,6 +354,54 @@ export function patchLead(id: string, input: LeadInput): Promise<{ ok: boolean }
 
 export function archiveLead(id: string): Promise<{ ok: boolean }> {
   return requestOk('/api/leads/' + encodeURIComponent(id) + '/archive', { method: 'POST' })
+}
+
+/** The import's refusals ("upload a .csv instead") come back as words to show. */
+export type LeadImportResult<T> = { ok: true; data: T } | { ok: false; error: string; detail: string }
+
+export async function previewLeadImport(file: File): Promise<LeadImportResult<LeadImportPreview>> {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  let res: Response
+  try {
+    res = await fetch('/api/leads/import/preview', { method: 'POST', credentials: 'include', body: form })
+  } catch {
+    throw new ApiError('Upload failed — could not reach Jarvis.', 0)
+  }
+  if (res.status === 401) throw new Unauthorized()
+  const body = await res.json().catch(() => null)
+  if (res.ok && body) return { ok: true, data: body as LeadImportPreview }
+  return { ok: false, error: body?.error ?? 'failed', detail: detailOf(body) ?? 'That file could not be read.' }
+}
+
+export async function runLeadImport(
+  token: string,
+  agents: Record<string, string | null>,
+): Promise<LeadImportResult<{ created: number; updated: number; collisions: number }>> {
+  const { ok, body } = await request<{ created: number; updated: number; collisions: number; error?: string }>(
+    '/api/leads/import/run',
+    { method: 'POST', body: JSON.stringify({ token, agents }) },
+  )
+  if (ok && body) return { ok: true, data: body }
+  return { ok: false, error: body?.error ?? 'failed', detail: detailOf(body) ?? 'The import did not run.' }
+}
+
+export function getLead(id: string): Promise<LeadDetailResponse> {
+  return requestOk('/api/leads/' + encodeURIComponent(id))
+}
+
+export interface LeadTouchInput {
+  kind: LeadTouchKind
+  note?: string
+  reached?: boolean
+  next_touch_at?: string
+}
+
+export function logLeadTouch(id: string, input: LeadTouchInput): Promise<{ ok: boolean }> {
+  return requestOk('/api/leads/' + encodeURIComponent(id) + '/touches', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
 }
 
 /* ------------------------------------------------------------------- health */
@@ -347,6 +469,11 @@ export function getApprovals(): Promise<ApprovalsResponse> {
   return requestOk<ApprovalsResponse>('/api/approvals')
 }
 
+/** Jarvis's own inbox. Owner and admin only; the server refuses everyone else. */
+export function getInbox(): Promise<InboxResponse> {
+  return requestOk<InboxResponse>('/api/inbox')
+}
+
 /** Records a decision. 409 means someone already resolved it. */
 export async function decideApproval(
   id: string,
@@ -396,13 +523,74 @@ export function getThreads(includeArchived = false): Promise<ThreadsResponse> {
   )
 }
 
-export async function createThread(name: string): Promise<Thread> {
+export async function createThread(name: string, categoryId: string | null = null): Promise<Thread> {
   const { ok, status, body } = await request<{ ok: boolean; thread: Thread }>(
     '/api/threads',
-    { method: 'POST', body: JSON.stringify({ name }) },
+    { method: 'POST', body: JSON.stringify({ name, category_id: categoryId }) },
   )
   if (ok && body?.thread) return body.thread
   throw new ApiError(detailOf(body) ?? 'Could not create that channel.', status)
+}
+
+export async function setThreadCategory(id: string, categoryId: string | null): Promise<Thread> {
+  const { ok, status, body } = await request<{ ok: boolean; thread: Thread }>(
+    `/api/threads/${encodeURIComponent(id)}/category`,
+    { method: 'PUT', body: JSON.stringify({ category_id: categoryId }) },
+  )
+  if (ok && body?.thread) return body.thread
+  throw new ApiError(detailOf(body) ?? 'Could not move that channel.', status)
+}
+
+/* ---------------------------------------------------------- categories */
+
+export async function createCategory(name: string): Promise<Category> {
+  const { ok, status, body } = await request<{ ok: boolean; category: Category }>('/api/categories', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  })
+  if (ok && body?.category) return body.category
+  throw new ApiError(detailOf(body) ?? 'Could not add that category.', status)
+}
+
+export async function updateCategory(id: string, patch: { name?: string; position?: number }): Promise<Category> {
+  const { ok, status, body } = await request<{ ok: boolean; category: Category }>(
+    `/api/categories/${encodeURIComponent(id)}`,
+    { method: 'PATCH', body: JSON.stringify(patch) },
+  )
+  if (ok && body?.category) return body.category
+  throw new ApiError(detailOf(body) ?? 'Could not change that category.', status)
+}
+
+export async function deleteCategory(id: string): Promise<void> {
+  const { ok, status, body } = await request(`/api/categories/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!ok) throw new ApiError(detailOf(body) ?? 'Could not remove that category.', status)
+}
+
+/* ------------------------------------------------------------------ team */
+
+export function getTeam(): Promise<TeamResponse> {
+  return requestOk<TeamResponse>('/api/team')
+}
+
+export async function invitePerson(input: { name: string; email: string; role: 'admin' | 'member' }): Promise<{ person: TeamPerson; emailed: boolean; email_error: string | null }> {
+  const { ok, status, body } = await request<{ ok: boolean; person: TeamPerson; emailed?: boolean; email_error?: string | null }>('/api/team/invite', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  if (ok && body?.person) return { person: body.person, emailed: body.emailed === true, email_error: body.email_error ?? null }
+  throw new ApiError(detailOf(body) ?? 'Could not invite them.', status)
+}
+
+export async function patchPerson(
+  key: string,
+  patch: { role?: 'admin' | 'member'; disabled?: boolean; features?: Partial<Record<Feature, boolean>> },
+): Promise<TeamPerson> {
+  const { ok, status, body } = await request<{ ok: boolean; person: TeamPerson }>(
+    `/api/team/${encodeURIComponent(key)}`,
+    { method: 'PATCH', body: JSON.stringify(patch) },
+  )
+  if (ok && body?.person) return body.person
+  throw new ApiError(detailOf(body) ?? 'That change did not save.', status)
 }
 
 export async function renameThread(id: string, name: string): Promise<Thread> {
@@ -572,10 +760,39 @@ export async function removeThreadMember(
 
 export function getChatHistory(
   threadId: string = DIRECT_THREAD,
+  after = 0,
 ): Promise<ChatHistoryResponse> {
   return requestOk<ChatHistoryResponse>(
-    `/api/chat/history?thread_id=${encodeURIComponent(threadId)}`,
+    `/api/chat/history?thread_id=${encodeURIComponent(threadId)}` + (after ? `&after=${after}` : ''),
   )
+}
+
+/** Moves this person's read position forward; the sidebar's dot goes out. */
+export function markThreadRead(threadId: string, lastId: number): Promise<{ ok: boolean; last_read_id: number | null }> {
+  return requestOk(`/api/threads/${encodeURIComponent(threadId)}/read`, {
+    method: 'POST',
+    body: JSON.stringify({ last_id: lastId }),
+  })
+}
+
+/** Everyone on the team, for a signed-in session (names in channels, the
+ *  members sheet, @mentions). It includes people invited by email who have
+ *  not signed in yet. */
+export async function getDirectory(): Promise<Person[]> {
+  return (await requestOk<{ people: Person[] }>('/api/team/directory')).people
+}
+
+export function getChannelSettings(): Promise<ChannelSettings> {
+  return requestOk<ChannelSettings>('/api/channels/settings')
+}
+
+export async function setChannelSettings(jarvisReplies: JarvisReplies): Promise<ChannelSettings> {
+  const { ok, status, body } = await request<ChannelSettings>('/api/channels/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ jarvis_replies: jarvisReplies }),
+  })
+  if (ok && body) return body
+  throw new ApiError(detailOf(body) ?? 'That setting did not save.', status)
 }
 
 export interface ChatHandlers {
@@ -586,6 +803,9 @@ export interface ChatHandlers {
   /** Something was deliberately withheld from the model. */
   onNotice?: (e: Extract<ChatStreamEvent, { type: 'notice' }>) => void
   onVerified?: (e: Extract<ChatStreamEvent, { type: 'verified' }>) => void
+  onAction?: (e: Extract<ChatStreamEvent, { type: 'action' }>) => void
+  onPosted?: (e: Extract<ChatStreamEvent, { type: 'posted' }>) => void
+  onSaved?: (e: Extract<ChatStreamEvent, { type: 'saved' }>) => void
 }
 
 /**
@@ -667,6 +887,15 @@ export async function streamChat(
         break
       case 'verified':
         handlers.onVerified?.(evt)
+        break
+      case 'action':
+        handlers.onAction?.(evt)
+        break
+      case 'posted':
+        handlers.onPosted?.(evt)
+        break
+      case 'saved':
+        handlers.onSaved?.(evt)
         break
     }
   }

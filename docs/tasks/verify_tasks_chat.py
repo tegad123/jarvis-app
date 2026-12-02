@@ -21,8 +21,12 @@ Neither section calls the extractor and declares victory: (a) asserts the row,
 is reported as SKIPPED, never as a pass, because "we did not check" and "it
 works" must never look the same in this output.
 
+In (a) the owner signs in through the sandbox's Google mock
+(docs/signin_mock.py), by the address on dana's account in the sandbox's
+accounts database.
+
 Usage:
-  python3 docs/tasks/verify_tasks_chat.py [--base http://127.0.0.1:8710] [--stub]
+  python3 docs/tasks/verify_tasks_chat.py [--base http://127.0.0.1:8711] [--stub]
 """
 
 import argparse
@@ -36,8 +40,10 @@ import sys
 import time
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--base", default=os.environ.get("TASKS_BASE", "http://127.0.0.1:8710"))
-ap.add_argument("--pins", default="/opt/testco/SEEDED_PINS.json")
+ap.add_argument("--base", default=os.environ.get("TASKS_BASE", "http://127.0.0.1:8711"))
+ap.add_argument("--accounts-db", default=None,
+                help="the sandbox's accounts database (default: VERIFY_HTTP_ACCOUNTS_DB, "
+                     "JARVIS_ACCOUNTS_DB, then the tasks sandbox's)")
 ap.add_argument("--stub", action="store_true", help="skip the real model round trip")
 ap.add_argument("--timeout", type=int, default=300)
 args = ap.parse_args()
@@ -45,6 +51,12 @@ args = ap.parse_args()
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import env  # noqa: E402
+# docs/ holds folders named like modules (tasks, leads, sweeps), and section (b)
+# imports app and skill code in-process: docs/ comes off the path again so
+# none of them can answer an import.
+sys.path.insert(0, str(HERE.parent))
+import signin_mock as sm  # noqa: E402
+sys.path.remove(str(HERE.parent))
 
 BASE = args.base.rstrip("/")
 if BASE.endswith(":8700"):
@@ -64,7 +76,7 @@ def skip(name, why):
 
 # ── (a) the real Ask round trip ──────────────────────────────────────────────
 print("── (a) THE REAL ASK ROUND TRIP (live gateway, real model) ─────")
-LIVE_TASKS = pathlib.Path("/opt/testco/hermes/state/jarvis_tasks.db")
+LIVE_TASKS = pathlib.Path("/opt/jarvis-verify-fixture/hermes/state/jarvis_tasks.db")
 # Unique per run so the skill cannot DUPLICATE-SKIP against seeded titles
 # (e.g. the Aug-26 Alderwood task). The street string is the matcher; it
 # lives in the Ask text. A hex run token in the message made the model
@@ -90,9 +102,6 @@ if args.stub:
          "--stub: the model round trip did NOT run, so nothing about chat "
          "creation was verified here")
 else:
-    PINS = json.loads(pathlib.Path(args.pins).read_text())
-    if isinstance(next(iter(PINS.values())), dict):
-        PINS = {k: v.get("pin") for k, v in PINS.items()}
     jar = "/tmp/tk-chat.jar"
     pathlib.Path(jar).unlink(missing_ok=True)
 
@@ -110,8 +119,14 @@ else:
         except Exception:
             return int(code or 0), text
 
-    code, d = call("/api/login", "POST", {"person_key": "dana", "pin": PINS["dana"]})
-    ck("signed in as the owner", code == 200 and d.get("ok"), f"HTTP {code}")
+    try:
+        sm.curl_signin(BASE, jar, sm.email_of("dana", db=args.accounts_db))
+    except sm.SignInError as exc:
+        print(f"  sign-in as dana refused: {exc}")
+    code, d = call("/api/session")
+    ck("signed in as the owner",
+       code == 200 and isinstance(d, dict) and d.get("person_key") == "dana" and d.get("role") == "owner",
+       f"HTTP {code}")
 
     def rows():
         if not LIVE_TASKS.exists():
@@ -135,7 +150,8 @@ else:
 
     if tid:
         started = time.time()
-        code, _ = call("/api/chat", "POST", {"thread_id": tid, "message": PHRASE}, raw=True)
+        # A team channel answers only when called (app/channels.py), as a person would call it.
+        code, _ = call("/api/chat", "POST", {"thread_id": tid, "message": f"@jarvis {PHRASE}"}, raw=True)
         ck("the message was accepted", code == 200, f"HTTP {code}")
         found = None
         while time.time() - started < args.timeout:
@@ -167,21 +183,28 @@ print(f"  box: {env.BOX}")
 
 from app import tasks_store, threads as threads_mod  # noqa: E402
 
-ADD = "/opt/testco/skills/openclaw-imports/task-manager/scripts/add_task.py"
-DONE = "/opt/testco/skills/openclaw-imports/task-manager/scripts/complete_task.py"
-LEGACY = pathlib.Path("/opt/testco/skills/openclaw-imports/task-manager/data/tasks.db")
+ADD = str(env.SKILLS_CODE / "task-manager" / "scripts" / "add_task.py")
+DONE = str(env.SKILLS_CODE / "task-manager" / "scripts" / "complete_task.py")
+LEGACY_DBS = sorted({env.TESTCO_SKILLS / "task-manager" / "data" / "tasks.db",
+                     env.SKILLS_CODE / "task-manager" / "data" / "tasks.db"})
 MSG_ID = "slack:C0TEST:1724700000.000100"
 TITLE = "Call the title company about 118 Alderwood"
 
 
 def legacy_count():
-    if not LEGACY.exists():
-        return 0
-    conn = sqlite3.connect(str(LEGACY))
-    try:
-        return conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-    finally:
-        conn.close()
+    total = 0
+    for db in LEGACY_DBS:
+        if not db.exists():
+            continue
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            # generate_digest.py's sqlite connect leaves an empty, table-less file
+            # behind; nothing has been written to it, so it holds zero legacy rows.
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():
+                total += conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        finally:
+            conn.close()
+    return total
 
 
 def run(script, *argv):
