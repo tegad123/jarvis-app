@@ -71,8 +71,8 @@ def connect_request() -> dict:
 def needs_google() -> None:
     r = connect_request()
     if r.get("shown"):
-        say = ("Google isn't connected yet, so you can't do this. Say that plainly and tell them the app is "
-               "showing a 'Connect your Google account' button below your reply. Do not write a link.")
+        say = ("Google isn't connected yet, so you can't do this. Say that plainly and tell them, once, to tap "
+               "the 'Connect your Google account' button the app is showing below your reply. Do not write a link.")
     elif r.get("why") == "not_allowed":
         say = "Their Google account isn't connected yet, and they can't connect it from here. Say so plainly."
     else:
@@ -557,7 +557,8 @@ def connect_google(a):
         return out(ok=True, say="Google is already connected.")
     if r.get("shown"):
         return out(ok=True, say="The app is showing a 'Connect your Google account' button below your reply. "
-                                "Tell them to tap it. Do not write a link.")
+                                "Tell them to tap it, once, in one short sentence; if you already said so, "
+                                "don't say it again. Do not write a link.")
     if r.get("why") == "not_allowed":
         return out(ok=False, say="Only the owner or an admin can connect Google. Say so plainly.")
     out(ok=False, say="I couldn't show the connect button just now; they can connect Google in Settings.")

@@ -28,7 +28,7 @@ from typing import Dict, List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import (  # noqa: E402
-    Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status,
+    Cookie, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, status,
 )
 from fastapi.responses import JSONResponse  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
@@ -416,9 +416,18 @@ def oauth_callback(request: Request, response: Response):
 def google_connect_start(
     request: Request,
     response: Response,
-    sess: dict = Depends(auth.current_session),
+    jarvis_session: Optional[str] = Cookie(default=None, alias=config.COOKIE_NAME),
+    authorization: Optional[str] = Header(default=None),
 ):
-    """The signed-in person's own Google (any role; never the operator)."""
+    """The signed-in person's own Google (any role; never the operator).
+
+    The phone app opens this address in the system browser, which carries no
+    session. With no session, Google's answer names the person instead
+    (google_oauth.start_connect_by_google)."""
+    try:
+        sess = auth.current_session(jarvis_session=jarvis_session, authorization=authorization)
+    except HTTPException:
+        return google_oauth.start_connect_by_google(request)
     auth.require_person(sess)
     return google_oauth.start_connect(request, response, sess, google_oauth.PURPOSE_CONNECT_PERSON)
 

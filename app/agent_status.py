@@ -194,9 +194,13 @@ def render(st: dict, name: str) -> str:
         lines.append("- Their own Google account: connected (their calendar and email).")
     else:
         state = "needs reconnecting" if st["google"] == "needs_reauth" else "not connected"
-        how = ("If they want help with their calendar or email, say Google isn't connected and offer to connect it: "
-               "call connect_google and the app shows its own button." if st["can_connect"]
-               else "Only the owner or an admin can connect it; say so if it comes up.")
+        if not st["can_connect"]:
+            how = "Only the owner or an admin can connect it; say so if it comes up."
+        else:
+            asks = ("If they ask to connect it, or ask for something that needs it," if st["needs_google"]
+                    else "If they ask to connect it,")
+            how = (f"{asks} call connect_google: the app shows its own button under your reply. Then tell them "
+                   "once, in one short sentence, to tap it. That is all they need to do to connect it.")
         lines.append(f"- Their own Google account: {state}. You cannot see or change their calendar or email. {how}")
     if st["mode"] == "practice":
         lines.append("- Mode: practice. Nothing reaches anyone or changes outside the app, and nothing is waiting "
@@ -230,7 +234,9 @@ def render(st: dict, name: str) -> str:
         lines.append("- Once Google is connected you could also: " + "; ".join(later) + ".")
     barred = [words[n] for n in st["owner_only"] if n in words]
     if barred:
-        lines.append("- Not for this person (someone with more access has to): " + "; ".join(barred) + ".")
+        lines.append("- Not available to this person under the team's permissions, whether or not Google is "
+                     "connected: " + "; ".join(barred) + ". Mention this only if they ask for one of these, "
+                     "and then in one sentence.")
     off = [words[n] for n in st.get("switched_off", []) if n in words]
     if off:
         lines.append("- Switched off for this person by an admin, so you cannot: " + "; ".join(off) +
