@@ -20,13 +20,15 @@ struct PhoneSettings: View {
     var body: some View {
         AskConsentSection()
         AppleLinkSection(link: $apple)
-        SignInClosureSection(confirm: confirm)
         if model.role == "owner" {
+            OwnerAccountSection()
             TeamDeletionSection(confirm: confirm)
+        } else if model.role == "member" || model.role == "admin" {
+            SelfDeletionSection(confirm: confirm)
         }
         SettingsSection(
             title: "This phone",
-            description: "The Jarvis this phone talks to. Using a different address signs you out here.",
+            description: "The Yamin this phone talks to. Using a different address signs you out here.",
             rows: [SettingsRow(id: "address", title: model.client.origin?.host ?? model.originText)],
             actions: {
                 JMButton("Use a different address") {
@@ -156,7 +158,7 @@ private struct AskConsentSection: View {
     var body: some View {
         let allowed = model.consent
         SettingsSection(
-            title: "Ask Jarvis on this phone",
+            title: "Ask Yamin on this phone",
             description: AIDisclosure.text,
             status: StatusCopy(tone: allowed ? .done : .neutral, label: allowed ? "Allowed" : "Not allowed"),
             actions: {
@@ -167,57 +169,118 @@ private struct AskConsentSection: View {
     }
 }
 
-/// Turns off the caller's own sign-in and records a deletion request. The
-/// server re-checks who is asking: a sign-in done at that moment, with
-/// Google or with the Apple Account linked to them.
-private struct SignInClosureSection: View {
+/// Shown to an owner instead of deleting only their account. The team
+/// deletion below is how their account goes. Transferring ownership is not
+/// a control in the app.
+private struct OwnerAccountSection: View {
+    var body: some View {
+        SettingsSection(
+            title: "Your account",
+            description: "You own this team, so this phone will not delete only your account. Delete the team below, which removes your account with it. To leave without closing the team, ownership has to move to someone else first. That transfer is not in the app: whoever runs the host promotes another owner. After you are no longer an owner, delete your account from this screen.")
+    }
+}
+
+/// Permanently deletes the signed-in person's own account and personal data.
+/// A member or an admin. The server re-checks who is asking: the typed
+/// phrase, then a sign-in done at that moment.
+private struct SelfDeletionSection: View {
     @EnvironmentObject private var model: AppModel
     var confirm: ConfirmChoices
 
+    @State private var impact: SelfDeletionImpact?
+    @State private var typed = ""
     @State private var busy = false
     @State private var error: String?
 
     var body: some View {
         SettingsSection(
-            title: "Your sign-in",
-            description: "This turns off your sign-in and records a deletion request. It does not delete leads, tasks, or messages, and it does not delete the team. The only owner cannot do this to themselves.",
+            title: "Delete your account",
+            description: "This permanently deletes your sign-in, the personal data this team stores for you, and the messages you wrote. Leads, tasks, and other people’s messages stay with the team. It does not delete the team.",
             error: error,
             content: {
-                ConfirmButtons(choices: confirm, purpose: .accountDeletion, disabled: busy) { way in
-                    Task { await close(with: way) }
+                if let impact {
+                    deletionLines(impact.removes, color: .jmFg)
+                    deletionLines(impact.notRemoved, color: .jmFgSecondary)
+                    Text("Type \(impact.phrase) to confirm. There is no one-tap delete.")
+                        .jmText(.bodySm)
+                        .foregroundStyle(Color.jmFgSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    JMField(impact.phrase, text: $typed)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityLabel("Confirmation phrase")
+                    ConfirmButtons(
+                        choices: confirm, purpose: .selfDeletion,
+                        disabled: busy || (impact.nonce ?? "").isEmpty || typed != impact.phrase
+                    ) { way in
+                        Task { await delete(impact, with: way) }
+                    }
+                } else if error == nil {
+                    LoadingLine()
                 }
             })
+        .task { await load() }
     }
 
-    /// The fresh sign-in first, then the request with what it came back
+    private func load() async {
+        do {
+            impact = try await model.client.selfDeletionChallenge()
+        } catch {
+            self.error = model.words(for: error, fallback: "Could not load account deletion.")
+        }
+    }
+
+    /// The fresh sign-in first, then the deletion with what it came back
     /// with. Closing the sheet stops here and says nothing.
-    private func close(with way: ConfirmWay) async {
+    private func delete(_ impact: SelfDeletionImpact, with way: ConfirmWay) async {
         if busy { return }
         busy = true
         error = nil
         defer { busy = false }
+        let phrase = typed
+        let nonce = impact.nonce ?? ""
         do {
-            guard let fresh = try await model.freshSignIn(with: way, for: .accountDeletion) else { return }
-            let receipt: DeletionReceipt
+            guard let fresh = try await model.freshSignIn(with: way, for: .selfDeletion) else { return }
+            let receipt: SelfDeletionReceipt
             switch fresh {
             case .google(let proof):
-                receipt = try await model.client.requestAccountDeletion(google: proof)
-            case .apple(let credential, let nonce):
-                receipt = try await model.client.requestAccountDeletion(apple: credential, nonce: nonce)
+                receipt = try await model.client.deleteOwnAccount(google: proof, phrase: phrase, nonce: nonce)
+            case .apple(let credential, let appleNonce):
+                receipt = try await model.client.deleteOwnAccount(
+                    apple: credential, appleNonce: appleNonce, phrase: phrase, nonce: nonce)
             }
-            // What the sign-in screen says next. When the server could not
-            // tell Apple, the person is told how to remove Jarvis there
-            // themselves.
-            model.status = AppleWording.closed(receipt)
+            model.status = accountDeleted(receipt)
             await model.signOut()
         } catch let failed as FreshSignInFailed {
             error = failed.message
         } catch let known as JarvisError {
-            // A confirmation the server turns away is a 401 here; it must
-            // not read as a signed-out session.
-            error = known.serverMessage ?? "That request did not go through."
+            let said = known.serverMessage ?? "That request did not go through. Nothing here was treated as deleted."
+            self.impact = nil
+            await load()
+            error = said
         } catch {
-            self.error = "That request did not go through."
+            self.error = "That request did not go through. Nothing here was treated as deleted."
+        }
+    }
+}
+
+/// The server's sentence, plus what is left when Apple was not told.
+private func accountDeleted(_ receipt: SelfDeletionReceipt) -> String {
+    let base = ([receipt.detail] + receipt.stillExists).joined(separator: " ")
+    guard let apple = receipt.apple, apple.unlinked, !apple.revokedAtApple else { return base }
+    return base + " Apple was not told. " + AppleWording.removeOnPhone
+}
+
+@ViewBuilder
+private func deletionLines(_ items: [String], color: Color) -> some View {
+    if !items.isEmpty {
+        VStack(alignment: .leading, spacing: JM.Space.s1) {
+            ForEach(items.numbered) { item in
+                Text(item.value)
+                    .jmText(.bodySm)
+                    .foregroundStyle(color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }
@@ -237,7 +300,7 @@ private struct TeamDeletionSection: View {
     var body: some View {
         SettingsSection(
             title: "Delete this team",
-            description: "This permanently deletes this team’s records stored in Jarvis: every member’s sign-in, leads, tasks, chats, and messages. It is not the same as turning off your own sign-in.",
+            description: "This permanently deletes this team’s records stored in Yamin: every member’s sign-in, leads, tasks, chats, and messages. It is not the same as deleting only your own account.",
             error: error,
             content: {
                 if let impact {

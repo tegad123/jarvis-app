@@ -2,7 +2,9 @@
 
 WHEN JARVIS ANSWERS IN A CHANNEL
     A workspace choice an admin makes in Settings (human decision 2026-10-27):
-      mention  only a message that says @jarvis (the default);
+      mention  only a message that says @yamin (the default). @jarvis still
+               counts: it is the old name, kept so people and integrations
+               that already type it keep working;
       every    every message, the way channels worked before people could
                talk to each other in them.
     The direct line is not a channel and always answers.
@@ -34,9 +36,10 @@ MODES = ("mention", "every")
 MODE_KEY = "jarvis_replies"
 DEFAULT_MODE = "mention"
 
-# What @ calls the assistant. The product is Jarvis everywhere on screen;
-# "assistant" and the tenant's own agent name (Nova, Tega's Assistant) also work.
-JARVIS_ALIASES = ("jarvis", "assistant")
+# What @ calls the assistant. On screen the mention is @yamin. @jarvis still
+# works for people and integrations that type the old name. "assistant" and
+# the tenant's own agent name (Nova, Tega's Assistant) also work.
+JARVIS_ALIASES = ("yamin", "jarvis", "assistant")
 
 # The whole channel goes up with each call (human decision: "Jarvis can read
 # the entire chat"). This bounds one request, not what is stored; a channel
@@ -153,7 +156,8 @@ def name_of(person_key: Optional[str], people: Optional[Dict[str, Dict[str, Any]
 
 def _alias_re(alias: str) -> "re.Pattern":
     # @ not glued to a word before it (an email address is not a mention), and
-    # the name not running on into more letters (@jarvisbot is not @jarvis).
+    # the name not running on into more letters (@yaminbot is not @yamin,
+    # and @jarvisbot is not @jarvis).
     # A possessive is still the person: "@Omar's file" names Omar.
     return re.compile(r"(?<![\w@.])@" + re.escape(alias) + r"(?![\w-])", re.I)
 
@@ -290,7 +294,7 @@ def status_lines(thread: Dict[str, Any], caller: Optional[str], members: List[st
                  people: Dict[str, Dict[str, Any]], how: str) -> str:
     """Appended to the app's status block (same paragraph: the model proxy keeps
     only that block, the persona and the date). `how` is "mention" when the
-    person typed @jarvis, "every" when the channel answers every message."""
+    person typed @yamin (or the old @jarvis), "every" when the channel answers every message."""
     who = name_of(caller, people) or "someone"
     names = []
     for k in members:

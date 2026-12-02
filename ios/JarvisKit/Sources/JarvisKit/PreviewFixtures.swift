@@ -190,6 +190,12 @@ enum PreviewFixtures {
    "id": 102,
    "role": "assistant",
    "content": "Two need you today: the Alder Ave inspection reply and the Marsh counter-offer.\n\nThe rest are filed. I drafted a reply to the inspector and left it in Approvals.",
+   "approval_id": "apr-1",
+   "tool_steps": [
+    {"tool": "search_email", "label": "Looking through your email", "detail": "14 emails"},
+    {"tool": "draft_email", "label": "Writing the email"},
+    {"tool": "list_tasks", "label": "Checking your to-do list"}
+   ],
    "ts": "@@TS:780@@"
   },
   {
@@ -229,7 +235,7 @@ enum PreviewFixtures {
    "role": "user",
    "author": "dana",
    "author_name": "Dana",
-   "content": "@jarvis when is the inspection window?",
+   "content": "@yamin when is the inspection window?",
    "ts": "@@TS:9000@@"
   },
   {
@@ -528,7 +534,7 @@ enum PreviewFixtures {
         "/api/inbox": #"""
 {
  "status": "connected",
- "mailbox": "jarvis@sample-brokerage.example",
+ "mailbox": "yamin@sample-brokerage.example",
  "unread": 2,
  "messages": [
   {
@@ -1178,7 +1184,7 @@ enum PreviewFixtures {
   "imessage"
  ],
  "feature_labels": {
-  "ask": "Ask Jarvis",
+  "ask": "Ask Yamin",
   "leads": "Leads",
   "tasks": "Tasks",
   "send": "Sending",
@@ -1199,8 +1205,30 @@ enum PreviewFixtures {
 """#,
     ]
 
-    /// What a member sees differently.
+    /// What a member sees differently. Their own Google account and none of
+    /// the owner's mailbox, website logins, or Mac.
     static let member: [String: String] = [
+        "/api/google/connection": #"""
+{
+ "status": "connected",
+ "google_email": "omar@sample-brokerage.example",
+ "connected_at": "@@AGO:28800@@",
+ "refreshed_at": "@@AGO:120@@"
+}
+"""#,
+        "/api/browser/logins": #"""
+{
+ "logins": []
+}
+"""#,
+        "/api/imessage/status": #"""
+{
+ "devices": [],
+ "messages": 0,
+ "retention_days": 30,
+ "mac_app": true
+}
+"""#,
         "/api/session": #"""
 {
  "ok": true,

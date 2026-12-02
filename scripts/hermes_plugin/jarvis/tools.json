@@ -6,7 +6,7 @@
       "authz": "task.list",
       "label": "Checking your to-do list",
       "needs": [],
-      "description": "List the open items on the team's to-do list.",
+      "description": "List the open to-do items this person is allowed to see. Private texts and personal mail are included only when the item is theirs or assigned to them.",
       "parameters": {
         "type": "object",
         "properties": {},

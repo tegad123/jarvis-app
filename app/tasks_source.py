@@ -58,7 +58,8 @@ LEGACY_SENTENCE = ("Tasks for this tenant still live in the assistant's own list
 
 def load(bodies: bool, status: Optional[Any] = None, priority: Optional[str] = None,
          assignee: Optional[str] = None, stale: Optional[bool] = None,
-         archived: bool = False) -> Dict[str, Any]:
+         archived: bool = False, person: Optional[str] = None, role: Optional[str] = None,
+         limit: Optional[int] = None, cursor: Optional[str] = None) -> Dict[str, Any]:
     """The Tasks screen payload.
 
     STRUCTURE, NOT BODIES — the threads rule, applied here. A task's title,
@@ -70,13 +71,27 @@ def load(bodies: bool, status: Optional[Any] = None, priority: Optional[str] = N
     """
     src = source()
     if src != "store":
-        return {"tasks": [], "count": 0, "counts": {}, "source": src,
-                "bodies_visible": bodies, "timezone": tasks_store.tz_name(),
+        return {"tasks": [], "count": 0, "counts": {}, "assignees": [], "next_cursor": None,
+                "source": src, "bodies_visible": bodies, "timezone": tasks_store.tz_name(),
                 "notice": LEGACY_SENTENCE}
-    rows = tasks_store.query(status=status, priority=priority, assignee=assignee,
-                             stale=stale, archived=archived)
+    # person/role is the visibility rule. Omitting both is the unscoped
+    # internal read; the HTTP route always passes the session.
+    if person is None and role is None:
+        rows = tasks_store.query(status=status, priority=priority, assignee=assignee,
+                                 stale=stale, archived=archived)
+        next_cursor = None
+        total = len(rows)
+        choices: list = []
+        totals = tasks_store.counts()
+    else:
+        rows, next_cursor, total = tasks_store.query_page(
+            status=status, priority=priority, assignee=assignee, stale=stale,
+            archived=archived, person=person, role=role, limit=limit, cursor=cursor)
+        choices = tasks_store.assignee_choices(person, role)
+        totals = tasks_store.counts_for(person, role)
     if not bodies:
         for t in rows:
             t["detail"] = None
-    return {"tasks": rows, "count": len(rows), "counts": tasks_store.counts(),
-            "source": "store", "bodies_visible": bodies, "timezone": tasks_store.tz_name()}
+    return {"tasks": rows, "count": total, "counts": totals, "assignees": choices,
+            "next_cursor": next_cursor, "source": "store", "bodies_visible": bodies,
+            "timezone": tasks_store.tz_name()}

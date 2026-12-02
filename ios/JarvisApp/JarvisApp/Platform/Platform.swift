@@ -76,18 +76,33 @@ enum Platform {
     /// left the foreground before Google redirected back.
     ///
     /// `ephemeral` opens a private sheet: it shares no cookies with Safari
-    /// or with an earlier sheet and keeps none afterwards, so whoever is
-    /// holding the phone has to sign in from nothing. Confirming a deletion
-    /// asks for that; signing in does not.
+    /// or with an earlier sheet and keeps none afterwards. Sign-in and a
+    /// deletion both use one, so a Google cookie cannot choose the account.
+    /// The sheet staying up while the person approves a 2-step prompt in
+    /// another app does not depend on that: the coordinator below is what
+    /// keeps it. A private sheet has no saved passwords from Safari.
+    ///
+    /// `announceInterruption` is the sentence after a sheet that ended
+    /// because the app left the foreground. Sign-in says so. A deletion
+    /// does not: closing that sheet still means nothing was changed.
     ///
     /// The sheet is owned by `owner`, which the app model holds, not by
     /// this call. See `WebSignInCoordinator`.
     @MainActor static func webSignIn(
-        url: URL, callbackScheme: String, ephemeral: Bool = false, owner: WebSignInOwner
+        url: URL, callbackScheme: String, ephemeral: Bool = false,
+        announceInterruption: Bool = true, owner: WebSignInOwner
     ) async throws -> URL {
         let coordinator = WebSignInCoordinator.shared
         owner.retainer = coordinator
-        return try await coordinator.signIn(url: url, callbackScheme: callbackScheme, ephemeral: ephemeral)
+        return try await coordinator.signIn(
+            url: url, callbackScheme: callbackScheme, ephemeral: ephemeral,
+            announceInterruption: announceInterruption)
+    }
+
+    /// Forgets a Google account left in a finished sign-in sheet. Sign-out
+    /// calls this so the next sign-in has to show the account chooser.
+    @MainActor static func forgetGoogleAccount() {
+        WebSignInCoordinator.shared.forgetCachedAccount()
     }
 
     /// The scene changed. Recorded so a sheet that ends here can be told
@@ -235,9 +250,11 @@ private struct AppleIDButton: UIViewRepresentable {
 ///
 /// SwiftUI's `WebAuthenticationSession` environment action (iOS 16.4) was
 /// not used. The deployment target is iOS 17.0, and the only way that API
-/// can open the deletion sheet as a private session
-/// (`preferredBrowserSession`) is iOS 17.4. `prefersEphemeralWebBrowserSession`
-/// stays explicit here, false for sign-in and true for a deletion.
+/// can open a private session (`preferredBrowserSession`) is iOS 17.4.
+/// `prefersEphemeralWebBrowserSession` stays explicit here. Sign-in and a
+/// deletion both pass true: a shared Safari cookie was signing the last
+/// Google account back in with no chooser. The 2-step switch still works,
+/// because this object, not the cookie store, is what keeps the sheet.
 private final class WebSignInCoordinator: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = WebSignInCoordinator()
 
@@ -245,16 +262,18 @@ private final class WebSignInCoordinator: NSObject, ASWebAuthenticationPresentat
     private var anchor: ASPresentationAnchor?
     private var continuation: CheckedContinuation<URL, Error>?
     private var lifecycle = WebSignInLifecycle()
-    private var ephemeral = false
+    private var announceInterruption = true
 
     /// Starts a sheet, or throws `JarvisError.badResponse` when one is
     /// already up. The one that is up is left alone.
-    @MainActor func signIn(url: URL, callbackScheme: String, ephemeral: Bool) async throws -> URL {
+    @MainActor func signIn(
+        url: URL, callbackScheme: String, ephemeral: Bool, announceInterruption: Bool = true
+    ) async throws -> URL {
         if lifecycle.held { throw JarvisError.badResponse }
         // Held before the await, so a scene change during start() is
         // recorded against this sheet and a second tap cannot replace it.
         lifecycle.start()
-        self.ephemeral = ephemeral
+        self.announceInterruption = announceInterruption
         anchor = Platform.keyWindow()
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
@@ -281,15 +300,33 @@ private final class WebSignInCoordinator: NSObject, ASWebAuthenticationPresentat
                 }
             }
             held.session = session
-            session.presentationContextProvider = self
-            // False for sign-in, so the sheet keeps Safari's cookies. True
-            // only for a deletion, which must sign in from nothing.
+            // Private for sign-in and for a deletion. Set before the anchor
+            // provider: iOS ignores the flag if it is set afterwards, and a
+            // shared Safari cookie then signs the last Google account back
+            // in with no chooser. The server also sends prompt=select_account.
             session.prefersEphemeralWebBrowserSession = ephemeral
+            session.presentationContextProvider = self
             // On this object, which outlives the task, before start().
             self.session = session
             if !session.start() {
                 self.complete(callback: nil, error: JarvisError.badResponse)
                 held.session = nil
+            }
+        }
+    }
+
+    /// Drops a finished sheet. Does not cancel one that is up: a scene
+    /// change must leave it alone. Cookies for Google are removed from this
+    /// app's jar so a later private sheet cannot be handed the last account.
+    @MainActor func forgetCachedAccount() {
+        guard !lifecycle.held else { return }
+        session = nil
+        anchor = nil
+        let jar = HTTPCookieStorage.shared
+        for cookie in jar.cookies ?? [] {
+            let domain = cookie.domain.lowercased()
+            if domain.contains("google.") || domain.contains("youtube.") || domain.contains("gstatic.") {
+                jar.deleteCookie(cookie)
             }
         }
     }
@@ -319,7 +356,7 @@ private final class WebSignInCoordinator: NSObject, ASWebAuthenticationPresentat
         let active = UIApplication.shared.applicationState == .active
         let canceled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
         let end = lifecycle.end(canceledLogin: canceled, applicationActive: active)
-        let ephemeral = self.ephemeral
+        let announce = self.announceInterruption
         lifecycle.finish()
         session = nil
         anchor = nil
@@ -328,7 +365,7 @@ private final class WebSignInCoordinator: NSObject, ASWebAuthenticationPresentat
         if let callback {
             result = .success(callback)
         } else if let end {
-            switch WebSignInFailure.forSheet(end, ephemeral: ephemeral) {
+            switch WebSignInFailure.forSheet(end, announceInterruption: announce) {
             case .interrupted:
                 result = .failure(WebSignInInterrupted())
             case .cancelled:
@@ -459,12 +496,14 @@ enum Platform {
     static func copy(_ text: String) {}
     static func preparedPhoto(_ data: Data) -> Data? { nil }
     @MainActor static func webSignIn(
-        url: URL, callbackScheme: String, ephemeral: Bool = false, owner: WebSignInOwner
+        url: URL, callbackScheme: String, ephemeral: Bool = false,
+        announceInterruption: Bool = true, owner: WebSignInOwner
     ) async throws -> URL {
-        _ = owner
+        _ = (owner, ephemeral, announceInterruption)
         throw JarvisError.cancelled
     }
 
+    @MainActor static func forgetGoogleAccount() {}
     @MainActor static func noteForeground(_: ScenePhase) {}
     @MainActor static func appleSignIn(requestNonce: String) async throws -> AppleCredential {
         throw AppleSignInFailed()

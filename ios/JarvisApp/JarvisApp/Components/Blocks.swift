@@ -10,12 +10,59 @@ private struct JMBackKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+private struct JMMenuKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+private struct JMAskKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
+private struct JMOpenNavKey: EnvironmentKey {
+    static let defaultValue: ((NavID) -> Void)? = nil
+}
+
 extension EnvironmentValues {
     /// Set by the shell: on a phone a screen replaces the home list and
     /// needs a way back to it.
     var jmBack: (() -> Void)? {
         get { self[JMBackKey.self] }
         set { self[JMBackKey.self] = newValue }
+    }
+
+    /// Opens the chat-first menu. Set by the shell on every screen.
+    var jmMenu: (() -> Void)? {
+        get { self[JMMenuKey.self] }
+        set { self[JMMenuKey.self] = newValue }
+    }
+
+    /// Opens Ask Yamin. A non-empty line is placed in the composer and not sent.
+    var jmAsk: ((String) -> Void)? {
+        get { self[JMAskKey.self] }
+        set { self[JMAskKey.self] = newValue }
+    }
+
+    /// Opens one of the drawer screens (Approvals, from an inbox draft).
+    var jmOpenNav: ((NavID) -> Void)? {
+        get { self[JMOpenNavKey.self] }
+        set { self[JMOpenNavKey.self] = newValue }
+    }
+}
+
+struct MenuButton: View {
+    @Environment(\.jmMenu) private var menu
+
+    var body: some View {
+        if let menu {
+            Button(action: menu) {
+                CFIcon(name: .menu, size: 22)
+                    .foregroundStyle(Color.cfFg)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(JMPlainStyle())
+            .accessibilityLabel("Menu")
+        }
     }
 }
 
@@ -45,6 +92,7 @@ struct Page<Actions: View, Content: View>: View {
             VStack(alignment: .leading, spacing: JM.Space.s5) {
                 VStack(alignment: .leading, spacing: JM.Space.s1) {
                     HStack(spacing: JM.Space.s2) {
+                        MenuButton()
                         BackButton()
                         Text(title)
                             .jmText(.title)
@@ -74,6 +122,43 @@ struct Page<Actions: View, Content: View>: View {
     }
 }
 
+/// The title row Page draws, for a screen whose list is the scroll view.
+/// A list nested inside Page is built all at once; these screens put the
+/// rows in their own lazy stack instead.
+struct PageHeader<Actions: View>: View {
+    var title: String
+    var subtitle: String?
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: JM.Space.s1) {
+            HStack(spacing: JM.Space.s2) {
+                MenuButton()
+                BackButton()
+                Text(title)
+                    .jmText(.title)
+                    .foregroundStyle(Color.jmFg)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                actions()
+            }
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .jmText(.bodySm)
+                    .foregroundStyle(Color.jmFgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+extension PageHeader where Actions == EmptyView {
+    init(title: String, subtitle: String? = nil) {
+        self.init(title: title, subtitle: subtitle, actions: { EmptyView() })
+    }
+}
+
 extension Page where Actions == EmptyView {
     init(title: String, subtitle: String? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.init(title: title, subtitle: subtitle, actions: { EmptyView() }, content: content)
@@ -94,7 +179,7 @@ struct LoadingLine: View {
 struct EmptyState: View {
     var icon: JarvisIcon? = .inbox
     var title: String?
-    var text = "Jarvis is watching. Nothing needs you right now."
+    var text = "Yamin is watching. Nothing needs you right now."
     var actionLabel: String?
     var actionPrimary = false
     var action: () -> Void = {}
@@ -156,7 +241,7 @@ struct ErrorState: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if stale {
-                Text("What you see is the last thing Jarvis loaded. It may be out of date.")
+                Text("What you see is the last thing Yamin loaded. It may be out of date.")
                     .jmText(.bodySm)
                     .foregroundStyle(Color.jmFgSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -402,13 +487,18 @@ struct SettingsSection<Content: View, Actions: View>: View {
 
             if !rows.isEmpty {
                 VStack(spacing: 0) {
-                    Rectangle().fill(Color.jmBorder).frame(height: 1)
-                    ForEach(rows) { row in
-                        HStack(spacing: JM.Space.s3) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(row.title).jmText(.bodySm).foregroundStyle(Color.jmFg).lineLimit(1)
+                                Text(row.title)
+                                    .font(CFType.font(16, .regular))
+                                    .foregroundStyle(Color.cfFg)
+                                    .lineLimit(1)
                                 if let detail = row.detail, !detail.isEmpty {
-                                    Text(detail).jmText(.caption).foregroundStyle(Color.jmFgSecondary).lineLimit(2)
+                                    Text(detail)
+                                        .font(CFType.font(14, .regular))
+                                        .foregroundStyle(Color.cfF2)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -417,9 +507,10 @@ struct SettingsSection<Content: View, Actions: View>: View {
                                     .disabled(row.actionDisabled)
                             }
                         }
-                        .padding(.vertical, JM.Space.s2)
-                        .frame(minHeight: JM.Size.touch)
-                        Rectangle().fill(Color.jmBorder).frame(height: 1)
+                        .frame(minHeight: 46)
+                        .overlay(alignment: .top) {
+                            if index > 0 { Rectangle().fill(Color.cfBd).frame(height: 1) }
+                        }
                     }
                 }
             }
@@ -438,10 +529,9 @@ struct SettingsSection<Content: View, Actions: View>: View {
                 }
             }
         }
-        .padding(JM.Space.s5)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.jmPanel, in: RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous).strokeBorder(Color.jmBorder, lineWidth: 1))
+        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 

@@ -1,9 +1,9 @@
 import SwiftUI
 import JarvisKit
 
-/// The signed-in app, as `Shell` in frontend/src/App.tsx runs it on a phone:
-/// the home list fills the screen, and picking a row replaces it with that
-/// screen, which has a way back.
+/// The signed-in app. Home is a new chat. The menu drawer, over a scrim,
+/// holds search, Ask Yamin, the nav, and the channels. There is no tab bar.
+/// A screen still replaces home and can come back.
 enum NavID: String, Equatable {
     case feed, approvals, inbox, tasks, leads, settings
 }
@@ -36,6 +36,11 @@ struct ShellView: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var route: Route?
+    @State private var menuOpen: Bool
+    @State private var homeDraft = ""
+    @State private var sendHomeLine = false
+    @State private var openTasks = 0
+    @State private var leadsDue = 0
     @State private var threads: [ThreadItem]?
     @State private var categories: [CategoryItem] = []
     @State private var jarvisReplies = "mention"
@@ -47,10 +52,14 @@ struct ShellView: View {
     @State private var categorySheet: CategorySheetMode?
     @State private var sheetBusy = false
     @State private var sheetError: String?
+    /// A preview of a long drawer scrolls the channel list to its last row.
+    private let revealListEnd: Bool
 
-    /// Previews open straight onto a screen.
-    init(route: Route? = nil) {
+    /// Previews open straight onto a screen, or with the menu already open.
+    init(route: Route? = nil, menu: Bool = false, revealListEnd: Bool = false) {
         _route = State(initialValue: route)
+        _menuOpen = State(initialValue: menu)
+        self.revealListEnd = revealListEnd
     }
 
     private var role: String { model.role }
@@ -68,9 +77,51 @@ struct ShellView: View {
         return threads?.first { $0.threadId == id }
     }
 
+    private func open(_ id: NavID) {
+        menuOpen = false
+        select(id)
+    }
+
     var body: some View {
-        ZStack {
-            HomeView(
+        ZStack(alignment: .leading) {
+            ChatHome(
+                name: personName,
+                approvalCount: pending,
+                unreadCount: inboxUnread,
+                followUpCount: leadsDue,
+                showInbox: seesInbox,
+                showLeads: model.session?.allows("leads") != false,
+                draft: $homeDraft,
+                onMenu: { menuOpen = true },
+                onCompose: { homeDraft = ""; sendHomeLine = false },
+                onOpen: open,
+                onSend: { text in
+                    homeDraft = text
+                    sendHomeLine = true
+                    menuOpen = false
+                    if let direct { route = .thread(direct.threadId) }
+                }
+            )
+            .accessibilityHidden(route != nil || menuOpen)
+
+            if let route {
+                screen(route)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.jmBg.ignoresSafeArea())
+                    .environment(\.jmBack, { self.route = nil })
+                    .overlay(alignment: .leading) { backSwipe }
+                    .transition(.move(edge: .trailing))
+                    .zIndex(1)
+            }
+
+            if menuOpen {
+                Color.cfScrim
+                    .ignoresSafeArea()
+                    .onTapGesture { menuOpen = false }
+                    .accessibilityLabel("Close menu")
+                    .accessibilityAddTraits(.isButton)
+                    .zIndex(2)
+                HomeView(
                 nav: nav,
                 direct: direct,
                 sections: sections,
@@ -81,8 +132,12 @@ struct ShellView: View {
                 hasCategories: !categories.isEmpty,
                 personName: personName,
                 roleLabel: Roles.label(role),
-                onSelect: select,
-                onOpen: { route = .thread($0.threadId) },
+                onSelect: open,
+                onOpen: { thread in
+                    menuOpen = false
+                    homeDraft = ""
+                    route = .thread(thread.threadId)
+                },
                 onNewChannel: {
                     sheetError = nil
                     channelSheet = .create
@@ -103,20 +158,23 @@ struct ShellView: View {
                     sheetError = nil
                     categorySheet = .move(threadID: thread.threadId, threadName: thread.name, current: thread.categoryId ?? "")
                 },
-                onArchive: { thread in Task { await archive(thread) } }
-            )
-            .accessibilityHidden(route != nil)
-
-            if let route {
-                screen(route)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.jmBg.ignoresSafeArea())
-                    .environment(\.jmBack, { self.route = nil })
-                    .overlay(alignment: .leading) { backSwipe }
-                    .transition(.move(edge: .trailing))
-                    .zIndex(1)
+                onArchive: { thread in Task { await archive(thread) } },
+                onCompose: { homeDraft = ""; sendHomeLine = false; menuOpen = false; route = nil },
+                askSelected: askSelected,
+                selectedNav: selectedNav,
+                onAsk: { openAsk("") },
+                revealListEnd: revealListEnd
+                )
+                .frame(width: 326)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .background(Color.cfBg.ignoresSafeArea())
+                .overlay(alignment: .trailing) { Rectangle().fill(Color.cfBd).frame(width: 1) }
+                .zIndex(3)
             }
         }
+        .environment(\.jmMenu, { menuOpen = true })
+        .environment(\.jmAsk, openAsk)
+        .environment(\.jmOpenNav, open)
         .animation(JM.Motion.easeOut(JM.Motion.sheet), value: route)
         .jmSheet(isPresented: channelSheet != nil, onClose: closeSheets) {
             if let mode = channelSheet {
@@ -148,6 +206,9 @@ struct ShellView: View {
         .task {
             await every(60) { await loadInboxCount() }
         }
+        .task {
+            await every(30) { await loadChipCounts() }
+        }
     }
 
     /// A thin strip on the leading edge: drag it right to go back, as the
@@ -172,9 +233,36 @@ struct ShellView: View {
         return name.isEmpty ? "Signed in" : name
     }
 
+    private var askSelected: Bool {
+        if route == nil { return true }
+        if case .thread(let id) = route, id == direct?.threadId { return true }
+        return false
+    }
+
+    private var selectedNav: NavID? {
+        if case .nav(let id) = route { return id }
+        return nil
+    }
+
+    /// An empty line returns to the new chat. A line opens the private thread
+    /// with that text in the composer, and does not send it.
+    private func openAsk(_ line: String) {
+        menuOpen = false
+        sendHomeLine = false
+        if line.isEmpty {
+            route = nil
+            return
+        }
+        homeDraft = line
+        if let direct {
+            route = .thread(direct.threadId)
+        } else {
+            route = nil
+        }
+    }
+
     private var nav: [NavItem] {
         var items = [
-            NavItem(id: .feed, label: "Activity", icon: .activity),
             NavItem(id: .approvals, label: "Approvals", icon: .approvals, count: pending, attention: pending > 0),
         ]
         if seesInbox {
@@ -186,6 +274,7 @@ struct ShellView: View {
         if model.session?.allows("leads") != false {
             items.append(NavItem(id: .leads, label: "Leads", icon: .leads))
         }
+        items.append(NavItem(id: .feed, label: "Activity", icon: .activity))
         if Roles.canSeeSettings(role) {
             items.append(NavItem(id: .settings, label: "Settings", icon: .settings))
         }
@@ -224,13 +313,19 @@ struct ShellView: View {
             if let thread = openThread {
                 ChatScreen(
                     thread: thread, people: people, jarvisReplies: jarvisReplies,
+                    openingLine: homeDraft,
+                    sendOpening: sendHomeLine,
+                    pendingApprovals: pending,
                     onRead: { markRead(id) },
-                    onThreadsChanged: { Task { await loadThreads() } })
+                    onThreadsChanged: { Task { await loadThreads() } },
+                    onConsumeOpening: { homeDraft = ""; sendHomeLine = false },
+                    onApprovals: { open(.approvals) },
+                    onNewChat: { homeDraft = ""; sendHomeLine = false; self.route = nil })
                 .id(thread.threadId)
             } else if threads == nil && threadsError == nil {
                 Color.jmBg
             } else {
-                Page(title: "Jarvis") {
+                Page(title: "Yamin") {
                     EmptyState(icon: .chat, text: threadsError ?? "Pick a conversation.")
                 }
             }
@@ -299,6 +394,20 @@ struct ShellView: View {
             inboxUnread = try await model.client.inbox().waiting
         } catch {
             _ = model.words(for: error, fallback: "")
+        }
+    }
+
+    /// Chip numbers from the same pages the screens use, one row each.
+    private func loadChipCounts() async {
+        if model.session?.allows("tasks") != false {
+            if let page = try? await model.client.tasksResponse(limit: 1), !Task.isCancelled {
+                openTasks = (page.counts?.open ?? 0) + (page.counts?.inProgress ?? 0)
+            }
+        }
+        if model.session?.allows("leads") != false {
+            if let page = try? await model.client.leadsResponse(limit: 1), !Task.isCancelled {
+                leadsDue = page.counts?.due ?? 0
+            }
         }
     }
 
@@ -385,6 +494,22 @@ struct NavItem: Identifiable {
     var attention = false
 }
 
+enum HomeLine: Identifiable {
+    case direct(ThreadItem)
+    case heading(String, String, CategoryItem?)
+    case channel(ThreadItem)
+    case note(String, String)
+
+    var id: String {
+        switch self {
+        case .direct(let thread): return "direct-\(thread.threadId)"
+        case .heading(_, let key, _): return "heading-\(key)"
+        case .channel(let thread): return "channel-\(thread.threadId)"
+        case .note(let key, _): return "note-\(key)"
+        }
+    }
+}
+
 struct HomeSection: Identifiable {
     var category: CategoryItem
     var channels: [ThreadItem]
@@ -412,10 +537,68 @@ struct HomeView: View {
     var onRename: (ThreadItem) -> Void
     var onMove: (ThreadItem) -> Void
     var onArchive: (ThreadItem) -> Void
+    var onCompose: () -> Void = {}
+    /// Ask Yamin is the selected row on a new chat and on the private thread.
+    var askSelected = false
+    var selectedNav: NavID?
+    var onAsk: () -> Void = {}
+    /// Scroll the channel list to its last row once the channels have loaded.
+    var revealListEnd = false
+
+    @State private var search = ""
+
+    private var query: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var visibleNav: [NavItem] {
+        guard !query.isEmpty else { return nav }
+        return nav.filter { $0.label.localizedCaseInsensitiveContains(query) }
+    }
 
     private var anyChannel: Bool {
         !ungrouped.isEmpty || sections.contains { !$0.channels.isEmpty }
     }
+
+    private func matches(_ text: String) -> Bool {
+        query.isEmpty || text.localizedCaseInsensitiveContains(query)
+    }
+
+    /// One row per channel, so the home list builds the rows on screen.
+    private var homeLines: [HomeLine] {
+        var lines: [HomeLine] = []
+        if let direct, matches(direct.name) || matches("Ask Yamin") || query.isEmpty {
+            lines.append(.direct(direct))
+        }
+        for section in sections {
+            let shown = section.channels.filter { matches($0.name) || matches(section.category.name) }
+            if !query.isEmpty && shown.isEmpty && !matches(section.category.name) { continue }
+            let key = section.category.categoryId
+            lines.append(.heading(section.category.name, "cat-\(key)", section.category))
+            if shown.isEmpty {
+                if query.isEmpty { lines.append(.note("empty-\(key)", "No channels yet.")) }
+            } else {
+                shown.forEach { lines.append(.channel($0)) }
+            }
+        }
+        let loose = ungrouped.filter { matches($0.name) || matches("Channels") }
+        if !query.isEmpty && loose.isEmpty && !matches("Channels") {
+            return lines
+        }
+        if !loose.isEmpty || !anyChannel || manager {
+            lines.append(.heading("Channels", "channels", nil))
+            if !loose.isEmpty {
+                loose.forEach { lines.append(.channel($0)) }
+            } else if !anyChannel && query.isEmpty {
+                let text = loaded ? (error ?? "When a new deal starts, Yamin opens a channel for it.") : "Loading…"
+                lines.append(.note("empty-channels", text))
+            }
+        }
+        return lines
+    }
+
+    /// The last row's id, so a preview can scroll there after the list loads.
+    private var listEndToken: String { homeLines.last?.id ?? "" }
 
     var body: some View {
         GeometryReader { proxy in
@@ -425,15 +608,28 @@ struct HomeView: View {
         }
         // A sheet's keyboard must not re-space the list behind it.
         .ignoresSafeArea(.keyboard)
-        .background(Color.jmBg.ignoresSafeArea())
+        .background(Color.cfBg.ignoresSafeArea())
     }
 
     private func content(_ layout: HomeLayout) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            chrome(layout)
+            channelList(layout)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            footerBar(layout)
+        }
+    }
+
+    /// Title, search, and the fixed nav. Opaque, with a hairline under
+    /// Settings, so a channel row cannot show through the boundary.
+    private func chrome(_ layout: HomeLayout) -> some View {
         VStack(alignment: .leading, spacing: layout.gap) {
             HStack {
-                Text("Jarvis")
+                Text("Yamin")
                     .jmText(.heading)
                     .foregroundStyle(Color.jmFg)
+                    .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if manager {
@@ -443,86 +639,158 @@ struct HomeView: View {
             .frame(minHeight: JM.Size.control)
             .padding(.leading, JM.Space.s3)
 
-            VStack(spacing: 2) {
-                ForEach(nav) { item in
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    CFIcon(name: .search, size: 18)
+                        .foregroundStyle(Color.cfF3)
+                    TextField("Search", text: $search, prompt: Text("Search").foregroundColor(Color.cfF3))
+                        .font(CFType.font(16, .regular))
+                        .foregroundStyle(Color.cfFg)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .frame(maxWidth: .infinity)
+                .background(Color.cfSf, in: Capsule())
+                CFIconButton(name: .compose, label: "New chat", action: onCompose)
+            }
+
+            VStack(spacing: 0) {
+                if query.isEmpty || "Ask Yamin".localizedCaseInsensitiveContains(query) {
+                    navButton(
+                        title: "Ask Yamin", icon: .sparkle, filled: true, selected: askSelected,
+                        badge: nil, action: onAsk)
+                }
+                ForEach(visibleNav) { item in
                     navRow(item)
                 }
             }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: layout.gap) {
-                    if let direct {
-                        ConversationRow(thread: direct, onTap: { onOpen(direct) })
-                    }
-                    ForEach(sections) { section in
-                        VStack(alignment: .leading, spacing: 2) {
-                            sectionHeading(section.category.name, below: layout.headingGap) {
-                                if manager {
-                                    JMButton(icon: .more, kind: .ghost, label: "Edit \(section.category.name)") {
-                                        onEditCategory(section.category)
-                                    }
-                                }
-                            }
-                            if section.channels.isEmpty {
-                                note("No channels yet.")
-                            } else {
-                                ForEach(section.channels) { thread in
-                                    channelRow(thread)
-                                }
-                            }
-                        }
-                    }
-                    if !ungrouped.isEmpty || !anyChannel || manager {
-                        VStack(alignment: .leading, spacing: 2) {
-                            sectionHeading("Channels", below: layout.headingGap) {
-                                if manager {
-                                    JMButton(icon: .plus, kind: .ghost, label: "New category", action: onNewCategory)
-                                }
-                            }
-                            if !ungrouped.isEmpty {
-                                ForEach(ungrouped) { thread in
-                                    channelRow(thread)
-                                }
-                            } else if !anyChannel {
-                                note(loaded ? (error ?? "When a new deal starts, Jarvis opens a channel for it.") : "Loading…")
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-
-            footer
+            .padding(.top, 12)
         }
         .padding(.horizontal, JM.Space.s3)
         .padding(.top, layout.top)
-        .padding(.bottom, layout.bottom)
+        .padding(.bottom, layout.gap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.cfBg)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.cfBd).frame(height: 1)
+        }
+        .zIndex(1)
     }
 
-    private func navRow(_ item: NavItem) -> some View {
-        Button {
-            onSelect(item.id)
-        } label: {
-            HStack(spacing: JM.Space.s3) {
-                Icon(item.icon, size: 18)
-                Text(item.label)
-                    .jmText(.label)
+    /// The channel list ends where the nav ends and where the footer begins.
+    private func channelList(_ layout: HomeLayout) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                rows(layout, lazy: !revealListEnd)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if item.count > 0 {
-                    if item.attention {
-                        CountBadge(count: item.count)
-                            .accessibilityLabel("\(item.count) waiting on you")
-                    } else {
-                        Text("\(item.count)").jmText(.caption).monospacedDigit()
+                    .padding(.bottom, JM.Space.s2)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(revealListEnd ? .bottom : .top)
+            .onChange(of: listEndToken, initial: true) { _, token in
+                guard revealListEnd, !token.isEmpty else { return }
+                proxy.scrollTo(token, anchor: .bottom)
+            }
+        }
+        .padding(.horizontal, JM.Space.s3)
+        .background(Color.cfBg)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func rows(_ layout: HomeLayout, lazy: Bool) -> some View {
+        if lazy {
+            LazyVStack(alignment: .leading, spacing: layout.gap) {
+                ForEach(homeLines) { line in
+                    lineView(line, layout: layout)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: layout.gap) {
+                ForEach(homeLines) { line in
+                    lineView(line, layout: layout)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func lineView(_ line: HomeLine, layout: HomeLayout) -> some View {
+        switch line {
+        case .direct(let thread):
+            ConversationRow(thread: thread, onTap: { onOpen(thread) })
+        case .heading(let label, _, let category):
+            if let category {
+                sectionHeading(label, below: layout.headingGap) {
+                    if manager {
+                        JMButton(icon: .more, kind: .ghost, label: "Edit \(category.name)") {
+                            onEditCategory(category)
+                        }
+                    }
+                }
+            } else {
+                sectionHeading(label, below: layout.headingGap) {
+                    if manager {
+                        JMButton(icon: .plus, kind: .ghost, label: "New category", action: onNewCategory)
                     }
                 }
             }
-            .foregroundStyle(Color.jmFgSecondary)
-            .padding(.horizontal, JM.Space.s3)
-            .frame(minHeight: JM.Size.control)
+        case .channel(let thread):
+            channelRow(thread)
+        case .note(_, let text):
+            note(text)
         }
-        .buttonStyle(JMRowStyle())
+    }
+
+    private func navIcon(_ id: NavID) -> CFIcon.Name {
+        switch id {
+        case .approvals: return .checkCircle
+        case .inbox: return .inbox
+        case .tasks: return .tasks
+        case .leads: return .person
+        case .feed: return .clock
+        case .settings: return .more
+        }
+    }
+
+    private func navRow(_ item: NavItem) -> some View {
+        navButton(
+            title: item.label, icon: navIcon(item.id), filled: false,
+            selected: selectedNav == item.id,
+            badge: item.count > 0 ? item.count : nil,
+            action: { onSelect(item.id) })
+    }
+
+    /// 44pt, radius 12. The selected row is 16/500 on the surface fill;
+    /// the others are 16/400 with no fill.
+    private func navButton(
+        title: String, icon: CFIcon.Name, filled: Bool, selected: Bool, badge: Int?,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                CFIcon(name: icon, size: 20, filled: filled)
+                Text(title)
+                    .font(CFType.font(16, selected ? .medium : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let badge {
+                    CFCount(text: "\(badge)")
+                        .accessibilityLabel("\(badge) waiting on you")
+                }
+            }
+            .foregroundStyle(Color.cfFg)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(
+                selected ? Color.cfSf : Color.clear,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(JMPlainStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func sectionHeading<Trailing: View>(
@@ -533,6 +801,8 @@ struct HomeView: View {
                 .jmText(.caption)
                 .foregroundStyle(Color.jmFgSecondary)
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
             trailing()
@@ -568,13 +838,23 @@ struct HomeView: View {
         }
     }
 
-    private var footer: some View {
+    /// Profile row. Opaque drawer surface, so a channel cannot draw through
+    /// the name, and the list ends above it via safeAreaInset.
+    private func footerBar(_ layout: HomeLayout) -> some View {
         HStack(spacing: JM.Space.s2) {
             Avatar(name: personName)
             VStack(alignment: .leading, spacing: 0) {
-                Text(personName).jmText(.label).foregroundStyle(Color.jmFg).lineLimit(1)
+                Text(personName)
+                    .jmText(.label)
+                    .foregroundStyle(Color.jmFg)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 if !roleLabel.isEmpty {
-                    Text(roleLabel).jmText(.caption).foregroundStyle(Color.jmFgSecondary)
+                    Text(roleLabel)
+                        .jmText(.caption)
+                        .foregroundStyle(Color.jmFgSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -584,14 +864,20 @@ struct HomeView: View {
             ) {
                 model.light.toggle()
             }
+            .layoutPriority(1)
             JMButton(icon: .signout, kind: .ghost, label: "Sign out") {
                 Task { await model.signOut() }
             }
+            .layoutPriority(1)
         }
         .padding(.leading, JM.Space.s1)
+        .padding(.horizontal, JM.Space.s3)
         .padding(.top, JM.Space.s3)
+        .padding(.bottom, layout.bottom > 0 ? layout.bottom : JM.Space.s2)
+        .frame(maxWidth: .infinity)
+        .background(Color.cfBg)
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.jmBorder).frame(height: 1)
+            Rectangle().fill(Color.cfBd).frame(height: 1)
         }
     }
 }
@@ -675,16 +961,11 @@ struct JMRowStyle: ButtonStyle {
 /// The accent pill with a number: approvals waiting, mentions of you.
 struct CountBadge: View {
     var count: Int
+    /// Mentions draw "@1"; a plain count leaves this empty.
+    var prefix = ""
 
     var body: some View {
-        Text("\(count)")
-            .jmText(.caption, weight: .semibold)
-            .monospacedDigit()
-            .foregroundStyle(Color.jmOnAccent)
-            .padding(.horizontal, 6)
-            .frame(minWidth: 20, minHeight: 20)
-            .background(Color.jmAccent, in: Capsule())
-            .fixedSize()
+        CFCount(text: "\(prefix)\(count)")
     }
 }
 
@@ -700,7 +981,7 @@ struct ConversationRow: View {
         }
         let who: String
         if thread.previewRole == "assistant" {
-            who = "Jarvis: "
+            who = "Yamin: "
         } else if thread.previewRole == "user", thread.previewMine == true || thread.direct {
             who = "You: "
         } else if thread.previewRole == "user", let author = thread.previewAuthorName, !author.isEmpty {
@@ -731,12 +1012,13 @@ struct ConversationRow: View {
                         Icon(.spark, size: 14)
                             .foregroundStyle(Color.jmFgSecondary)
                             .accessibilityHidden(false)
-                            .accessibilityLabel("Opened by Jarvis")
+                            .accessibilityLabel("Opened by Yamin")
                     }
-                    Text(thread.name)
+                    Text(ProductName.conversationTitle(thread.name, direct: thread.direct))
                         .jmText(.label, weight: unread ? .semibold : nil)
                         .foregroundStyle(Color.jmFg)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let time {
                         Text(time)
@@ -745,12 +1027,13 @@ struct ConversationRow: View {
                             .fixedSize()
                     }
                     if mentions > 0 {
-                        CountBadge(count: mentions)
+                        CountBadge(count: mentions, prefix: "@")
                             .accessibilityLabel("\(mentions) \(mentions == 1 ? "mention" : "mentions") of you")
                     } else if unread {
                         Circle()
-                            .fill(Color.jmFg)
-                            .frame(width: 6, height: 6)
+                            .fill(Color.cfAc)
+                            .frame(width: 8, height: 8)
+                            .padding(.trailing, 7)
                             .accessibilityLabel("Unread")
                     }
                 }
@@ -758,6 +1041,7 @@ struct ConversationRow: View {
                     .jmText(.bodySm)
                     .foregroundStyle(Color.jmFgSecondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, JM.Space.s3)

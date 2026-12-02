@@ -13,19 +13,23 @@ is the entire point of this change, and it is already the local precedent —
 task-manager/data/tasks.db and _shared/thread_registry.py are both SQLite.
 WAL mode so a read during a write does not block.
 
-NEVER HARD-DELETE. There is no DELETE statement anywhere in this module, by
-design. Archiving sets a flag; messages are never removed. A conversation the
-user archived is still a record of what the assistant was asked to do.
+NEVER HARD-DELETE in ordinary use. Archiving sets a flag; channel messages
+are not removed. A conversation the user archived is still a record of what
+the assistant was asked to do. Three deletes are deliberate and named:
+remove_member drops a permission row, erase_personal drops one person's
+private Ask line, and erase_authored drops the channel and chat messages
+that person wrote when they delete their own account. All three log.
 """
 
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from . import config
 
@@ -519,14 +523,26 @@ def thread_exists(thread_id: str, *, allow_archived: bool = True) -> bool:
 
 
 def get_history(thread_id: str, limit: Optional[int] = None,
-                after_id: int = 0) -> List[Dict[str, Any]]:
+                after_id: int = 0, before_id: int = 0) -> List[Dict[str, Any]]:
     """Oldest-first messages for a thread; with after_id, only newer ones
-    (a channel's poll asks for what arrived since the last id it holds)."""
+    (a channel's poll asks for what arrived since the last id it holds).
+
+    before_id plus limit is the page older than the id already on screen.
+    limit alone is the newest page.
+    """
     conn = _ensure()
     if after_id:
+        # A poll is uncapped: the client advances to the thread's max id, so a
+        # short page here would skip everything past it.
         rows = conn.execute(
             "SELECT * FROM messages WHERE thread_id = ? AND id > ? ORDER BY id ASC",
             (thread_id, int(after_id)),
+        ).fetchall()
+    elif before_id and limit:
+        rows = conn.execute(
+            "SELECT * FROM (SELECT * FROM messages WHERE thread_id = ? AND id < ? "
+            "ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+            (thread_id, int(before_id), int(limit)),
         ).fetchall()
     elif limit:
         rows = conn.execute(
@@ -713,6 +729,294 @@ def add_member(thread_id: str, person_key: str, added_by: Optional[str] = None) 
     return {"thread_id": thread_id, "person_key": person_key, "members": members(thread_id)}
 
 
+# Shown where a row has to stay so a reply still has a parent. Not used when
+# the transcript is a flat list, which is the schema this app ships.
+MESSAGE_DELETED = "message deleted"
+
+# An assistant reply that merely names the person stays. One that contains
+# the deleted message in full does not. A very short message ("ok") is not
+# searched for inside other replies, or a common word would be cut out of
+# messages that were never a quote. A reply that is exactly that short
+# message is still cleared.
+_EMBED_MIN = 20
+
+_THREAD_LINK_COLS = ("parent_id", "reply_to", "reply_to_id", "in_reply_to", "thread_parent_id")
+_DERIVED_NAME = re.compile(r"(reaction|mention|embed|vector|search|memory|pin|fts)", re.I)
+_DERIVED_SKIP = {
+    "messages", "attachments", "threads", "thread_members", "thread_reads",
+    "channel_settings", "channel_categories", "counters",
+}
+_DERIVED_ID_COLS = ("message_id", "msg_id", "source_message_id")
+_DERIVED_AUTHOR_COLS = ("author", "person_key", "from_person", "user_key")
+_DERIVED_MENTION_COLS = ("mentioned", "mentioned_person", "mention_of", "target_person")
+_DERIVED_TEXT_COLS = ("content", "text", "body", "chunk")
+
+
+def _ident(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name or ""):
+        raise ValueError("bad sql name")
+    return '"' + name + '"'
+
+
+def _attachment_ids(raw: Optional[str]) -> List[str]:
+    if not raw:
+        return []
+    import json
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, str) and item]
+
+
+def _redact_quote(text: str, secrets: List[str]) -> str:
+    """Drop a deleted message's own words from an assistant reply."""
+    if not text:
+        return text
+    cleaned = text
+    for secret in sorted({item for item in secrets if item}, key=len, reverse=True):
+        if cleaned.strip() == secret.strip():
+            return MESSAGE_DELETED
+        if len(secret) >= _EMBED_MIN and secret in cleaned:
+            cleaned = cleaned.replace(secret, MESSAGE_DELETED)
+    return cleaned
+
+
+def _purge_derived(conn: sqlite3.Connection, person_key: str,
+                   message_ids: List[int], secrets: List[str]) -> Dict[str, int]:
+    """Drop stored reactions, mention rows, embeddings, pins, and similar.
+
+    Only tables whose names say that is what they are. A table that is not
+    there is skipped: this schema does not create them. Counts only; the
+    deleted text is not returned.
+    """
+    purged: Dict[str, int] = {}
+    tables = [row["name"] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+    long_secrets = [item for item in secrets if len(item) >= _EMBED_MIN]
+    for name in tables:
+        if name in _DERIVED_SKIP or not _DERIVED_NAME.search(name):
+            continue
+        cols = [row["name"] for row in conn.execute(f"PRAGMA table_info({_ident(name)})")]
+        gone = 0
+        for col in cols:
+            quoted = _ident(col)
+            if col in _DERIVED_ID_COLS and message_ids:
+                marks = ",".join("?" for _ in message_ids)
+                gone += conn.execute(
+                    f"DELETE FROM {_ident(name)} WHERE {quoted} IN ({marks})",
+                    tuple(message_ids),
+                ).rowcount
+            if col in _DERIVED_AUTHOR_COLS or col in _DERIVED_MENTION_COLS:
+                gone += conn.execute(
+                    f"DELETE FROM {_ident(name)} WHERE {quoted} = ?",
+                    (person_key,),
+                ).rowcount
+            if col in _DERIVED_TEXT_COLS:
+                for secret in long_secrets:
+                    gone += conn.execute(
+                        f"DELETE FROM {_ident(name)} WHERE instr({quoted}, ?) > 0",
+                        (secret,),
+                    ).rowcount
+        if gone:
+            purged[name] = gone
+    return purged
+
+
+def _index_names(conn: sqlite3.Connection, tables: List[str]) -> List[str]:
+    if not tables:
+        return []
+    marks = ",".join("?" for _ in tables)
+    return [row["name"] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ("
+        + marks + ") AND name NOT LIKE 'sqlite_stat%' ORDER BY name",
+        tuple(tables))]
+
+
+def erase_authored(person_key: str) -> Dict[str, Any]:
+    """Delete channel and chat messages this person wrote. Account erasure only.
+
+    Other people's messages stay, including replies to the deleted ones.
+    Messages have no parent column in the schema this app creates, so taking
+    a row out does not break a thread and no placeholder is written. If a
+    parent column is present and a message that is staying points at one of
+    these rows, that row is kept and its text becomes "message deleted",
+    because the reply would otherwise point at nothing.
+
+    Assistant replies stay. A reply that contains the deleted message's full
+    text loses those words. A reply that only names the person is unchanged.
+
+    The return value is counts and table names. It does not include what
+    anyone wrote.
+    """
+    empty: Dict[str, Any] = {
+        "messages": 0, "placeholders": 0, "attachments": 0,
+        "assistant_redactions": 0, "tables": [], "indexes": [], "derived": {},
+    }
+    if not person_key:
+        return empty
+    conn = _ensure()
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
+    if "author" not in cols:
+        log.error("threads: messages.author is missing; authored messages were not deleted for %s", person_key)
+        bump_counter("account_self_messages_no_author")
+        return empty
+    authored = list(conn.execute(
+        "SELECT id, thread_id, content, attachments FROM messages WHERE author = ?",
+        (person_key,),
+    ))
+    if not authored:
+        derived = {}
+        with conn:
+            derived = _purge_derived(conn, person_key, [], [])
+        if derived:
+            bump_counter("account_self_messages_erased")
+            log.warning("threads: erased derived rows for %s with no authored messages (%s)", person_key, derived)
+        return {**empty, "derived": derived, "tables": sorted(derived)}
+    ids = [int(row["id"]) for row in authored]
+    secrets = [row["content"] or "" for row in authored]
+    link_cols = [name for name in _THREAD_LINK_COLS if name in cols]
+    keep: Set[int] = set()
+    if link_cols:
+        id_set = set(ids)
+        marks = ",".join("?" for _ in ids)
+        for name in link_cols:
+            for row in conn.execute(
+                f"SELECT {_ident(name)} AS parent FROM messages "
+                f"WHERE {_ident(name)} IN ({marks}) AND (author IS NULL OR author != ?)",
+                (*ids, person_key),
+            ):
+                parent = row["parent"]
+                if isinstance(parent, int) and parent in id_set:
+                    keep.add(parent)
+                elif isinstance(parent, str) and parent.isdigit() and int(parent) in id_set:
+                    keep.add(int(parent))
+    drop = [mid for mid in ids if mid not in keep]
+    att_ids: List[str] = []
+    for row in authored:
+        att_ids.extend(_attachment_ids(row["attachments"]))
+    att_ids = list(dict.fromkeys(att_ids))
+    paths: List[str] = []
+    attachments_n = 0
+    redactions = 0
+    with conn:
+        if att_ids:
+            marks = ",".join("?" for _ in att_ids)
+            paths = [row["path"] for row in conn.execute(
+                f"SELECT path FROM attachments WHERE id IN ({marks})", tuple(att_ids))]
+            attachments_n = conn.execute(
+                f"DELETE FROM attachments WHERE id IN ({marks})", tuple(att_ids),
+            ).rowcount
+        for mid in keep:
+            conn.execute(
+                "UPDATE messages SET content = ?, attachments = NULL, partial = 0 WHERE id = ?",
+                (MESSAGE_DELETED, mid),
+            )
+        if drop:
+            marks = ",".join("?" for _ in drop)
+            conn.execute(f"DELETE FROM messages WHERE id IN ({marks})", tuple(drop))
+        for row in conn.execute(
+            "SELECT id, content FROM messages WHERE role = 'assistant'"
+        ):
+            cleaned = _redact_quote(row["content"] or "", secrets)
+            if cleaned != (row["content"] or ""):
+                conn.execute("UPDATE messages SET content = ? WHERE id = ?", (cleaned, row["id"]))
+                redactions += 1
+        for tid in {row["thread_id"] for row in authored}:
+            conn.execute(
+                "UPDATE threads SET last_message_at = ("
+                "SELECT ts FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT 1) "
+                "WHERE thread_id = ?",
+                (tid, tid),
+            )
+        derived = _purge_derived(conn, person_key, ids, secrets)
+    for path in paths:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            log.error("threads: could not remove an attachment file for %s", person_key)
+    tables = ["messages"]
+    if attachments_n or att_ids:
+        tables.append("attachments")
+    tables.extend(sorted(derived))
+    indexes = _index_names(conn, tables)
+    bump_counter("account_self_messages_erased", len(drop) + len(keep))
+    log.warning(
+        "threads: erased authored messages for %s (deleted=%s placeholders=%s attachments=%s redactions=%s derived=%s)",
+        person_key, len(drop), len(keep), attachments_n, redactions, derived or "-",
+    )
+    return {
+        "messages": len(drop),
+        "placeholders": len(keep),
+        "attachments": attachments_n,
+        "assistant_redactions": redactions,
+        "tables": tables,
+        "indexes": indexes,
+        "derived": derived,
+    }
+
+
+def erase_personal(person_key: str) -> Dict[str, Any]:
+    """Delete this person's private Ask line. Account erasure only.
+
+    Messages they wrote in a shared channel are erase_authored, which
+    self-deletion runs first. Membership rows are permissions and go, the
+    same as remove_member. It logs and counts every time it runs.
+    """
+    if not person_key:
+        return {"direct_thread": None, "direct_messages": 0, "attachments": 0, "memberships": 0}
+    conn = _ensure()
+    row = conn.execute(
+        "SELECT thread_id FROM threads WHERE direct_for = ?", (person_key,)
+    ).fetchone()
+    thread_id = row["thread_id"] if row else None
+    messages = attachments_n = 0
+    paths: List[str] = []
+    with conn:
+        if thread_id:
+            paths = [r["path"] for r in conn.execute(
+                "SELECT path FROM attachments WHERE thread_id = ?", (thread_id,))]
+            attachments_n = conn.execute(
+                "DELETE FROM attachments WHERE thread_id = ?", (thread_id,)
+            ).rowcount
+            messages = conn.execute(
+                "DELETE FROM messages WHERE thread_id = ?", (thread_id,)
+            ).rowcount
+            conn.execute("DELETE FROM thread_reads WHERE thread_id = ?", (thread_id,))
+            conn.execute(
+                "DELETE FROM threads WHERE thread_id = ? AND direct_for = ?",
+                (thread_id, person_key),
+            )
+        memberships = conn.execute(
+            "DELETE FROM thread_members WHERE person_key = ?", (person_key,)
+        ).rowcount
+        conn.execute("DELETE FROM thread_reads WHERE person_key = ?", (person_key,))
+    for path in paths:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            log.error("threads: could not remove an attachment file for %s", person_key)
+    if thread_id:
+        try:
+            from . import attachments as attachments_mod  # noqa: PLC0415
+            attachments_mod.erase_thread_dir(thread_id)
+        except Exception:
+            log.error("threads: could not remove the Ask attachment folder for %s", person_key)
+    bump_counter("account_self_direct_erased")
+    log.warning(
+        "threads: erased personal line for %s (thread=%s messages=%s attachments=%s memberships=%s)",
+        person_key, thread_id or "-", messages, attachments_n, memberships,
+    )
+    return {
+        "direct_thread": thread_id,
+        "direct_messages": messages,
+        "attachments": attachments_n,
+        "memberships": memberships,
+    }
+
+
 def remove_member(thread_id: str, person_key: str) -> Dict[str, Any]:
     """Revoke access.
 
@@ -825,9 +1129,10 @@ def rename_thread(thread_id: str, name: str) -> Dict[str, Any]:
 
 
 def set_archived(thread_id: str, archived: bool = True) -> Dict[str, Any]:
-    """
-    Flip the archive flag. This is the ONLY removal mechanism — nothing in this
-    module deletes a thread or a message.
+    """Flip the archive flag. Archive is not a delete.
+
+    Message rows are removed only by erase_personal and erase_authored, both
+    of them account erasure.
     """
     t = get_thread(thread_id)
     if t and t["direct_for"]:

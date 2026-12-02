@@ -127,12 +127,12 @@ final class WebSignInLifecycleTests: XCTestCase {
     func testAPrivateSheetStillCountsAsClosed() {
         // A deletion's sheet is ephemeral. Leaving the app must not change
         // what that screen already does with a closed sheet.
-        XCTAssertEqual(WebSignInFailure.forSheet(.interrupted, ephemeral: true), .cancelled)
-        XCTAssertEqual(WebSignInFailure.forSheet(.cancelled, ephemeral: true), .cancelled)
+        XCTAssertEqual(WebSignInFailure.forSheet(.interrupted, announceInterruption: false), .cancelled)
+        XCTAssertEqual(WebSignInFailure.forSheet(.cancelled, announceInterruption: false), .cancelled)
         XCTAssertNil(WebSignInFailure.cancelled.signInMessage)
         // Canary: the same interruption on a sign-in is the sentence.
-        XCTAssertEqual(WebSignInFailure.forSheet(.interrupted, ephemeral: false), .interrupted)
-        XCTAssertEqual(WebSignInFailure.forSheet(.cancelled, ephemeral: false), .cancelled)
+        XCTAssertEqual(WebSignInFailure.forSheet(.interrupted, announceInterruption: true), .interrupted)
+        XCTAssertEqual(WebSignInFailure.forSheet(.cancelled, announceInterruption: true), .cancelled)
         XCTAssertEqual(
             WebSignInFailure.interrupted.signInMessage,
             "Sign-in was interrupted before Google finished. Tap Continue with Google to try again.")
@@ -148,7 +148,8 @@ final class WebSignInLifecycleTests: XCTestCase {
     /// The coordinator that owns the real session is UIKit, so it is not
     /// executed here. These read the source the phone builds: the session
     /// is stored on the long-lived coordinator, a scene change does not
-    /// cancel it, sign-in stays a shared sheet, and a deletion stays private.
+    /// cancel it, and both sheets are private. Sign-in still says when a
+    /// switch tore the sheet down; a deletion does not.
     func testThePhoneKeepsTheSheetOnTheAppAndDoesNotCancelItForASceneChange() throws {
         let platform = try String(contentsOf: Self.project.appendingPathComponent("JarvisApp/Platform/Platform.swift"), encoding: .utf8)
         XCTAssertTrue(platform.contains("session.start()"))
@@ -158,6 +159,10 @@ final class WebSignInLifecycleTests: XCTestCase {
         XCTAssertTrue(platform.contains("self.session = session"))
         XCTAssertTrue(platform.contains("session.prefersEphemeralWebBrowserSession = ephemeral"))
         XCTAssertTrue(platform.contains("callbackScheme: String, ephemeral: Bool = false"))
+        let ephemeralAt = try XCTUnwrap(platform.range(of: "session.prefersEphemeralWebBrowserSession = ephemeral"))
+        let providerAt = try XCTUnwrap(platform.range(of: "session.presentationContextProvider = self"))
+        XCTAssertLessThan(ephemeralAt.lowerBound, providerAt.lowerBound, "a private sheet is ignored when the flag is set after the anchor")
+        XCTAssertTrue(platform.contains("func forgetGoogleAccount()"))
         XCTAssertTrue(platform.contains("WebSignInFailure.forSheet"))
         XCTAssertTrue(platform.contains("static let shared = WebSignInCoordinator()"))
         // The window is captured once, while the app is in front, and the
@@ -172,7 +177,9 @@ final class WebSignInLifecycleTests: XCTestCase {
 
         let model = try String(contentsOf: Self.project.appendingPathComponent("JarvisApp/JarvisApp.swift"), encoding: .utf8)
         XCTAssertEqual(model.components(separatedBy: "return WebSignInWording.interrupted").count - 1, 1)
-        XCTAssertEqual(model.components(separatedBy: "ephemeral: true").count - 1, 1)
+        XCTAssertEqual(model.components(separatedBy: "ephemeral: true").count - 1, 2)
+        XCTAssertEqual(model.components(separatedBy: "Platform.forgetGoogleAccount()").count - 1, 2)
+        XCTAssertEqual(model.components(separatedBy: "announceInterruption: false").count - 1, 1)
         XCTAssertTrue(model.contains("client.exchange(code: code, verifier: proof.verifier, deviceName: Platform.deviceName)"))
         XCTAssertTrue(model.contains("func freshSignIn"))
         let deletion = model.components(separatedBy: "func freshSignIn").dropFirst().joined()

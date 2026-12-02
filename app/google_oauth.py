@@ -350,6 +350,8 @@ def start_login(request: Request, response: Response):
             scopes=list(LOGIN_SCOPES),
             redirect_uri=redirect_uri,
         )
+        # select_account: a cookie for one Gmail address must not skip the
+        # chooser. Sign-in does not ask for consent or a refresh token.
         loc, _ = flow.authorization_url(
             state=nonce,
             prompt="select_account",
@@ -389,7 +391,10 @@ def start_reauth(request: Request, person: str, confirm: str, redirect: str, ema
         )
         loc, _ = flow.authorization_url(
             state=nonce,
-            prompt="select_account",
+            # select_account shows the chooser; login forces a password or
+            # the second step, so a cookie is not a fresh sign-in. login_hint
+            # names whose account this deletion is for.
+            prompt="select_account login",
             login_hint=email,
             claims=_AUTH_TIME_CLAIM,
             include_granted_scopes="false",
@@ -437,7 +442,7 @@ def start_connect(request: Request, response: Response, sess: dict, purpose: str
         loc, _ = flow.authorization_url(
             state=nonce,
             access_type="offline",
-            prompt="consent",
+            prompt="select_account consent",
             include_granted_scopes="false",
         )
         verifier = flow.code_verifier

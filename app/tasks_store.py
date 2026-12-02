@@ -46,6 +46,7 @@ drift apart within a week. Every lifecycle event and every counter is bumped
 in here, once, and a per-caller emit is a per-caller chance to forget.
 """
 
+import logging
 import os
 import re
 import secrets
@@ -57,6 +58,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from . import config
+
+log = logging.getLogger("app.tasks")
 
 DB_PATH = Path(
     os.environ.get("JARVIS_TASKS_DB", str(config.HERMES_HOME / "state" / "jarvis_tasks.db"))
@@ -177,11 +180,21 @@ def init() -> None:
             """
         )
         # FORWARD MIGRATIONS GO HERE, guarded on the live column set — the
-        # same shape threads.py uses. There are none yet; the hook exists so
-        # PROMPT 4/5 can add a column with three lines instead of a script.
+        # same shape threads.py uses.
+        # private + source_owner: a task taken from one person's texts, mail,
+        # or calls. 0 is the shared team list. See can_see().
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
-        _ = cols  # nothing to add yet
+        if "private" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
+        if "source_owner" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN source_owner TEXT")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_private ON tasks(private, source_owner)")
+        marked = _backfill_private(conn)
         conn.commit()
+        if marked:
+            log.info("tasks: marked %s existing private-source task(s)", marked)
+            _bump("tasks_private_backfill", marked)
         _initialised = True
 
 
@@ -419,16 +432,28 @@ def create(title: str, created_by: str, **fields: Any) -> Dict[str, Any]:
     assignee = _check_assignee(fields.get("assignee"))
     detail = fields.get("detail")
     detail = (str(detail).strip() or None) if detail is not None else None
+    external_ref = fields.get("external_ref")
+    source_owner = (str(fields["source_owner"]).strip() if fields.get("source_owner") else "") or None
+    private = 1 if fields.get("private") else 0
+    # A text or personal-mail line is private even when the caller forgot the
+    # flag. The source owner is the person whose inbox or phone it came from,
+    # which for the watchers is the assignee.
+    if not private and looks_private(detail, external_ref, 0):
+        private = 1
+        source_owner = source_owner or assignee
+    elif private and not source_owner:
+        source_owner = assignee
 
     now = _now()
     task_id = _new_id()
     conn = _ensure()
     conn.execute(
         "INSERT INTO tasks (task_id, title, detail, assignee, created_by, source, source_ref, "
-        "priority, deadline, status, stale, created_at, updated_at, external_ref) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?)",
+        "priority, deadline, status, stale, created_at, updated_at, external_ref, "
+        "private, source_owner) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?, ?)",
         (task_id, title, detail, assignee, created_by, source, fields.get("source_ref"),
-         priority, deadline, now, now, fields.get("external_ref")),
+         priority, deadline, now, now, external_ref, private, source_owner),
     )
     conn.commit()
     _bump(f"tasks_created.{source}")
@@ -726,15 +751,258 @@ def query(status: Union[None, str, Sequence[str]] = None,
 
 
 def counts() -> Dict[str, int]:
+    """Unscoped totals. The screen uses counts_for(), which hides private rows."""
+    return counts_for(None, None, unscoped=True)
+
+
+# ── who may see a task ────────────────────────────────────────────────────────
+#
+# A task taken from one person's texts, personal mail, or calls is private to
+# the source owner, plus anyone it is explicitly assigned to, plus a real
+# person who created it. Another admin or owner does not see it by role.
+# A break-glass operator does not see it at all. Everything else is the
+# shared team list.
+#
+# Someone who can see the row but is not the source owner gets the source
+# line replaced with PRIVATE_LINE. Chat names, phone numbers, and subjects
+# do not leave the source owner's session.
+
+PRIVATE_LINE = "From a private source"
+_RANK = "CASE WHEN status = 'done' THEN 1 ELSE 0 END"
+
+
+def looks_private(detail: Optional[str], external_ref: Optional[str], private: Any = 0) -> bool:
+    if int(private or 0) == 1:
+        return True
+    ref = external_ref or ""
+    text = detail or ""
+    if ref.startswith("imessage:") or ref.startswith("gmail:"):
+        return True
+    if "texts, chat:" in text:
+        return True
+    if text.startswith("From ") and ", subject:" in text:
+        return True
+    return False
+
+
+def _private_sql() -> str:
+    """Rows whose source is one person's phone or mailbox."""
+    return (
+        "(COALESCE(private, 0) = 1 "
+        "OR IFNULL(external_ref, '') LIKE 'imessage:%' "
+        "OR IFNULL(external_ref, '') LIKE 'gmail:%' "
+        "OR IFNULL(detail, '') LIKE '%texts, chat:%' "
+        "OR (IFNULL(detail, '') LIKE 'From %' AND IFNULL(detail, '') LIKE '%, subject:%'))"
+    )
+
+
+def _scope_sql(person: Optional[str], role: Optional[str], unscoped: bool = False) -> Tuple[str, List[Any]]:
+    """The WHERE fragment for one viewer. unscoped is the internal full table."""
+    if unscoped:
+        return "1 = 1", []
+    shape = _private_sql()
+    if not person or role == "operator":
+        return f"NOT {shape}", []
+    return (
+        f"(NOT {shape} OR source_owner = ? OR assignee = ? "
+        f"OR (created_by = ? AND created_by != 'jarvis'))",
+        [person, person, person],
+    )
+
+
+def can_see(task: Dict[str, Any], person: Optional[str], role: Optional[str]) -> bool:
+    if not looks_private(task.get("detail"), task.get("external_ref"), task.get("private")):
+        return True
+    if role == "operator" or not person:
+        return False
+    if person == task.get("source_owner"):
+        return True
+    if task.get("assignee") and person == task.get("assignee"):
+        return True
+    created = task.get("created_by")
+    return bool(created and created != "jarvis" and person == created)
+
+
+def present(task: Dict[str, Any], person: Optional[str]) -> Dict[str, Any]:
+    """The row a session may be given. Source lines stay with the source owner."""
+    row = dict(task)
+    private = looks_private(row.get("detail"), row.get("external_ref"), row.get("private"))
+    if private and person != row.get("source_owner"):
+        row["detail"] = PRIVATE_LINE
+        row["source_ref"] = None
+        row["external_ref"] = None
+    return row
+
+
+def _backfill_private(conn: sqlite3.Connection) -> int:
+    """Mark existing text and personal-mail tasks private. Idempotent.
+
+    Does not delete anything. A second run matches nothing because those
+    rows are already private = 1. source_owner stays the assignee, which is
+    the person the watcher filed the task for.
+    """
+    cur = conn.execute(
+        f"""UPDATE tasks
+               SET private = 1,
+                   source_owner = COALESCE(source_owner, assignee)
+             WHERE COALESCE(private, 0) = 0
+               AND assignee IS NOT NULL
+               AND {_private_sql()}"""
+    )
+    return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+
+
+def backfill_private() -> int:
+    """The same update init() runs, for a one-shot after an upgrade."""
     conn = _ensure()
-    one = lambda q, a=(): conn.execute(q, a).fetchone()[0]  # noqa: E731
+    marked = _backfill_private(conn)
+    conn.commit()
+    if marked:
+        log.info("tasks: marked %s existing private-source task(s)", marked)
+        _bump("tasks_private_backfill", marked)
+    return marked
+
+
+def _split_cursor(cursor: str) -> Tuple[int, str, str]:
+    parts = (cursor or "").split("\t")
+    if len(parts) != 3:
+        raise TaskError("The page cursor is not one this list issued.")
+    try:
+        rank = int(parts[0])
+    except ValueError:
+        raise TaskError("The page cursor is not one this list issued.")
+    if rank not in (0, 1) or not parts[1] or not parts[2]:
+        raise TaskError("The page cursor is not one this list issued.")
+    return rank, parts[1], parts[2]
+
+
+def _cursor_of(row: Dict[str, Any]) -> str:
+    rank = 1 if row.get("status") == "done" else 0
+    return f"{rank}\t{row['created_at']}\t{row['task_id']}"
+
+
+def _where(status: Union[None, str, Sequence[str]] = None,
+           priority: Optional[str] = None, assignee: Optional[str] = None,
+           stale: Optional[bool] = None, archived: bool = False,
+           person: Optional[str] = None, role: Optional[str] = None,
+           unscoped: bool = False) -> Tuple[str, List[Any]]:
+    sql = ["status " + ("= 'archived'" if archived else "!= 'archived'")]
+    args: List[Any] = []
+    if status:
+        wanted = [status] if isinstance(status, str) else list(status)
+        sql.append(f"status IN ({', '.join('?' for _ in wanted)})")
+        args.extend(wanted)
+    if priority:
+        sql.append("priority = ?")
+        args.append(priority)
+    if assignee:
+        sql.append("assignee = ?")
+        args.append(assignee)
+    if stale is not None:
+        sql.append("stale = ?")
+        args.append(1 if stale else 0)
+    clause, cargs = _scope_sql(person, role, unscoped=unscoped)
+    sql.append(clause)
+    args.extend(cargs)
+    return " AND ".join(sql), args
+
+
+def _after_cursor(cursor: str) -> Tuple[str, List[Any]]:
+    rank, created_at, task_id = _split_cursor(cursor)
+    return (
+        f"({_RANK} > ? OR ({_RANK} = ? AND created_at < ?) "
+        f"OR ({_RANK} = ? AND created_at = ? AND task_id < ?))",
+        [rank, rank, created_at, rank, created_at, task_id],
+    )
+
+
+def query_page(status: Union[None, str, Sequence[str]] = None,
+               priority: Optional[str] = None, assignee: Optional[str] = None,
+               stale: Optional[bool] = None, archived: bool = False,
+               person: Optional[str] = None, role: Optional[str] = None,
+               limit: Optional[int] = None, cursor: Optional[str] = None
+               ) -> Tuple[List[Dict[str, Any]], Optional[str], int]:
+    """One page of the tasks this person may see, plus the next cursor.
+
+    Order matches the unpaged list: open work first, newest first, finished
+    work underneath. The cursor is that order, so a page never skips or
+    repeats. `count` is the full filtered total, not the page length.
+    """
+    where, args = _where(status, priority, assignee, stale, archived, person, role)
+    page_where, page_args = where, list(args)
+    if cursor:
+        extra, extra_args = _after_cursor(cursor)
+        page_where = f"{where} AND {extra}"
+        page_args.extend(extra_args)
+    conn = _ensure()
+    today = _today()
+    total = conn.execute(f"SELECT COUNT(*) FROM tasks WHERE {where}", args).fetchone()[0]
+    sql = (
+        f"SELECT * FROM tasks WHERE {page_where} "
+        f"ORDER BY {_RANK}, created_at DESC, task_id DESC"
+    )
+    qargs = page_args
+    if limit:
+        sql += " LIMIT ?"
+        qargs.append(int(limit) + 1)
+    fetched = [_row(r, today) for r in conn.execute(sql, qargs).fetchall()]
+    next_cursor = None
+    if limit and len(fetched) > limit:
+        fetched = fetched[:limit]
+        next_cursor = _cursor_of(fetched[-1])
+    return [present(r, person) for r in fetched], next_cursor, int(total)
+
+
+def counts_for(person: Optional[str], role: Optional[str], unscoped: bool = False) -> Dict[str, int]:
+    """Counts over the rows this person may see, not the page and not the table."""
+    clause, args = _scope_sql(person, role, unscoped=unscoped)
+    conn = _ensure()
     today = _today().isoformat()
+
+    def one(extra: str, extra_args: Sequence[Any] = ()) -> int:
+        return conn.execute(
+            f"SELECT COUNT(*) FROM tasks WHERE {clause} AND {extra}",
+            list(args) + list(extra_args),
+        ).fetchone()[0]
+
     return {
-        "open": one("SELECT COUNT(*) FROM tasks WHERE status = 'open'"),
-        "in_progress": one("SELECT COUNT(*) FROM tasks WHERE status = 'in_progress'"),
-        "done": one("SELECT COUNT(*) FROM tasks WHERE status = 'done'"),
-        "stale": one("SELECT COUNT(*) FROM tasks WHERE stale = 1 AND status IN ('open','in_progress')"),
-        "overdue": one("SELECT COUNT(*) FROM tasks WHERE deadline < ? AND status IN ('open','in_progress')",
-                       (today,)),
-        "archived": one("SELECT COUNT(*) FROM tasks WHERE status = 'archived'"),
+        "open": one("status = 'open'"),
+        "in_progress": one("status = 'in_progress'"),
+        "done": one("status = 'done'"),
+        "stale": one("stale = 1 AND status IN ('open','in_progress')"),
+        "overdue": one("deadline < ? AND status IN ('open','in_progress')", (today,)),
+        "archived": one("status = 'archived'"),
     }
+
+
+def assignee_choices(person: Optional[str], role: Optional[str]) -> List[Dict[str, str]]:
+    """Who-chips for the visible list, not just the page on screen."""
+    clause, args = _scope_sql(person, role)
+    rows = _ensure().execute(
+        f"SELECT DISTINCT assignee FROM tasks WHERE {clause} "
+        "AND status != 'archived' AND assignee IS NOT NULL ORDER BY assignee",
+        args,
+    ).fetchall()
+    return [{"person_key": r[0], "name": _display_name(r[0]) or r[0]} for r in rows]
+
+
+def hidden_task_ids(task_ids: Iterable[str], person: Optional[str], role: Optional[str]) -> set:
+    """Task ids in this batch that this person must not see, including titles."""
+    ids = [str(t) for t in task_ids if t]
+    if not ids:
+        return set()
+    marks = ", ".join("?" for _ in ids)
+    rows = _ensure().execute(
+        f"SELECT * FROM tasks WHERE task_id IN ({marks})", ids).fetchall()
+    hidden = set()
+    for r in rows:
+        task = dict(r)
+        if not can_see(task, person, role):
+            hidden.add(task["task_id"])
+    return hidden
+
+
+def open_for(person: Optional[str], role: Optional[str], limit: int = 50) -> List[Dict[str, Any]]:
+    """Open work this person may see. The digest and Ask must use this, not query()."""
+    rows, _, _ = query_page(status=ACTIVE, person=person, role=role, limit=limit)
+    return rows

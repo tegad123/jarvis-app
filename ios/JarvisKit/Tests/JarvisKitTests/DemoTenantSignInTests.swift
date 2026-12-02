@@ -63,7 +63,7 @@ final class DemoTenantSignInTests: XCTestCase {
 
         let neither = try await offered(#"{"pin": false, "passphrase": true, "google": false, "apple": false}"#)
         XCTAssertEqual(SignInChoices(neither).controls, [])
-        XCTAssertEqual(SignInWording.subtitle(neither), "This Jarvis has no sign-in for the iPhone app.")
+        XCTAssertEqual(SignInWording.subtitle(neither), "This server has no sign-in for the iPhone app.")
     }
 
     /// The operator passphrase is never a control on the phone, offered or not.

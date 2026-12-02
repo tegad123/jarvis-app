@@ -22,7 +22,7 @@ The one thing the server gained for it is Sign in with Apple
 | `JarvisApp/JarvisApp/Preview/Previews.swift` | A `#Preview` per reference screenshot, on the same invented rows, with times in America/Chicago whatever the Mac's zone. |
 | `JarvisApp/JarvisApp/Preview/LaunchPreview.swift` | Debug builds only: `-JarvisPreview <nn>` opens the app on that preview. |
 | `JarvisApp/JarvisApp/Fonts/` | Geist Regular, Medium and SemiBold (SIL Open Font License, `OFL.txt`), the web's typeface. |
-| `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (#2563EB, `--jm-accent`) and `AppIcon`. |
+| `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (navy `#101C38` in light, white in dark) and `AppIcon`. |
 | `reference/web/` | A stub server and a headless-Chrome capture of every web screen at phone size; `screens/` holds the pictures. |
 | `reference/typecheck/` | A Linux type-check of the app's sources against a hand-written copy of the SwiftUI declarations they use, and tests of the app's layout arithmetic. |
 
@@ -198,8 +198,9 @@ with Apple; with neither it shows no button and says so
 
 Confirm with Google:
 
-1. The phone posts `{"purpose": "account-deletion"}` or
-   `{"purpose": "team-deletion"}` to `/api/account/confirm/google` and gets
+1. The phone posts `{"purpose": "account-deletion"}`,
+   `{"purpose": "self-deletion"}`, or `{"purpose": "team-deletion"}` to
+   `/api/account/confirm/google` and gets
    back a `start_url` that is good for two minutes.
 2. It opens that page only when it is `/app/confirm` on the tenant's own
    origin: the same scheme, host and port, no name in front of the host
@@ -242,14 +243,23 @@ already has. If the Postgres role cannot delete the append-only audit log,
 those rows stay and the response says so. The per-person request below is
 unchanged and is not this action.
 
-## Sign-in off, deletion still pending
+## Delete your own account
 
-`POST /api/account/deletion-request` with a fresh sign-in (see above) and
-the words `request-account-deletion` disables that person and writes a
-`deletion_requests` row whose status is `pending`. The JSON `deleted` field is
-false. Leads, tasks, and messages stay. The only owner is refused. This is not
-account deletion. Removing the person and their shared history is still a
-release blocker because those records belong to the tenant, not only to them.
+A member or an admin deletes their own account with
+`POST /api/account/self-deletion`. It takes a fresh sign-in (see above), the
+typed phrase `delete my account`, a one-time nonce from
+`POST /api/account/self-deletion/challenge`, and the header
+`X-Jarvis-Confirm: delete-my-account`. The account row goes, and so do the
+Apple link, the personal Google token, the browser profile, synced
+iMessages, the private Ask line, and every channel or chat message that
+person wrote. Leads, tasks, and other people's messages stay. The response
+lists what stayed.
+An owner is refused: they delete the team, or ownership is transferred on
+the host and then they use this route.
+
+`POST /api/account/deletion-request` is unchanged. It still only turns a
+sign-in off and writes a pending `deletion_requests` row. The phone does
+not call it for the signed-in person.
 
 Either way the Apple link is removed and, when the server has a Sign in
 with Apple key, the token Apple issued is revoked. The response's `apple`
@@ -270,7 +280,7 @@ The sign-in screen has two buttons and nothing to type into: Continue with
 Google and Continue with Apple. Each is drawn only when the tenant offers
 it (`/api/auth/methods`), so a tenant with no Google client shows no Google
 button. A tenant that offers neither shows no button and one sentence:
-"This Jarvis has no sign-in for the iPhone app." (`SignInChoices`,
+"This server has no sign-in for the iPhone app." (`SignInChoices`,
 `SignInWording`). Google runs in the system sign-in sheet against the
 tenant's own `/app/start` page and comes back with a one-time code that the
 app trades for this phone's tokens (`app/devices.py`).

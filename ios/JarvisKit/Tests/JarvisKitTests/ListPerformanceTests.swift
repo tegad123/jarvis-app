@@ -1,0 +1,65 @@
+import XCTest
+@testable import JarvisKit
+
+/// A long list must not build a date formatter per row, and a paged task
+/// payload must decode without the fields a preview fixture leaves out.
+final class ListPerformanceTests: XCTestCase {
+    override func tearDown() {
+        JarvisFormat.resetFormattersForTests()
+        super.tearDown()
+    }
+
+    func testFormattingHundredsOfRowsReusesOneFormatter() {
+        JarvisFormat.resetFormattersForTests()
+        JarvisFormat.locale = Locale(identifier: "en_US")
+        JarvisFormat.timeZone = TimeZone(identifier: "America/Chicago")!
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        for index in 0..<708 {
+            let day = start.addingTimeInterval(Double(index) * 86_400)
+            _ = JarvisFormat.string(day, template: "MMMd")
+            _ = JarvisTime.relative(day, now: start.addingTimeInterval(10 * 86_400))
+            _ = JarvisTime.durationOpen(index % 20)
+        }
+        XCTAssertEqual(JarvisFormat.formatterBuilds, 1)
+    }
+
+    func testTaskPageDecodesTheCursorAndDropsNothingRequired() throws {
+        let json = """
+        {"tasks":[{"task_id":"tk_1","title":"Meet with Tony","detail":"From a private source","status":"open"}],
+         "counts":{"open":708,"in_progress":0,"stale":2},"count":708,
+         "next_cursor":"0\\t2026-01-01T00:00:00+00:00\\ttk_1",
+         "assignees":[{"person_key":"owner","name":"Spencer Huck"}],
+         "source":"store","bodies_visible":true}
+        """.data(using: .utf8)!
+        let page = try JSONDecoder().decode(TasksResponse.self, from: json)
+        XCTAssertEqual(page.tasks.count, 1)
+        XCTAssertEqual(page.tasks[0].detail, "From a private source")
+        XCTAssertEqual(page.count, 708)
+        XCTAssertEqual(page.nextCursor?.isEmpty, false)
+        XCTAssertEqual(page.assignees?.first?.name, "Spencer Huck")
+        XCTAssertEqual(page.counts?.open, 708)
+    }
+
+    func testPreviewTaskPayloadStillDecodesWithoutACursor() throws {
+        let json = #"{"tasks":[],"counts":{},"source":"store","bodies_visible":true}"#.data(using: .utf8)!
+        let page = try JSONDecoder().decode(TasksResponse.self, from: json)
+        XCTAssertNil(page.nextCursor)
+        XCTAssertNil(page.assignees)
+        XCTAssertTrue(page.tasks.isEmpty)
+    }
+
+    func testLeadPageAndChatHistoryDecodeThePageFields() throws {
+        let leads = """
+        {"leads":[],"count":300,"next_offset":80,"counts":{"all":300,"due":12,"needs_touch":4,"hot":1,"new":2},"source":"store"}
+        """.data(using: .utf8)!
+        let leadPage = try JSONDecoder().decode(LeadsResponse.self, from: leads)
+        XCTAssertEqual(leadPage.nextOffset, 80)
+        XCTAssertEqual(leadPage.counts?.due, 12)
+        XCTAssertEqual(leadPage.count, 300)
+
+        let history = #"{"messages":[],"last_id":400,"has_more":true}"#.data(using: .utf8)!
+        let chat = try JSONDecoder().decode(ChatHistory.self, from: history)
+        XCTAssertEqual(chat.hasMore, true)
+        XCTAssertEqual(chat.lastId, 400)
+    }
+}

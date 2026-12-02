@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Team channels: people talk to each other, @jarvis brings Jarvis in.
+"""Team channels: people talk to each other, @yamin (and the old @jarvis) brings Jarvis in.
 
 Starts its OWN sandbox (port 8713, box /tmp/claude-0/-root/channels-sandbox)
 with the gateway pointed at a stub this script runs, so every request Jarvis
@@ -334,6 +334,15 @@ try:
        and rows[-1]["content"].startswith("Stub reply"), f"{rows[-2:]}")
     ck("saved names the reply's row", ev[-1].get("ids") == [rows[-1]["id"]], f"{ev[-1]}")
     ck("counter channel_jarvis_called +1", counter("channel_jarvis_called") - k0 == 1)
+
+    print("\n── 5b. @yamin is the same call; a longer word is not ─────────────")
+    c0, k0 = calls(), counter("channel_jarvis_called")
+    code, ev = post(J["dana"], ch, f"@yamin when is the inspection? {RUN}")
+    ck("@yamin calls the assistant", code == 200 and ev and ev[0]["jarvis"] is True and calls() - c0 == 1
+       and counter("channel_jarvis_called") - k0 == 1, f"{[e['type'] for e in ev]}")
+    c0 = calls()
+    code, ev = post(J["priya"], ch, f"@yaminbot is not it {RUN}")
+    ck("@yaminbot does not call the assistant", ev and ev[0]["jarvis"] is False and calls() - c0 == 0)
 
     print("\n── 6. the whole channel, past the old 40-turn window ─────────────")
     for i in range(45):

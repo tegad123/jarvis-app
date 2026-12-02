@@ -100,18 +100,50 @@ def load_events(skill: Optional[str] = None,
     return _notify.read_feed(limit=limit, skill=skill, kind=kind)
 
 
+def _task_ids(event: Dict[str, Any]) -> List[str]:
+    ids = []
+    for att in event.get("attachments") or []:
+        if isinstance(att, dict) and att.get("task_id"):
+            ids.append(str(att["task_id"]))
+    return ids
+
+
+def drop_unseen_tasks(events: List[Dict[str, Any]], person: Optional[str],
+                      role: Optional[str]) -> List[Dict[str, Any]]:
+    """Private-source tasks stay out of Activity, including the headline.
+
+    viewer=None used to mean the whole feed. A private task is not part of
+    that: an admin who is not the source owner or the assignee does not see
+    the title, and neither does an operator.
+    """
+    ids: List[str] = []
+    for event in events:
+        ids.extend(_task_ids(event))
+    if not ids:
+        return events
+    from . import tasks_store
+    hidden = tasks_store.hidden_task_ids(ids, person, role)
+    if not hidden:
+        return events
+    return [event for event in events if not any(tid in hidden for tid in _task_ids(event))]
+
+
 def query(limit: int = 50,
           skill: Optional[str] = None,
           kind: Optional[str] = None,
           destination: Optional[str] = None,
           since: Optional[str] = None,
-          viewer: Optional[str] = None) -> Dict[str, Any]:
+          before: Optional[str] = None,
+          viewer: Optional[str] = None,
+          person: Optional[str] = None,
+          role: Optional[str] = None) -> Dict[str, Any]:
     """Filtered, newest-first slice of the feed for /api/feed.
 
     `total` counts everything matching the filters, so a client can tell a short
     page from an exhausted feed.
     """
     events = scope(load_events(skill=skill, kind=kind), viewer)
+    events = drop_unseen_tasks(events, person, role)
 
     if destination:
         events = [e for e in events if e.get("destination") == destination]
@@ -119,6 +151,8 @@ def query(limit: int = 50,
         # String comparison is safe here: every ts is written by
         # datetime.isoformat() on a UTC-aware value, so the encoding is uniform.
         events = [e for e in events if (e.get("ts") or "") > since]
+    if before:
+        events = [e for e in events if (e.get("ts") or "") < before]
 
     total = len(events)
     page = list(reversed(events[-limit:])) if limit else list(reversed(events))
@@ -158,7 +192,9 @@ def _parse_ts(ts: Any) -> Optional[datetime]:
 
 
 def summary(tz_name: Optional[str] = None,
-            viewer: Optional[str] = None) -> Dict[str, Any]:
+            viewer: Optional[str] = None,
+            person: Optional[str] = None,
+            role: Optional[str] = None) -> Dict[str, Any]:
     """Today's event counts by kind, computed over the WHOLE feed.
 
     WHY THIS EXISTS: the hero says "TODAY", and the client used to compute that
@@ -182,7 +218,7 @@ def summary(tz_name: Optional[str] = None,
 
     # Scoped BEFORE counting: the hero must agree with the list under it, or
     # a member reads "3 today" over two rows and assumes the app is broken.
-    events = scope(load_events(), viewer)
+    events = drop_unseen_tasks(scope(load_events(), viewer), person, role)
     counts: Dict[str, int] = {}
     total = 0
     for e in events:

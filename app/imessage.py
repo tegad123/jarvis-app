@@ -141,6 +141,23 @@ def message_count(person: str) -> int:
     return int(_db().execute("SELECT count(*) AS n FROM imessages WHERE person_key=?", (person,)).fetchone()["n"])
 
 
+def erase_person(person: str) -> Dict[str, int]:
+    """Delete this person's synced texts, Mac pairings and Mac devices.
+    Account erasure calls this. The texts are that person's only; channel
+    messages are not stored here. Logs and counts."""
+    conn = _db()
+    with conn:
+        messages = conn.execute("DELETE FROM imessages WHERE person_key=?", (person,)).rowcount
+        devices_n = conn.execute("DELETE FROM mac_devices WHERE person_key=?", (person,)).rowcount
+        pairings = conn.execute("DELETE FROM mac_pairings WHERE person_key=?", (person,)).rowcount
+    broker._bump("imessage_person_erased")
+    log.warning(
+        "imessage: erased %s (messages=%s devices=%s pairings=%s)",
+        person, messages, devices_n, pairings,
+    )
+    return {"messages": messages, "devices": devices_n, "pairings": pairings}
+
+
 def disconnect(person: str, device_id: str) -> bool:
     """Revoke the device and delete everything it synced for this person."""
     conn = _db()

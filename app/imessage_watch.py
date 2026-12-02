@@ -230,6 +230,7 @@ def _add_tasks(guid: str, chat: str, tasks: List[Dict[str, str]]) -> List[str]:
                 task["title"], "jarvis", source="chat", assignee="owner",
                 detail=f"From Spencer's texts, chat: {chat}"[:2000],
                 deadline=deadline, source_ref=guid, external_ref=f"imessage:{guid}:{i}",
+                private=True, source_owner=PERSON,
             )
         except Exception as exc:
             if "UNIQUE" in str(exc).upper():

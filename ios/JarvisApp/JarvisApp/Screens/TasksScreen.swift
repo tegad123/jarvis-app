@@ -1,19 +1,28 @@
 import SwiftUI
 import JarvisKit
 
-/// Tasks: the shared list. The whole team sees the whole list. What each
-/// role may do is enforced by the API; the flags here only decide whether a
-/// control is drawn. Follows frontend/src/screens/Tasks.tsx.
+/// Tasks this person may see. Private texts and personal mail stay with the
+/// source owner unless the task is assigned here. The list is one page at a
+/// time. What each role may do is enforced by the API. Follows
+/// frontend/src/screens/Tasks.tsx.
 struct TasksScreen: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.jmMenu) private var menu
+    @Environment(\.jmAsk) private var ask
 
     var people: [PersonChoice]
+
+    private static let pageSize = 40
 
     @State private var data: TasksResponse?
     @State private var problem: LoadProblem?
     @State private var busy = false
+    @State private var loadingMore = false
+    @State private var generation = 0
     @State private var composing: Bool
-    @State private var statusFilter: String?
+    @State private var segment = "Open"
+    @State private var inProgress = false
+    @State private var filtersOpen = false
     @State private var priorityFilter: String?
     @State private var assigneeFilter: String?
     @State private var quietFilter: String?
@@ -37,8 +46,11 @@ struct TasksScreen: View {
         people.map { SelectOption(value: $0.personKey, label: $0.name.isEmpty ? $0.personKey : $0.name) }
     }
 
-    /// Everyone who has a task, in the order they first appear.
+    /// Everyone with a visible task. The server counts the whole list, not this page.
     private var assignees: [SelectOption] {
+        if let remote = data?.assignees {
+            return remote.map { SelectOption(value: $0.personKey, label: $0.name.isEmpty ? $0.personKey : $0.name) }
+        }
         var seen: [SelectOption] = []
         for task in data?.tasks ?? [] {
             guard let key = task.assignee, !key.isEmpty, !seen.contains(where: { $0.value == key }) else { continue }
@@ -48,17 +60,37 @@ struct TasksScreen: View {
         return seen
     }
 
+    /// The page, then the tab. Open drops done tasks even when a response
+    /// still contains them.
     private var visible: [TaskItem] {
-        var all = data?.tasks ?? []
-        if let statusFilter { all = all.filter { $0.status == statusFilter } }
-        if let priorityFilter { all = all.filter { $0.priority == priorityFilter } }
-        if let assigneeFilter { all = all.filter { $0.assignee == assigneeFilter } }
-        if quietFilter != nil { all = all.filter { $0.stale == true } }
-        return all
+        (data?.tasks ?? []).filter { task in
+            let status = task.status ?? "open"
+            if inProgress { return status == "in_progress" }
+            switch segment {
+            case "Done": return status == "done"
+            case "All": return status != "archived"
+            default: return status != "done" && status != "archived"
+            }
+        }
+    }
+
+    /// Open means not done: open and in progress, including gone quiet.
+    /// The server pages that set, so a page is not full of hidden done rows.
+    private var statusQuery: String? {
+        if inProgress { return "in_progress" }
+        switch segment {
+        case "Done": return "done"
+        case "All": return nil
+        default: return "open,in_progress"
+        }
+    }
+
+    private var queryKey: String {
+        "\(statusQuery ?? "")|\(priorityFilter ?? "")|\(assigneeFilter ?? "")|\(quietFilter ?? "")"
     }
 
     private var filtered: Bool {
-        statusFilter != nil || priorityFilter != nil || assigneeFilter != nil || quietFilter != nil
+        inProgress || segment == "Done" || priorityFilter != nil || assigneeFilter != nil || quietFilter != nil
     }
 
     private static let elsewhere = "Tasks for this tenant live in the assistant’s own list."
@@ -72,75 +104,148 @@ struct TasksScreen: View {
     }
 
     var body: some View {
-        Page(title: "Tasks", subtitle: subtitle) {
+        VStack(spacing: 0) {
+            CFBar(title: "Tasks", subtitle: subtitle, onLeading: { menu?() }) {
+                if canWrite {
+                    CFIconButton(name: .plus, label: "New task") { composing = true }
+                        .disabled(busy)
+                } else {
+                    Color.clear.frame(width: 44, height: 44)
+                }
+            }
+            ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if composing {
+                    quickAdd.padding(.horizontal, 16).padding(.bottom, 8)
+                }
+
+                if let problem {
+                    ErrorState(
+                        label: "Tasks unavailable", message: problem.message, detail: problem.detail,
+                        stale: !(data?.tasks ?? []).isEmpty, onRetry: { Task { await reload() } })
+                }
+
+                if store {
+                    HStack(spacing: 8) {
+                        CFSegment(options: ["Open", "Done", "All"], selected: inProgress ? "" : segment) { choice in
+                            inProgress = false
+                            segment = choice
+                        }
+                        Button {
+                            filtersOpen.toggle()
+                        } label: {
+                            CFIcon(name: .filters, size: 20)
+                                .foregroundStyle(Color.cfFg)
+                                .frame(width: 44, height: 44)
+                                .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        }
+                        .buttonStyle(JMPlainStyle())
+                        .accessibilityLabel("Filters")
+                        .accessibilityAddTraits(filtersOpen ? .isSelected : [])
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    if filtersOpen {
+                        VStack(alignment: .leading, spacing: JM.Space.s2) {
+                            FilterChips(
+                                label: "Show",
+                                options: [SelectOption(value: "in_progress", label: "In progress")],
+                                active: inProgress ? "in_progress" : nil,
+                                hideAll: true
+                            ) { choice in
+                                inProgress = choice != nil
+                            }
+                            FilterChips(
+                                label: "Level",
+                                options: ["high", "medium", "low"].map { SelectOption(value: $0, label: TaskWording.priorityLabel($0)) },
+                                active: priorityFilter
+                            ) { priorityFilter = $0 }
+                            if !assignees.isEmpty {
+                                FilterChips(label: "Who", options: assignees, active: assigneeFilter) { assigneeFilter = $0 }
+                            }
+                            if (data?.counts?.stale ?? 0) > 0 {
+                                FilterChips(
+                                    label: "Quiet", options: [SelectOption(value: "stale", label: "Gone quiet")],
+                                    active: quietFilter
+                                ) { quietFilter = $0 }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                    }
+                }
+
+                if data == nil && problem == nil {
+                    LoadingLine()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, JM.Space.s8)
+                } else if let data, data.source != "store" {
+                    EmptyState(icon: .tasks, text: data.notice ?? Self.elsewhere)
+                } else if visible.isEmpty && problem == nil {
+                    EmptyState(icon: .tasks, text: filtered ? "No tasks match those filters." : "Nothing on the list yet.")
+                } else {
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, task in
+                        TaskRow(
+                            task: task,
+                            canStatus: canWrite && (canManage || (task.assignee != nil && task.assignee == model.personKey)),
+                            canManage: canManage,
+                            people: roster,
+                            busy: busy,
+                            onStatus: { next in
+                                Task { await mutate { try await model.client.setTaskStatus(id: task.taskId, status: next) } }
+                            },
+                            onAssign: { person in
+                                Task { await mutate { try await model.client.assignTask(id: task.taskId, assignee: person) } }
+                            },
+                            onArchive: {
+                                Task { await mutate { try await model.client.archiveTask(id: task.taskId) } }
+                            })
+                            .padding(.leading, 6)
+                            .padding(.trailing, 16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onAppear {
+                                if task.id == visible.last?.id {
+                                    Task { await loadMore() }
+                                }
+                            }
+                    }
+                    if loadingMore {
+                        LoadingLine().frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
             if canWrite {
-                JMButton("New task", icon: .plus, kind: .primary, size: .sm) { composing = true }
-                    .disabled(busy)
-            }
-        } content: {
-            if composing {
-                quickAdd
-            }
-
-            if let problem {
-                ErrorState(
-                    label: "Tasks unavailable", message: problem.message, detail: problem.detail,
-                    stale: !(data?.tasks ?? []).isEmpty, onRetry: { Task { await load() } })
-            }
-
-            if store {
-                VStack(alignment: .leading, spacing: JM.Space.s2) {
-                    FilterChips(
-                        label: "Show",
-                        options: TaskWording.statusCycle.map { SelectOption(value: $0, label: TaskWording.statusLabel($0)) },
-                        active: statusFilter
-                    ) { statusFilter = $0 }
-                    FilterChips(
-                        label: "Level",
-                        options: ["high", "medium", "low"].map { SelectOption(value: $0, label: TaskWording.priorityLabel($0)) },
-                        active: priorityFilter
-                    ) { priorityFilter = $0 }
-                    if !assignees.isEmpty {
-                        FilterChips(label: "Who", options: assignees, active: assigneeFilter) { assigneeFilter = $0 }
+                Button {
+                    ask?("Add a task: ")
+                } label: {
+                    HStack(spacing: 8) {
+                        CFIcon(name: .sparkle, size: 18)
+                        Text("Ask Yamin to add a task")
+                            .font(CFType.font(16, .regular))
                     }
-                    if (data?.counts?.stale ?? 0) > 0 {
-                        FilterChips(
-                            label: "Quiet", options: [SelectOption(value: "stale", label: "Gone quiet")],
-                            active: quietFilter
-                        ) { quietFilter = $0 }
-                    }
-                }
-            }
-
-            if data == nil && problem == nil {
-                LoadingLine()
+                    .foregroundStyle(Color.cfF3)
+                    .padding(.horizontal, 20)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, JM.Space.s8)
-            } else if let data, data.source != "store" {
-                EmptyState(icon: .tasks, text: data.notice ?? Self.elsewhere)
-            } else if visible.isEmpty && problem == nil {
-                EmptyState(icon: .tasks, text: filtered ? "No tasks match those filters." : "Nothing on the list yet.")
-            } else {
-                JMList(items: visible) { task in
-                    TaskRow(
-                        task: task,
-                        canStatus: canWrite && (canManage || (task.assignee != nil && task.assignee == model.personKey)),
-                        canManage: canManage,
-                        people: roster,
-                        busy: busy,
-                        onStatus: { next in
-                            Task { await mutate { try await model.client.setTaskStatus(id: task.taskId, status: next) } }
-                        },
-                        onAssign: { person in
-                            Task { await mutate { try await model.client.assignTask(id: task.taskId, assignee: person) } }
-                        },
-                        onArchive: {
-                            Task { await mutate { try await model.client.archiveTask(id: task.taskId) } }
-                        })
+                    .frame(height: 56)
+                    .background(Color.cfSf, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.cfBd, lineWidth: 1))
                 }
+                .buttonStyle(JMPlainStyle())
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
             }
         }
-        .task { await load() }
+        .background(Color.cfBg.ignoresSafeArea())
+        .task(id: queryKey) {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            await reload()
+        }
     }
 
     private var quickAdd: some View {
@@ -187,12 +292,47 @@ struct TasksScreen: View {
         }
     }
 
-    private func load() async {
+    private func fetch(cursor: String?) async throws -> TasksResponse {
+        try await model.client.tasksResponse(
+            limit: Self.pageSize, cursor: cursor, status: statusQuery, priority: priorityFilter,
+            assignee: assigneeFilter, stale: quietFilter == nil ? nil : true)
+    }
+
+    private func reload() async {
+        generation += 1
+        let gen = generation
         do {
-            data = try await model.client.tasksResponse()
+            let page = try await fetch(cursor: nil)
+            guard gen == generation, !Task.isCancelled else { return }
+            data = page
             problem = nil
         } catch {
+            guard gen == generation, !Task.isCancelled else { return }
             if let words = model.words(for: error, fallback: "Could not load tasks.") {
+                problem = LoadProblem(message: words, detail: nil)
+            }
+        }
+    }
+
+    /// The next page, appended. Leaving the screen cancels this with the view's task.
+    private func loadMore() async {
+        guard let cursor = data?.nextCursor, !cursor.isEmpty, !loadingMore else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        let gen = generation
+        do {
+            let page = try await fetch(cursor: cursor)
+            guard gen == generation, !Task.isCancelled else { return }
+            guard var merged = data else { return }
+            let have = Set(merged.tasks.map(\.id))
+            let kept = page.counts ?? merged.counts
+            merged.tasks.append(contentsOf: page.tasks.filter { !have.contains($0.id) })
+            merged.nextCursor = page.nextCursor
+            merged.counts = kept
+            data = merged
+        } catch {
+            guard gen == generation, !Task.isCancelled else { return }
+            if let words = model.words(for: error, fallback: "Could not load more tasks.") {
                 problem = LoadProblem(message: words, detail: nil)
             }
         }
@@ -206,7 +346,7 @@ struct TasksScreen: View {
         do {
             try await change()
             problem = nil
-            await load()
+            await reload()
         } catch {
             if let words = model.words(for: error, fallback: "That change did not save.") {
                 problem = LoadProblem(message: words, detail: nil)
@@ -230,43 +370,66 @@ struct TaskRow: View {
     private var status: String { task.status ?? "open" }
     private var settled: Bool { status == "done" || status == "archived" }
 
-    private var word: String {
-        status == "archived" ? "Archived" : TaskWording.statusLabel(status)
+    private var dueColor: Color {
+        if task.isOverdue == true { return .cfDg }
+        if (task.dueLabel ?? "").localizedCaseInsensitiveContains("today") { return .cfWn }
+        return .cfF2
     }
 
-    private var meta: [MetaItem] {
-        var items: [MetaItem] = [.plain((task.assigneeName ?? "").isEmpty ? "Unassigned" : (task.assigneeName ?? ""))]
-        if let due = task.dueLabel, !due.isEmpty {
-            items.append(task.isOverdue == true ? .action(due) : .plain(due))
-        }
-        items.append(.plain(JarvisTime.durationOpen(task.daysOpen)))
-        if task.stale == true { items.append(.plain("Gone quiet")) }
-        return items
+    private var who: String {
+        let name = task.assigneeName ?? ""
+        if name.isEmpty { return "Unassigned" }
+        return Wording.firstName(name)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: JM.Space.s1) {
-            HStack(spacing: JM.Space.s2) {
-                pill
+        HStack(alignment: .top, spacing: 2) {
+            checkbox
+            VStack(alignment: .leading, spacing: 6) {
                 Text(task.title)
-                    .jmText(.bodySm)
+                    .font(CFType.font(16, .medium))
                     .strikethrough(settled)
-                    .foregroundStyle(settled ? Color.jmFgSecondary : Color.jmFg)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if task.priority == "high" {
-                    Tag("High")
+                    .foregroundStyle(settled ? Color.cfF2 : Color.cfFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Text(Wording.initials(task.assigneeName))
+                        .font(CFType.font(10, .semibold))
+                        .foregroundStyle(Color.cfFg)
+                        .frame(width: 22, height: 22)
+                        .background(Color.cfRs, in: Circle())
+                        .accessibilityHidden(true)
+                    Text(who)
+                        .font(CFType.font(13, .regular))
+                        .foregroundStyle(Color.cfF2)
+                        .lineLimit(1)
+                    if let due = task.dueLabel, !due.isEmpty {
+                        Text(due)
+                            .font(CFType.font(13, .semibold))
+                            .foregroundStyle(dueColor)
+                            .lineLimit(1)
+                    }
+                    if task.stale == true {
+                        Text("Gone quiet")
+                            .font(CFType.font(13, .semibold))
+                            .foregroundStyle(Color.cfWn)
+                            .lineLimit(1)
+                    }
                 }
-                if task.createdBy == "jarvis" {
-                    SparkGlyph(label: "Filed by Jarvis")
+                if let detail = task.detail, !detail.isEmpty, detail.localizedCaseInsensitiveContains("approval") {
+                    HStack(spacing: 6) {
+                        CFIcon(name: .sparkle, size: 15)
+                        Text(detail)
+                            .font(CFType.font(14, .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.cfFg)
+                    .frame(minHeight: 32, alignment: .leading)
+                } else if let detail = task.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(CFType.font(13, .regular))
+                        .foregroundStyle(Color.cfF2)
+                        .lineLimit(2)
                 }
-            }
-            if let detail = task.detail, !detail.isEmpty {
-                Text(detail).jmText(.bodySm).foregroundStyle(Color.jmFgSecondary).lineLimit(1)
-            }
-            HStack(spacing: JM.Space.s2) {
-                MetaLine(items: meta)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 if canManage {
                     HStack(spacing: JM.Space.s1) {
                         JMSelect(
@@ -275,33 +438,43 @@ struct TaskRow: View {
                             onChange: { onAssign($0.isEmpty ? nil : $0) })
                         JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
                     }
-                    // The web's shrink-0: the facts on the left wrap; the
-                    // picker and Archive keep their width, so a name is
-                    // never cut short of the picker's 180pt limit.
-                    .fixedSize()
                     .disabled(busy)
                 }
             }
-            .frame(minHeight: JM.Size.controlSm)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.cfBd).frame(height: 1) }
         }
     }
 
     @ViewBuilder
-    private var pill: some View {
+    private var checkbox: some View {
+        let done = status == "done"
+        let next = done ? "open" : "done"
+        let mark = ZStack {
+            Circle()
+                .strokeBorder(done ? Color.cfOk : Color.cfF3, lineWidth: 2)
+                .background(Circle().fill(done ? Color.cfOk : Color.clear))
+                .frame(width: 24, height: 24)
+            if done {
+                CFIcon(name: .check, size: 14, weight: 3)
+                    .foregroundStyle(Color.cfOn)
+            }
+        }
+        .frame(width: 44, height: 44)
         if canStatus && status != "archived" {
-            let next = TaskWording.statusCycle[
-                ((TaskWording.statusCycle.firstIndex(of: status) ?? -1) + 1) % TaskWording.statusCycle.count]
             Button {
                 onStatus(next)
             } label: {
-                StatusPill(word: word) { TaskStatusMark(status: status) }
+                mark
             }
             .buttonStyle(JMPlainStyle())
             .disabled(busy)
             .opacity(busy ? JM.disabledOpacity : 1)
-            .accessibilityLabel("Status: \(word). Change to \(TaskWording.statusLabel(next))")
+            .accessibilityLabel(done ? "Reopen: \(task.title)" : "Mark done: \(task.title)")
         } else {
-            StatusPill(word: word) { TaskStatusMark(status: status) }
+            mark.accessibilityLabel(TaskWording.statusLabel(status))
         }
     }
 }

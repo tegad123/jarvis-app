@@ -14,9 +14,10 @@ Settings, ends that phone's access on its next request.
 
 A phone first signs in one of two ways:
 
-- GET /app/start in the phone's system sign-in sheet. That page uses the web
-  sign-in the person already has (their cookie, or Google, which comes back
-  here), then sends a one-time code to the app's redirect address. The code
+- GET /app/start in the phone's system sign-in sheet. A new challenge always
+  goes to Google, even when the sheet still has this tenant's cookie, and
+  Google is asked to show the account chooser. Google comes back here, and
+  the page sends a one-time code to the app's redirect address. The code
   trades only with the PKCE verifier the app kept, and only once.
 - POST /api/app/apple with an Apple identity token (app/apple_signin.py).
 
@@ -237,6 +238,25 @@ def refresh_tokens(device_id: str, refresh: str) -> Dict[str, Any]:
     return _tokens(row["person_key"], acct["role"], device_id, new)
 
 
+def revoke_person(person_key: str, by: str) -> int:
+    """End every phone signed in as this person, and drop unused handoffs.
+    Account erasure calls this. A later refresh is refused because the row
+    is revoked, and because the account row is gone."""
+    conn = _db()
+    now = _now().isoformat()
+    cur = conn.execute(
+        "UPDATE app_devices SET revoked_at = ?, revoked_by = ? "
+        "WHERE person_key = ? AND revoked_at IS NULL",
+        (now, by, person_key),
+    )
+    conn.execute("DELETE FROM app_handoffs WHERE person_key = ?", (person_key,))
+    conn.commit()
+    if cur.rowcount:
+        _bump("app_devices_revoked_for_erasure")
+        log.warning("devices: revoked %s phone(s) for %s", cur.rowcount, person_key)
+    return cur.rowcount
+
+
 def revoke(device_id: str, by: str) -> bool:
     conn = _db()
     row = conn.execute("SELECT person_key, name FROM app_devices WHERE device_id = ?", (device_id,)).fetchone()
@@ -338,7 +358,17 @@ def app_start(request: Request, challenge: Optional[str] = Query(None), redirect
         sess = auth.current_session(jarvis_session=request.cookies.get(config.COOKIE_NAME))
     except HTTPException:
         sess = None
-    if sess is None:
+    if sess is not None and not auth.person_of(sess):
+        _bump("app_start_operator_refused")
+        return _page("Operator access cannot sign in a phone. Sign in as yourself.", 403)
+    # A challenge in the query is a new tap on Sign in with Google. The
+    # sheet may still hold this tenant's cookie from last time. That cookie
+    # must not mint a code: the person has to reach Google and choose an
+    # account. The return from Google has no challenge in the query; the
+    # pending cookie is what names the phone, and the session just issued
+    # is the account they chose.
+    fresh = challenge is not None
+    if sess is None or fresh:
         if config.google_off():
             # The only way to a session on this page is Google, and this
             # tenant has none. The app does not open it here: it shows no
@@ -349,6 +379,7 @@ def app_start(request: Request, challenge: Optional[str] = Query(None), redirect
         resp = RedirectResponse("/api/auth/google/start", status_code=302)
         resp.set_cookie(PENDING_COOKIE, _pending_serializer().dumps(want), max_age=PENDING_SECONDS,
                         httponly=True, secure=config.COOKIE_SECURE, samesite="lax", path="/")
+        auth.clear_cookie(resp)
         return resp
     person = auth.person_of(sess)
     if not person:

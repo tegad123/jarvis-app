@@ -6,6 +6,7 @@ import JarvisKit
 /// come. Follows frontend/src/screens/Leads.tsx.
 struct LeadsScreen: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.jmMenu) private var menu
 
     var people: [PersonChoice]
 
@@ -25,8 +26,12 @@ struct LeadsScreen: View {
         }
     }
 
+    private static let pageSize = 80
+
     @State private var data: LeadsResponse?
     @State private var problem: LoadProblem?
+    @State private var loadingMore = false
+    @State private var generation = 0
     @State private var filter: Filter = .due
     @State private var agent: String?
     @State private var busy = false
@@ -55,7 +60,9 @@ struct LeadsScreen: View {
         LeadDates.isDue(next: lead.nextFollowUp, today: today, status: lead.status)
     }
 
-    private var dueCount: Int { (data?.leads ?? []).filter(isDue).count }
+    private var dueCount: Int { data?.counts?.due ?? (data?.leads ?? []).filter(isDue).count }
+
+    private var leadQuery: String { "\(active.rawValue)|\(agent ?? "")" }
 
     /// Each agent tab with its name and how many of theirs are due.
     private var agents: [SelectOption] {
@@ -69,6 +76,10 @@ struct LeadsScreen: View {
                 names[tab] = (lead.agent ?? "").isEmpty ? tab : (lead.agent ?? "")
             }
             if isDue(lead) { due[tab, default: 0] += 1 }
+        }
+        for tab in data?.tabs ?? [] where names[tab] == nil {
+            order.append(tab)
+            names[tab] = tab
         }
         return order.map { SelectOption(value: $0, label: "\(names[$0] ?? $0) · \(due[$0] ?? 0)") }
     }
@@ -108,7 +119,7 @@ struct LeadsScreen: View {
     private var showOptions: [SelectOption] {
         [Filter.due, .needsTouch, .hot, .new]
             .filter { store || $0 != .due }
-            .map { SelectOption(value: $0.rawValue, label: $0 == .due ? "Today (\(dueCount))" : $0.label) }
+            .map { SelectOption(value: $0.rawValue, label: $0 == .due ? "Today \(dueCount)" : $0.label) }
     }
 
     private var emptyText: String {
@@ -119,30 +130,43 @@ struct LeadsScreen: View {
         }
     }
 
+    private var chipChoices: [CFChoice] {
+        var choices = [CFChoice(id: Filter.all.rawValue, title: "All")]
+        for option in showOptions {
+            choices.append(CFChoice(id: option.value, title: option.label))
+        }
+        return choices
+    }
+
     var body: some View {
-        Page(title: "Leads", subtitle: subtitle) {
-            if canEdit {
-                JMButton("New lead", icon: .plus, kind: .primary, size: .sm) { composing = true }
-                    .disabled(busy)
+        VStack(spacing: 0) {
+            CFBar(title: "Leads", subtitle: subtitle, onLeading: { menu?() }) {
+                if canEdit {
+                    CFIconButton(name: .plus, label: "New lead") { composing = true }
+                        .disabled(busy)
+                } else {
+                    Color.clear.frame(width: 44, height: 44)
+                }
             }
-        } content: {
+            ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
             if composing {
                 quickAdd
+                    .padding(.horizontal, 16)
             }
 
             if let problem {
                 ErrorState(
                     label: "Leads unavailable", message: problem.message, detail: problem.detail,
-                    stale: !(data?.leads ?? []).isEmpty, onRetry: { Task { await load() } })
+                    stale: !(data?.leads ?? []).isEmpty, onRetry: { Task { await reload() } })
             }
 
-            VStack(alignment: .leading, spacing: JM.Space.s2) {
-                FilterChips(label: "Show", options: showOptions, active: active == .all ? nil : active.rawValue) { value in
-                    filter = value.flatMap(Filter.init(rawValue:)) ?? .all
-                }
-                if manager && store && agents.count > 1 {
-                    FilterChips(label: "Who", options: agents, active: agent, allLabel: "All agents") { agent = $0 }
-                }
+            CFChipRow(choices: chipChoices, selected: active.rawValue) { value in
+                filter = Filter(rawValue: value) ?? .all
+            }
+            if manager && store && agents.count > 1 {
+                FilterChips(label: "Who", options: agents, active: agent, allLabel: "All agents") { agent = $0 }
+                    .padding(.horizontal, 16)
             }
 
             if data == nil && problem == nil {
@@ -152,8 +176,7 @@ struct LeadsScreen: View {
             } else if visible.isEmpty && problem == nil {
                 EmptyState(icon: .leads, text: emptyText)
             } else {
-                JMList(items: visible.numbered) { row in
-                    let lead = row.value
+                ForEach(Array(visible.enumerated()), id: \.element.id) { index, lead in
                     LeadRow(
                         lead: lead,
                         due: store ? LeadDates.dueLabel(next: lead.nextFollowUp, today: today, status: lead.status) : nil,
@@ -166,19 +189,41 @@ struct LeadsScreen: View {
                         onArchive: {
                             Task { await mutate { try await model.client.archiveLead(id: lead.leadId) } }
                         })
+                        .padding(.horizontal, 16)
+                        .onAppear {
+                            if lead.id == visible.last?.id { Task { await loadMore() } }
+                        }
                 }
+                if loadingMore {
+                    LoadingLine().frame(maxWidth: .infinity)
+                }
+                Text("Swipe a lead to log contact or archive")
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF3)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 6)
             }
+            }
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
         }
+        .background(Color.cfBg.ignoresSafeArea())
         .jmSheet(isPresented: open != nil, onClose: { open = nil }) {
             if let open {
                 LeadSheet(
                     leadID: open, canEdit: canEdit,
                     onClose: { self.open = nil },
-                    onChanged: { Task { await load() } })
+                    onChanged: { Task { await reload() } })
                 .id(open)
             }
         }
-        .task { await load() }
+        .task(id: leadQuery) {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            await reload()
+        }
     }
 
     private var quickAdd: some View {
@@ -239,14 +284,45 @@ struct LeadsScreen: View {
         }
     }
 
-    private func load() async {
+    private func fetch(offset: Int) async throws -> LeadsResponse {
+        let show = active == .all ? nil : active.rawValue
+        return try await model.client.leadsResponse(limit: Self.pageSize, offset: offset, show: show, agent: agent)
+    }
+
+    private func reload() async {
+        generation += 1
+        let gen = generation
         do {
-            data = try await model.client.leadsResponse()
+            let page = try await fetch(offset: 0)
+            guard gen == generation, !Task.isCancelled else { return }
+            data = page
             problem = nil
         } catch {
+            guard gen == generation, !Task.isCancelled else { return }
             // A sheet that cannot be reached says so. Never an empty table,
             // which would read as "you have no leads".
             problem = model.problem(for: error, message: "Could not load leads.")
+        }
+    }
+
+    private func loadMore() async {
+        guard let offset = data?.nextOffset, !loadingMore else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        let gen = generation
+        do {
+            let page = try await fetch(offset: offset)
+            guard gen == generation, !Task.isCancelled else { return }
+            guard var merged = data else { return }
+            let have = Set(merged.leads.map(\.id))
+            let kept = page.counts ?? merged.counts
+            merged.leads.append(contentsOf: page.leads.filter { !have.contains($0.id) })
+            merged.nextOffset = page.nextOffset
+            merged.counts = kept
+            data = merged
+        } catch {
+            guard gen == generation, !Task.isCancelled else { return }
+            problem = model.problem(for: error, message: "Could not load more leads.")
         }
     }
 
@@ -255,7 +331,7 @@ struct LeadsScreen: View {
         defer { busy = false }
         do {
             try await change()
-            await load()
+            await reload()
         } catch {
             if model.words(for: error, fallback: "") != nil {
                 problem = LoadProblem(message: "That change did not save.", detail: nil)
@@ -281,158 +357,150 @@ struct LeadRow: View {
     private var status: String { lead.status ?? "" }
     private var pipeline: String { lead.pipeline ?? "" }
 
-    private var rank: Int {
-        lead.temperatureRank ?? max(0, LeadWording.temperatureCycle.firstIndex(of: temperature) ?? 0)
+    private var swatch: Color {
+        switch temperature {
+        case "Hot": return .cfHot
+        case "Warm": return .cfWarm
+        case "Cold": return .cfCold
+        default: return .cfF3
+        }
     }
 
-    private var swatch: Color? {
-        switch temperature {
-        case "Hot": return .jmHot
-        case "Warm": return .jmWarm
-        case "Cold": return .jmCold
-        default: return nil
-        }
+    private var statusColor: Color {
+        let word = (due?.text ?? status).lowercased()
+        if word.contains("overdue") || word.contains("dead") { return .cfDg }
+        if due?.now == true || word.contains("today") || word.contains("quiet") { return .cfWn }
+        if word.contains("respond") || word.contains("won") || word.contains("scheduled") { return .cfOk }
+        return .cfF2
     }
 
     private var place: String {
         [lead.property, lead.price].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    private var meta: [MetaItem] {
-        [LeadWording.activity(lead), lead.agent ?? "", lead.date ?? ""]
+    private var metaLine: String {
+        [LeadWording.activity(lead), lead.agent ?? ""]
             .filter { !$0.isEmpty }
-            .map { MetaItem.plain($0) }
+            .joined(separator: " · ")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: JM.Space.s1) {
-            HStack(spacing: JM.Space.s2) {
-                bars
-                if let swatch {
-                    Circle()
-                        .fill(swatch)
-                        .overlay(Circle().strokeBorder(Color.black.opacity(0.1), lineWidth: 1))
-                        .frame(width: 12, height: 12)
-                        .accessibilityHidden(true)
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                dot
                 name
-                if lead.createdBy == "jarvis" {
-                    SparkGlyph(label: "Added by Jarvis")
+                if !pipeline.isEmpty {
+                    stage
                 }
-                pipelineTag
-                statusTag
             }
             if !place.isEmpty {
-                Text(place).jmText(.bodySm).foregroundStyle(Color.jmFgSecondary).lineLimit(1)
+                Text(place)
+                    .font(CFType.font(15, .regular))
+                    .foregroundStyle(Color.cfFg)
+                    .lineLimit(1)
             }
-            if let due {
-                Text(due.text)
-                    .jmText(.caption, weight: due.now ? .medium : nil)
-                    .foregroundStyle(due.now ? Color.jmAccentText : Color.jmFgSecondary)
-            }
-            HStack(spacing: JM.Space.s2) {
-                MetaLine(items: meta)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if canEdit {
-                    JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
-                        .disabled(busy)
+            HStack(spacing: 8) {
+                if let due {
+                    statusChip(due.text)
+                } else if !status.isEmpty {
+                    statusChip(status)
                 }
+                Text(metaLine)
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
+                    .lineLimit(1)
             }
-            .frame(minHeight: JM.Size.controlSm)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .contextMenu {
+            if canEdit {
+                Button("Archive", role: .destructive, action: onArchive)
+            }
         }
     }
 
+    private func statusChip(_ text: String) -> some View {
+        Group {
+            if canEdit && !status.isEmpty {
+                let next = LeadWording.next(after: status, in: LeadWording.statusCycle)
+                Button {
+                    onChange(["status": next])
+                } label: {
+                    chipLabel(text)
+                }
+                .buttonStyle(JMPlainStyle())
+                .disabled(busy)
+                .accessibilityLabel("Status: \(status). Change to \(next)")
+            } else {
+                chipLabel(text)
+            }
+        }
+    }
+
+    private func chipLabel(_ text: String) -> some View {
+        Text(text)
+            .font(CFType.font(13, .semibold))
+            .foregroundStyle(statusColor)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .overlay(Capsule().strokeBorder(Color.cfBd, lineWidth: 1))
+    }
+
     @ViewBuilder
-    private var bars: some View {
-        let label = temperature.isEmpty ? "No temperature set" : "Temperature: \(temperature)"
+    private var dot: some View {
+        let label = temperature.isEmpty ? "No temperature set" : temperature
+        let mark = Circle().fill(swatch).frame(width: 9, height: 9).accessibilityHidden(true)
         if canEdit {
             let next = LeadWording.next(after: temperature, in: LeadWording.temperatureCycle)
             Button {
                 onChange(["temperature": next])
             } label: {
-                TempBars(rank: rank)
+                mark.frame(width: 24, height: 24)
             }
             .buttonStyle(JMPlainStyle())
             .disabled(busy)
-            .opacity(busy ? JM.disabledOpacity : 1)
             .accessibilityLabel("\(label). Change to \(next.isEmpty ? "none" : next)")
         } else {
-            TempBars(rank: rank)
-                .accessibilityElement()
-                .accessibilityLabel(label)
+            mark.accessibilityElement().accessibilityLabel(label)
         }
     }
 
     @ViewBuilder
     private var name: some View {
+        let title = Text(lead.name)
+            .font(CFType.font(17, .semibold))
+            .foregroundStyle(Color.cfFg)
+            .lineLimit(1)
         if let onOpen {
-            Button(action: onOpen) {
-                Text(lead.name)
-                    .jmText(.bodySm)
-                    .foregroundStyle(Color.jmFg)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: JM.Size.touch, alignment: .leading)
+            Button(action: onOpen) { title.frame(maxWidth: .infinity, alignment: .leading) }
+                .buttonStyle(JMPlainStyle())
+        } else {
+            title.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var stage: some View {
+        let label = Text(pipeline)
+            .font(CFType.font(13, .regular))
+            .foregroundStyle(Color.cfF2)
+            .lineLimit(1)
+        if canEdit {
+            let next = LeadWording.nextPipeline(after: pipeline)
+            Button {
+                onChange(["pipeline": next])
+            } label: {
+                label
             }
             .buttonStyle(JMPlainStyle())
+            .disabled(busy)
+            .accessibilityLabel("Pipeline: \(pipeline). Change to \(next)")
         } else {
-            Text(lead.name)
-                .jmText(.bodySm)
-                .foregroundStyle(Color.jmFg)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder
-    private var pipelineTag: some View {
-        if !pipeline.isEmpty {
-            if canEdit {
-                let next = LeadWording.nextPipeline(after: pipeline)
-                Button {
-                    onChange(["pipeline": next])
-                } label: {
-                    Tag(pipeline, maxWidth: 144)
-                }
-                .buttonStyle(JMPlainStyle())
-                .disabled(busy)
-                .opacity(busy ? JM.disabledOpacity : 1)
-                .accessibilityLabel("Pipeline: \(pipeline). Change to \(next)")
-            } else {
-                Tag(pipeline, maxWidth: 144)
-            }
-        }
-    }
-
-    /// No Response needs a follow-up: the blue pill. Responded: the check.
-    @ViewBuilder
-    private var statusMark: some View {
-        switch status.lowercased() {
-        case "no response":
-            Tag(status, tone: .action, dot: false)
-        case "responded":
-            StatusPill(word: status) { Tick(size: 14) }
-        default:
-            Tag(status)
-        }
-    }
-
-    @ViewBuilder
-    private var statusTag: some View {
-        if !status.isEmpty {
-            if canEdit {
-                let next = LeadWording.next(after: status, in: LeadWording.statusCycle)
-                Button {
-                    onChange(["status": next])
-                } label: {
-                    statusMark
-                }
-                .buttonStyle(JMPlainStyle())
-                .disabled(busy)
-                .opacity(busy ? JM.disabledOpacity : 1)
-                .accessibilityLabel("Status: \(status). Change to \(next)")
-            } else {
-                statusMark
-            }
+            label
         }
     }
 }
@@ -554,7 +622,7 @@ struct LeadSheet: View {
                 VStack(alignment: .leading, spacing: JM.Space.s2) {
                     Text("Next follow-up").jmText(.bodySm).foregroundStyle(Color.jmFgSecondary)
                     JMDateField(label: "Next follow-up", day: $next)
-                    Text("Leave blank and Jarvis picks it.").jmText(.caption).foregroundStyle(Color.jmFgSecondary)
+                    Text("Leave blank and Yamin picks it.").jmText(.caption).foregroundStyle(Color.jmFgSecondary)
                 }
             }
             JMButton(kind == "note" ? "Save note" : "Log contact", kind: .primary) {

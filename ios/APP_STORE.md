@@ -1,4 +1,4 @@
-# Jarvis for Teams (iPhone): App Store submission
+# Yamin (iPhone): App Store submission
 
 What the code already settles, what App Store Connect needs from it, and
 what a person still has to do. The app record, listing, privacy labels and
@@ -11,11 +11,11 @@ the submission itself are done in App Store Connect, not here.
 | Seller | 34 DEV, LLC |
 | Apple team ID | `HN5S652G6D` |
 | Bundle ID | `com.34dev.jarvis` (explicit App ID, Sign in with Apple enabled as primary) |
-| App Store name | Jarvis for Teams |
-| Name on the home screen | Jarvis (`INFOPLIST_KEY_CFBundleDisplayName`) |
+| App Store name | Yamin |
+| Name on the home screen | Yamin (`INFOPLIST_KEY_CFBundleDisplayName` and `INFOPLIST_KEY_CFBundleName`) |
 | App Store Connect Apple ID | `6840402671` |
 | SKU | `JARVIS-IOS-001` |
-| Version / build | 1.0 / 2 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
+| Version / build | 1.0 / 3 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
 | Devices | iPhone only, portrait, iOS 17.0 or later |
 | Signing | Automatic. No certificate, key or profile is in the repo, and none may be added. |
 | Capabilities | Sign in with Apple. Nothing else: no In-App Purchase code, no push, no background modes, no associated domains. |
@@ -34,23 +34,27 @@ under that version.
 
 ### The name
 
-"Jarvis" was taken on the App Store, so the store name is **Jarvis for
-Teams**. That is the full product name: use it in the listing, the reviewer
-notes and the privacy policy. The name under the icon stays **Jarvis**
-(`CFBundleDisplayName`), and the screens inside the app say "Jarvis", as the
-web app does.
+The store name and the name under the icon are both **Yamin**. Tega approved
+the rename. "Jarvis" was taken on the App Store and is also a Marvel
+character's name (guideline 5.2.1). The bundle ID stays `com.34dev.jarvis`,
+the Xcode target and scheme stay `JarvisApp`, and the URL scheme stays
+`jarvis://auth`, so signing and the server's redirect allowlist keep working.
 
-"Jarvis" is also a Marvel character's name. If App Review raises it
-(guideline 5.2.1), the fallback is a store and home-screen name without the
-word. Changing the home-screen name is one build setting.
+The web app, the server, and the Mac helper still say Jarvis. Screens that
+show a name the server sent (a channel the server named, the feature label
+"Ask Jarvis", a notice in `/app/start`) still show that word until those
+strings change. The private Ask line is the exception: the server calls it
+"Ask Jarvis" and the phone shows "Ask Yamin".
 
 ### The icon
 
-`JarvisApp/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` is a
-**placeholder**: a white "J" in Geist SemiBold on #0A0A0A. It is the right
-size and format (1024 × 1024, RGB, no alpha; Xcode makes every other size
-from it), so it will upload, but it is not a designed logo. Replace that one
-file with the real artwork, same size, no transparency, no rounded corners.
+`JarvisApp/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` is the Yamin
+mark: a dark navy square (`#101C38`) and a white four-point sparkle, the same
+idea as the Google OAuth consent screen. 1024 × 1024, RGB, no alpha, no
+rounded corners. Xcode makes the other sizes from it.
+
+Regenerate it with `python3 tools/make_yamin_icon.py`. The script is the
+source of the artwork.
 
 ## Privacy
 
@@ -91,7 +95,7 @@ The app uses HTTPS, the Keychain and a SHA-256 hash, all from iOS.
 
 **Third-party AI (guideline 5.1.2(i)):** before the first message to Ask the
 app shows "Before you send", which names Anthropic and waits for a yes. The
-choice can be changed in Settings → Ask Jarvis on this phone.
+choice can be changed in Settings → Ask Yamin on this phone.
 
 **Permission prompts:** the only usage string is for adding a photo to the
 library (Save Image in an attachment's share sheet). Picking a photo uses the
@@ -413,17 +417,18 @@ password is typed there by a person and is nowhere in this repo.** One
 bracketed value is left for a person: the contact.
 
 ```text
-Jarvis for Teams is the iPhone app for teams that already use the Jarvis
-service (https://yamin.io). The name under the icon is "Jarvis". There is
-no public sign-up: a team's owner adds its members, and each team has its
-own server address. We have set up a demo team with sample data for review.
+Yamin is the iPhone app for teams that already use the service
+(https://yamin.io). The name under the icon is "Yamin". There is no public
+sign-up: a team's owner adds its members, and each team has its own server
+address. We have set up a demo team with sample data for review.
 
 HOW TO SIGN IN
 1. Open the app. On the first screen enter the team address and tap Continue:
    https://appreview.yamin.io
 2. Tap "Continue with Google". Sign in to Google with the user name and
-   password in the Sign-In Information fields of this submission:
-   appreview@34dev.com
+   password in the Sign-In Information fields of this submission
+   (appreview@34dev.com). The password is stored in App Store Connect and
+   is not written here.
    This account is a member of the demo team. Any other Google account is
    turned away, because people cannot add themselves to a team.
 
@@ -437,24 +442,28 @@ with a message. To try it:
 3. Sign out, then tap "Continue with Apple".
 
 WHAT TO LOOK AT
-- Home: the demo team's channels and "Ask Jarvis".
-- Ask Jarvis: an AI assistant. Before the first message the app asks for
-  consent to send it to our AI provider (Anthropic).
+- Home: the demo team's channels and Ask.
+- Ask: an AI assistant. Before the first message the app asks for consent
+  to send it to our AI provider (Anthropic).
 - Leads, Tasks and Activity: the demo team's sample records. All names,
   phone numbers and addresses are fictional. Approvals is empty: nothing is
   waiting for this person.
 
 ACCOUNT DELETION
-Settings → "Your sign-in" turns off the signed-in person's access at once,
-removes their Apple link, and files a deletion request. The app asks you to
-sign in again, with Google or Apple, to confirm it is you. Records shared
-with the team (tasks, leads, messages) belong to the team, so they are
-removed by the team's owner: Settings → "Delete this team" (owner only)
-deletes the team's messages, leads, tasks, files and every member's sign-in,
-and closes the team. The demo login is a team member, not the owner, so
-"Delete this team" is not shown to it. If you use "Your sign-in", the demo
-login stops working; contact us at [contact email or phone] and we will
-turn it back on.
+The demo login is a team member, not the owner. Settings → "Delete your
+account" permanently deletes that person's sign-in, the personal data
+stored for them (Apple link, their own Google connection, saved website
+logins, synced texts, and their private Ask conversation), and the channel
+and chat messages they wrote. Leads, tasks, and other people's messages
+stay with the team. The app asks you to type
+"delete my account" and to sign in again, with Google or Apple, to confirm
+it is you. If you do this, the demo login stops working; contact us at
+[contact email or phone] and we will restore the demo account.
+
+An owner does not see "Delete your account". Settings explains that they
+delete the whole team ("Delete this team"), or that ownership has to be
+transferred first, which is not a control in the app. The demo login cannot
+show team deletion.
 
 NOT IN THIS APP
 Connecting a Google mailbox or a Mac for iMessage is optional and is done by
@@ -544,11 +553,11 @@ yes: `docs/accounts/PIN_COLUMNS_MIGRATION.md`.
 3. **Try Sign in with Apple on a real device** against a tenant with
    `apple_signin` on. The simulator can show the sheet but is not a test of
    the whole flow.
-4. **Screenshots** on a Mac: 6.9-inch (iPhone 17 Pro Max class) at least.
-   Debug builds open on any reference screen with
-   `xcrun simctl launch booted com.34dev.jarvis -JarvisPreview <nn>`
-   (`README.md`); those screens use invented rows.
-5. **The real icon** (above).
+4. **Screenshots** on a Mac, 6.9-inch. The commands are in
+   `ios/reference/screenshots.sh` and under "Screenshots" below. They use
+   the debug preview mode and invented rows.
+5. **Upload.** The icon in the asset catalog is the navy sparkle. Archive
+   with the signing workaround below. Do not submit from this repo.
 6. **Archive and upload** (Product → Archive, a Release build).
 7. **Republish yamin.io** so the privacy page matches `site/privacy.md`.
 8. **Create `appreview@34dev.com`** in Google Workspace, with 2-Step
@@ -572,12 +581,14 @@ yes: `docs/accounts/PIN_COLUMNS_MIGRATION.md`.
   recovery address). A reviewer cannot pass that. Keep 2-Step Verification
   off for `appreview@34dev.com`, and if a review is rejected at sign-in,
   check the Workspace admin console's sign-in log for that user first.
-- **Account deletion (5.1.1(v)).** A member's in-app control turns off the
-  sign-in and files a deletion request; it does not delete the account
-  record or the team's shared records. Only the owner's "Delete this team"
-  deletes data. Apple asks for deletion, not deactivation. The notes above
-  explain why; if that is not accepted, the server needs a way to complete a
-  member's deletion request, which is not built.
+- **Account deletion (5.1.1(v)).** A member or admin deletes their own
+  account from Settings. That removes the account row and personal data. It
+  leaves leads, tasks, and channel messages, and it says so before they
+  confirm. An owner deletes the team, which removes their account with it,
+  or transfers ownership outside the app and then uses the member path.
+  The older "turn off sign-in" request still exists for an admin turning
+  someone else off; it is not what the signed-in person uses on their own
+  account.
 - **Team deletion with Google needs "Session age claims".** Until it is on
   for the OAuth app, an owner confirms team deletion with Apple, or not at
   all from the phone ("Confirming a deletion" above).
@@ -594,11 +605,145 @@ yes: `docs/accounts/PIN_COLUMNS_MIGRATION.md`.
   asks to see team deletion work, that needs a second real Google account
   as the demo owner, and using it deletes the demo team: it has to be torn
   down, stamped and seeded again.
-- **The word "Jarvis"** (above). The store name is settled; 5.2.1 is the open part.
+- **The word "Jarvis".** The store name and the home-screen name are Yamin.
+  A few server sentences and the Mac helper still say Jarvis. See the
+  follow-ups at the end of this file.
 - **Business app with no public sign-up.** The reason the demo tenant
   exists; the notes say so up front.
 - **The first screen asks for a server address.** A reviewer with no notes
   cannot get past it, so the address must be in the notes.
+
+## Submission checklist
+
+Do these in App Store Connect. Nothing here submits, merges, or deploys.
+
+1. Confirm the app record is bundle ID `com.34dev.jarvis`, Apple ID `6840402671`, SKU `JARVIS-IOS-001`.
+2. Version 1.0, build 3, once the archive below is uploaded. `manageAppVersionAndBuildNumber` is false, so the project’s 1.0 / 3 is what uploads.
+3. Name **Yamin**. Subtitle **AI admin for your team** (25 characters).
+4. Paste the description, keywords, support URL and privacy URL below.
+5. Privacy nutrition labels, matching `PrivacyInfo.xcprivacy` and the table below. Data used to track you: none.
+6. Sign-in information: user name `appreview@34dev.com`. Put the Google account’s password in App Store Connect only. It is not in this repo.
+7. Notes: the reviewer text above. Fill in the contact. Do not put the password in the notes.
+8. Screenshots: the 6.9-inch set from `ios/reference/screenshots.sh`.
+9. Age rating and export compliance: no unrestricted encryption (`ITSAppUsesNonExemptEncryption` is NO). No ads, no in-app purchases.
+10. Upload the build with the signing workaround. Leave the submission in Prepare for Submission until a person taps Submit.
+
+## Listing
+
+| Field | Text |
+| --- | --- |
+| Name | Yamin |
+| Subtitle | AI admin for your team |
+| Support URL | `https://yamin.io/support` |
+| Privacy URL | `https://yamin.io/privacy` |
+| Marketing URL | `https://yamin.io` |
+
+**Description**
+
+Yamin is the iPhone app for a team that already uses Yamin. There is no public sign-up. Your team’s owner adds you, and you sign in with Google or Apple to that team’s own address.
+
+See what needs you today: conversations, leads, tasks, and activity. Ask is an assistant for questions about the team’s work. Before the first message, the app asks you to allow sending it to Anthropic, and you can turn that off later in Settings.
+
+Leads and tasks are the team’s records. You can attach a photo you choose. The app does not ask for the camera, microphone, location, or contacts.
+
+You can delete your own account from Settings. That removes your sign-in, the personal data stored for you, and the messages you wrote. Leads, tasks, and other people's messages stay with the team. An owner deletes the whole team from the same screen, or transfers ownership first.
+
+**Keywords** (99 characters)
+
+real estate,leads,tasks,team,assistant,brokerage,inbox,approvals,crm
+
+**Promotional text** is optional. Leave it empty for the first submission.
+
+The support page source is `site/support.md`. It is not on yamin.io until that site is republished, the same as a privacy-page change.
+
+## Privacy nutrition labels
+
+From `PrivacyInfo.xcprivacy` and what the app actually sends. Everything is linked to the person. Nothing is used to track them. The only purpose is App Functionality.
+
+| Category | Data type | Collected | Linked | Tracking | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| Contact Info | Name | Yes | Yes | No | App Functionality |
+| Contact Info | Email Address | Yes | Yes | No | App Functionality |
+| Identifiers | User ID | Yes | Yes | No | App Functionality |
+| User Content | Photos or Videos | Yes | Yes | No | App Functionality |
+| User Content | Other User Content | Yes | Yes | No | App Functionality |
+
+Not collected by the app: precise location, coarse location, contacts, health, financial info, browsing history, search history, advertising data, product interaction for analytics, crash data, performance data, and any identifier used for tracking. There is no third-party analytics SDK.
+
+Photos are only the images a person chooses to attach, or saves from a conversation. Other User Content is messages, tasks, and the leads a team keeps (names, phone numbers, emails, and notes about its clients). Phone numbers in lead records are that Other User Content, not the app user’s own Contact Info. If the person filling in the labels reads that differently, add Phone Number under Contact Info and add `NSPrivacyCollectedDataTypePhoneNumber` to the manifest.
+
+## Signing workaround
+
+A Mac that archives this project can fail automatic signing during `archive` when the distribution certificate is not already in the login keychain the way Xcode expects. The upload still uses automatic signing, with an App Store Connect API key. The key is not in this repo.
+
+`ios/ExportOptions.plist` is the export: method `app-store-connect`, destination `upload`, team `HN5S652G6D`, signing style `automatic`, `manageAppVersionAndBuildNumber` false.
+
+```bash
+# 1. Unsigned archive. The target name stays JarvisApp.
+xcodebuild -project ios/JarvisApp/JarvisApp.xcodeproj -scheme JarvisApp \
+  -configuration Release -destination 'generic/platform=iOS' \
+  -archivePath build/Yamin.xcarchive archive CODE_SIGNING_ALLOWED=NO
+
+# 2. Ad-hoc signature with the app’s entitlements, so export has a signature to replace.
+codesign --force --sign - \
+  --entitlements ios/JarvisApp/Config/JarvisApp.entitlements \
+  build/Yamin.xcarchive/Products/Applications/JarvisApp.app
+
+# 3. Export and upload. The API key is the one in App Store Connect → Users and Access → Integrations.
+xcodebuild -exportArchive \
+  -archivePath build/Yamin.xcarchive \
+  -exportPath build/export \
+  -exportOptionsPlist ios/ExportOptions.plist \
+  -allowProvisioningUpdates \
+  -authenticationKeyPath /path/to/AuthKey_XXXXXXXXXX.p8 \
+  -authenticationKeyID XXXXXXXXXX \
+  -authenticationKeyIssuerID xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+```
+
+Do not commit the `.p8`. This was not run from here.
+
+## Screenshots
+
+6.9-inch iPhone (iPhone 17 Pro Max, or iPhone 16 Pro Max). Debug build, invented rows, no tenant.
+
+```bash
+xcrun simctl boot "iPhone 17 Pro Max"
+xcodebuild -project ios/JarvisApp/JarvisApp.xcodeproj -scheme JarvisApp \
+  -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' \
+  -derivedDataPath build/DerivedData build
+APP="$(find build/DerivedData -path '*Debug-iphonesimulator/JarvisApp.app' -type d | head -1)"
+xcrun simctl install booted "$APP"
+xcrun simctl status_bar booted override --time "9:41" --batteryState charged --batteryLevel 100 --cellularMode active --cellularBars 4 --wifiBars 3
+xcrun simctl launch booted com.34dev.jarvis -JarvisPreview 04
+xcrun simctl io booted screenshot ios/reference/screenshots/04-home.png
+```
+
+`ios/reference/screenshots.sh` repeats the launch and the screenshot for the connect screen, sign-in, home, Ask, activity, tasks, leads, owner settings, and member settings (`-JarvisPreview 19m`, which shows Delete your account). The launch argument exists only in Debug builds.
+
+## Server deploy for account deletion
+
+Not run. The phone’s “Delete your account” calls `POST /api/account/self-deletion`, which this branch adds. Until a tenant runs this code, that button gets 404 and the person cannot finish deletion in the app. Team deletion is unchanged.
+
+Blast radius, per tenant, when a person later runs the upgrade (the same `--upgrade` as the live steps above; it snapshots first and restores the snapshot if the app is not healthy):
+
+- New routes only. No Postgres schema change. On startup `accounts.init()` creates `self_deletion_challenges` and `account_erasures` in that tenant’s accounts database if they are missing. No existing row is rewritten.
+- A member or admin who confirms deletion loses their account row, Apple link, personal Google token, browser profile, synced iMessages, private Ask thread, phone sessions, and every channel or chat message they wrote, including files attached to those messages. Leads, tasks, and other people's messages stay. Their name can remain in the host settings file; the response says so.
+- An owner cannot use this route. The only owner of a live team is not removed by it.
+- The old `POST /api/account/deletion-request` still only deactivates. The phone no longer calls it for the signed-in person.
+- Do not point this at a live tenant from here. `tega` and the other real teams wait for the human upgrade in “Live steps”.
+
+## Follow-ups that still say Jarvis
+
+Left on purpose. They are server or web copy the phone can show, or the Mac app’s own name.
+
+- `app/devices.py` pages for `/app/start` and the confirmation page: the HTML title and “Start again from the Jarvis app”.
+- `app/threads.py` `DIRECT_NAME` (“Ask Jarvis”) and `app/accounts.py` feature label “Ask Jarvis”. The phone renames only the private line’s title.
+- `app/reauth.py` sentences that say “sign in to Jarvis”.
+- `static/index.html` title and description.
+- `site/privacy.md` still calls the iPhone app Jarvis in several sections. The deletion bullets below were updated to match this build. Republish yamin.io before review.
+- The channel mention a person sees is `@yamin`. The server also accepts `@jarvis`, so older messages and integrations still call the assistant. The phone tells the person to type `@yamin`.
+- The Mac helper (`mac-helper/Jarvis.app`) is still named Jarvis. Settings on the phone still says “Download Jarvis for Mac” and “Full Disk Access for Jarvis”, which is the name macOS shows.
+- `site/support.md` is not live until yamin.io is republished.
 
 ## Checks
 

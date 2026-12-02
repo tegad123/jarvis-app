@@ -20,6 +20,8 @@ enum LaunchPreview {
         case "00": Stage(.signedOut, connected: false) { ConnectScreen() }
         case "01": Stage(.signedOut) { SignInScreen() }
         case "04": Stage { ShellView() }
+        case "04b": Stage { ShellView(menu: true) }
+        case "04c": Stage(.crowded, light: true) { ShellView(menu: true, revealListEnd: true) }
         case "05":
             Stage {
                 SheetStage {
@@ -59,6 +61,7 @@ enum LaunchPreview {
         case "16": Stage { LeadsScreen(people: previewPeople, composing: true) }
         case "17": Stage { LeadsScreen(people: previewPeople, open: "ld-1") }
         case "19": Stage { ShellView(route: .nav(.settings)) }
+        case "19m": Stage(.member) { ShellView(route: .nav(.settings)) }
         case "20": Stage(light: true) { ShellView() }
         case "21": Stage(light: true) { ShellView(route: .thread("direct-dana")) }
         case "22": Stage(light: true) { ShellView(route: .nav(.leads)) }

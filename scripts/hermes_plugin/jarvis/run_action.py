@@ -119,15 +119,38 @@ def script(rel: str, argv: list) -> subprocess.CompletedProcess:
                           timeout=60)
 
 
+def _private_shaped(row):
+    """A text or personal-mail task, recognised without the app's columns."""
+    detail = str(row.get("detail") or row.get("notes") or "")
+    ref = str(row.get("external_ref") or "")
+    if ref.startswith("imessage:") or ref.startswith("gmail:"):
+        return True
+    if "texts, chat:" in detail:
+        return True
+    return detail.startswith("From ") and ", subject:" in detail
+
+
 def list_tasks(a):
     if not actor("list_tasks", "open tasks"):
         return
-    import app_tasks
-    rows = app_tasks.open_tasks()
-    if rows is None:
+    # The app store filters by the person in this turn. The unfiltered skill
+    # list is not a fallback: it would hand over someone else's texts.
+    ref = os.environ.get("JARVIS_ACTOR_MSG", "")
+    try:
+        listed = app_broker.call("tasks/open", {"ref": ref}, timeout=30)
+    except app_broker.BrokerError:
         return out(ok=False, say="I couldn't read the to-do list just now.")
-    out(ok=True, tasks=[{"id": r.get("task_id"), "title": r.get("title") or r.get("task_summary"),
-                         "due": r.get("due_date"), "status": r.get("status")} for r in rows[:50]])
+    if listed.get("source") == "legacy":
+        import app_tasks
+        rows = app_tasks.open_tasks()
+        if rows is None:
+            return out(ok=False, say="I couldn't read the to-do list just now.")
+        # Legacy rows have no viewer. Drop private-shaped ones rather than
+        # read them out. The skills digest must call tasks_store.open_for.
+        rows = [r for r in rows if not _private_shaped(r)]
+        return out(ok=True, tasks=[{"id": r.get("task_id"), "title": r.get("title") or r.get("task_summary"),
+                                    "due": r.get("due_date"), "status": r.get("status")} for r in rows[:50]])
+    out(ok=True, tasks=listed.get("tasks") or [])
 
 
 def add_task(a):

@@ -8,6 +8,7 @@ import JarvisKit
 struct SettingsScreen: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.jmMenu) private var menu
 
     @State private var connection: GoogleConnection?
     @State private var problem: LoadProblem?
@@ -26,14 +27,61 @@ struct SettingsScreen: View {
         return [SettingsRow(id: "mailbox", title: mailbox, detail: SettingsWording.googleStatus(connection, phase: phase).time)]
     }
 
+    private var profileEmail: String {
+        connection?.googleEmail ?? ""
+    }
+
+    private var profileRole: String {
+        let role = Roles.label(model.role)
+        return role.isEmpty ? "" : role
+    }
+
     var body: some View {
         let role = model.role
         let manager = Roles.canManageTeam(role)
-        Page(
-            title: "Settings",
-            subtitle: "Your own accounts. Your assistant uses them for you; nobody else on the team can."
-        ) {
-            CardColumn(spacing: JM.Space.s5) {
+        VStack(spacing: 0) {
+            CFBar(title: "Settings", onLeading: { menu?() }) {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            }
+            ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 14) {
+                Text(Wording.initials(model.session?.displayName))
+                    .font(CFType.font(19, .semibold))
+                    .foregroundStyle(Color.cfFg)
+                    .frame(width: 56, height: 56)
+                    .background(Color.cfRs, in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.session?.displayName ?? "Signed in")
+                        .font(CFType.font(19, .semibold))
+                        .foregroundStyle(Color.cfFg)
+                        .lineLimit(1)
+                    if !profileEmail.isEmpty {
+                        Text(profileEmail)
+                            .font(CFType.font(14, .regular))
+                            .foregroundStyle(Color.cfF2)
+                            .lineLimit(1)
+                    }
+                    if !profileRole.isEmpty {
+                        Text(profileRole)
+                            .font(CFType.font(13, .regular))
+                            .foregroundStyle(Color.cfF2)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+            CFSegment(
+                options: ["Light", "Dark"],
+                selected: model.light ? "Light" : "Dark",
+                uniformWeight: true
+            ) { choice in
+                model.light = choice == "Light"
+            }
+            CardColumn(spacing: 16) {
                 if let problem {
                     ErrorState(
                         label: "Settings unavailable", message: problem.message, detail: problem.detail,
@@ -78,8 +126,24 @@ struct SettingsScreen: View {
                 }
 
                 PhoneSettings(googleOffered: googleOffered)
+                Button {
+                    Task { await model.signOut() }
+                } label: {
+                    Text("Sign out")
+                        .font(CFType.font(16, .regular))
+                        .foregroundStyle(Color.cfFg)
+                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }
+                .buttonStyle(JMPlainStyle())
+            }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
             }
         }
+        .background(Color.cfBg.ignoresSafeArea())
         .task { await load() }
         .onChange(of: scenePhase) { _, next in
             // Back from the browser: the connection may have changed.
@@ -89,14 +153,16 @@ struct SettingsScreen: View {
 
     private func load() async {
         googleOffered = await model.client.authMethods().google
+        guard !Task.isCancelled else { return }
         do {
             let next = try await model.client.googleConnection()
+            guard !Task.isCancelled else { return }
             connection = next
             problem = nil
             if next.status != "disconnected" { phase = .idle }
         } catch {
             problem = model.problem(
-                for: error, message: "Jarvis could not read the Google connection.",
+                for: error, message: "Yamin could not read the Google connection.",
                 offline: "Something went wrong loading Settings.")
         }
     }
@@ -144,7 +210,7 @@ private struct WebsiteLoginsSection: View {
             if enabled {
                 SettingsSection(
                     title: "Website logins",
-                    description: "Jarvis signs in with these when you approve a task on that site. It never sees the password: the browser types it into the site’s own sign-in form.",
+                    description: "Yamin signs in with these when you approve a task on that site. It never sees the password: the browser types it into the site’s own sign-in form.",
                     rows: logins.map { login in
                         let used = (login.lastUsedAt ?? "").isEmpty
                             ? " · not used yet" : " · last used \(JarvisTime.relative(login.lastUsedAt))"
@@ -176,8 +242,11 @@ private struct WebsiteLoginsSection: View {
     private func load() async {
         do {
             enabled = try await model.client.browserEnabled()
+            guard !Task.isCancelled else { return }
             if enabled { logins = try await model.client.websiteLogins() }
+            guard !Task.isCancelled else { return }
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = model.words(for: error, fallback: "Could not read the saved logins.")
         }
     }
@@ -231,7 +300,7 @@ private struct MacMessagesSection: View {
                 let reminder = status.reminder.flatMap { $0.enabled && !devices.isEmpty ? $0 : nil }
                 SettingsSection(
                     title: "iMessage",
-                    description: "A small helper on your Mac lets Jarvis read your texts from the last \(status.retentionDays ?? 0) days. Reading only: Jarvis can’t send a text. Disconnecting deletes everything it synced.",
+                    description: "A small helper on your Mac lets Yamin read your texts from the last \(status.retentionDays ?? 0) days. Reading only: Yamin can’t send a text. Disconnecting deletes everything it synced.",
                     status: SettingsWording.macStatus(devices),
                     rows: devices.map { device in
                         SettingsRow(
@@ -280,18 +349,18 @@ private struct MacMessagesSection: View {
     private func steps(_ code: PairingCodeInfo) -> some View {
         VStack(alignment: .leading, spacing: JM.Space.s3) {
             step(1) {
-                Text("Download Jarvis for Mac and open it. The download is in Settings on the Mac, in the web app.")
+                Text("Download Yamin for Mac and open it. The download is in Settings on the Mac, in the web app.")
             }
             step(2) {
                 Text("The first time, macOS asks whether to open it: choose Open, or go to System Settings → Privacy & Security and click Open Anyway.")
             }
             step(3) {
-                Text("Type this code when Jarvis asks:")
+                Text("Type this code when Yamin asks:")
                 PairingCode(code: code.code, expires: JarvisTime.absolute(code.expiresAt), instruction: nil)
                     .padding(.top, JM.Space.s2)
             }
             step(4) {
-                Text("Turn on Full Disk Access for Jarvis when it shows you where. That’s it: it keeps up in the background.")
+                Text("Turn on Full Disk Access for Yamin when it shows you where. That’s it: it keeps up in the background.")
             }
         }
     }
@@ -315,9 +384,11 @@ private struct MacMessagesSection: View {
     private func load() async {
         do {
             let next = try await model.client.macStatus()
+            guard !Task.isCancelled else { return }
             status = next
             if code != nil && !next.devices.isEmpty { code = nil }
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = model.words(for: error, fallback: "Could not read the Mac connection.")
         }
     }
@@ -359,9 +430,9 @@ private struct ReplyReminderNote: View {
         let when = SettingsWording.listLabel((reminder.timesLocal ?? []).map(SettingsWording.clockLabel))
         if reminder.sendOn != true { return "Reply reminders are paused: sending is switched off for you." }
         guard let to = reminder.to, !to.isEmpty else {
-            return "Connect your Google account above and Jarvis will email you at \(when) with the texts still waiting for your reply."
+            return "Connect your Google account above and Yamin will email you at \(when) with the texts still waiting for your reply."
         }
-        return "At \(when), Jarvis emails \(to) the texts still waiting for your reply."
+        return "At \(when), Yamin emails \(to) the texts still waiting for your reply."
     }
 
     var body: some View {
@@ -402,7 +473,7 @@ struct PairingCode: View {
     /// A formatted time: "Works once, until …."
     var expires: String?
     /// Nil hides the instruction line.
-    var instruction: String? = "On your Mac, run the Jarvis helper’s pair command with this code:"
+    var instruction: String? = "On your Mac, run the Yamin helper’s pair command with this code:"
 
     @State private var copied = false
 
@@ -473,7 +544,7 @@ private struct TeamSection: View {
     @State private var notice: String?
 
     private static let description =
-        "Invite people by email. They sign in with Google using that address. Switch a feature off for one person and both the app and Jarvis stop offering it to them."
+        "Invite people by email. They sign in with Google using that address. Switch a feature off for one person and both the app and Yamin stop offering it to them."
 
     private var owner: Bool { model.role == "owner" }
 
@@ -615,8 +686,11 @@ private struct TeamSection: View {
 
     private func load() async {
         do {
-            team = try await model.client.team()
+            let next = try await model.client.team()
+            guard !Task.isCancelled else { return }
+            team = next
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = model.words(for: error, fallback: "Could not read the team.")
         }
     }
@@ -681,18 +755,20 @@ private struct ChannelsSection: View {
 
     private static let choices = [
         Choice(
-            id: "mention", label: "Only when someone types @jarvis",
-            detail: "People talk to each other; Jarvis joins in when it’s called."),
-        Choice(id: "every", label: "Every message", detail: "Jarvis answers everything anyone writes in a channel."),
+            id: "mention", label: "Only when someone types @yamin",
+            detail: "People talk to each other; Yamin joins in when it’s called."),
+        Choice(id: "every", label: "Every message", detail: "Yamin answers everything anyone writes in a channel."),
     ]
 
     var body: some View {
         CardSlot {
             if let settings {
                 let locked = busy || settings.canChange != true
+                let current = Self.choices.first { $0.id == settings.jarvisReplies }?.label
+                    ?? "Only when someone types @yamin"
                 SettingsSection(
                     title: "Channels",
-                    description: "When Jarvis answers in a team channel. Your own Ask Jarvis line always answers.",
+                    description: current,
                     error: error,
                     content: {
                         VStack(spacing: JM.Space.s2) {
@@ -738,8 +814,11 @@ private struct ChannelsSection: View {
 
     private func load() async {
         do {
-            settings = try await model.client.channelSettings()
+            let next = try await model.client.channelSettings()
+            guard !Task.isCancelled else { return }
+            settings = next
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = model.words(for: error, fallback: "Could not read the channel settings.")
         }
     }

@@ -268,6 +268,23 @@ def inline_image_parts(ids: List[str]) -> Tuple[List[Dict[str, Any]], List[str]]
     return parts, notes
 
 
+def erase_thread_dir(thread_id: str) -> str:
+    """Remove one thread's attachment folder. Account erasure of a private
+    line calls this. A name that is not a single path segment is refused,
+    and the folder has to sit directly inside DATA_DIR."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", thread_id or ""):
+        return "refused"
+    root = DATA_DIR.resolve()
+    path = (DATA_DIR / thread_id).resolve()
+    if path.parent != root:
+        return "refused"
+    if not path.is_dir():
+        return "none"
+    import shutil
+    shutil.rmtree(path)
+    return "erased"
+
+
 def thread_attachments(thread_id: str) -> List[Dict[str, Any]]:
     conn = threads._ensure()
     rows = conn.execute(

@@ -115,7 +115,10 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(builds.allSatisfy { (Int($0) ?? 0) >= 1 })
         // HTTPS and the Keychain only: no export paperwork per upload.
         XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption"), ["NO", "NO"])
-        XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_CFBundleDisplayName"), ["Jarvis", "Jarvis"])
+        XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_CFBundleDisplayName"), ["Yamin", "Yamin"])
+        XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_CFBundleName"), ["Yamin", "Yamin"])
+        XCTAssertEqual(settings(pbx, "CURRENT_PROJECT_VERSION"), ["3", "3"])
+        XCTAssertEqual(settings(pbx, "MARKETING_VERSION"), ["1.0", "1.0"])
     }
 
     func testUsageStringsMatchWhatTheAppTouches() throws {
@@ -222,6 +225,10 @@ final class AppStoreReadinessTests: XCTestCase {
         // Companion: the same count does find a field on a screen that has one.
         let connect = try text("JarvisApp/Screens/RootView.swift").filter { !$0.isWhitespace }
         XCTAssertEqual(connect.components(separatedBy: "JMField(").count - 1, 1)
+        XCTAssertTrue(screen.contains("Text(\"Yamin\")"))
+        XCTAssertTrue(connect.contains("Text(\"Yamin\")"))
+        XCTAssertTrue(connect.contains("Enteryourteam’sYaminaddresstocontinue."))
+        XCTAssertTrue(connect.contains("ThisphonetalkstooneYaminatatime."))
     }
 
     func testADeletionIsConfirmedWithAFreshSignInAndOnlyWhereTheServerHasOne() throws {
@@ -235,7 +242,7 @@ final class AppStoreReadinessTests: XCTestCase {
         // Both deletions go through the fresh sign-in first, and each has
         // exactly one way to reach the server per kind of confirmation.
         XCTAssertEqual(settings.components(separatedBy: "model.freshSignIn(with:way,for:").count - 1, 2)
-        for call in ["requestAccountDeletion(google:", "requestAccountDeletion(apple:", "deleteTeam(google:", "deleteTeam(apple:"] {
+        for call in ["deleteOwnAccount(google:", "deleteOwnAccount(apple:", "deleteTeam(google:", "deleteTeam(apple:"] {
             XCTAssertEqual(settings.components(separatedBy: call).count - 1, 1, call)
         }
         // The team's buttons wait for the typed phrase and the nonce.
@@ -243,7 +250,8 @@ final class AppStoreReadinessTests: XCTestCase {
 
         // The Google confirmation opens as a private sheet, and only there.
         let model = try text("JarvisApp/JarvisApp.swift").filter { !$0.isWhitespace }
-        XCTAssertEqual(model.components(separatedBy: "ephemeral:true").count - 1, 1)
+        XCTAssertEqual(model.components(separatedBy: "ephemeral:true").count - 1, 2)
+        XCTAssertEqual(model.components(separatedBy: "announceInterruption:false").count - 1, 1)
         XCTAssertTrue(model.contains("client.googleConfirmation(for:purpose)"))
         let platform = try text("JarvisApp/Platform/Platform.swift")
         XCTAssertTrue(platform.contains("session.prefersEphemeralWebBrowserSession = ephemeral"))
@@ -340,16 +348,35 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(notes.contains("| Version / build | \(version) / "))
         // Two names: the store's, and the one under the icon.
         let display = try XCTUnwrap(settings(pbx, "INFOPLIST_KEY_CFBundleDisplayName").first)
-        XCTAssertEqual(display, "Jarvis")
-        XCTAssertTrue(notes.contains("| App Store name | Jarvis for Teams |"))
+        XCTAssertEqual(display, "Yamin")
+        XCTAssertTrue(notes.contains("| App Store name | Yamin |"))
         XCTAssertTrue(notes.contains("| Name on the home screen | \(display) "))
-        XCTAssertTrue(notes.contains("\nJarvis for Teams is the iPhone app"), "the reviewer notes open with the store name")
+        XCTAssertTrue(notes.contains("\nYamin is the iPhone app"), "the reviewer notes open with the store name")
         XCTAssertTrue(notes.contains("ios/JarvisApp/Config/Signing.xcconfig"))
         // The address the app opens is the one the notes give App Store Connect.
         let models = try String(
             contentsOf: Self.ios.appendingPathComponent("JarvisKit/Sources/JarvisKit/Models.swift"), encoding: .utf8)
         XCTAssertTrue(models.contains("privacyPolicy = URL(string: \"https://yamin.io/privacy\")!"))
         XCTAssertTrue(notes.contains("**Privacy policy URL:** `https://yamin.io/privacy`"))
+    }
+
+    func testTheChannelMentionAPersonSeesIsYamin() throws {
+        let chat = try text("JarvisApp/Screens/ChatScreen.swift")
+        let settings = try text("JarvisApp/Screens/SettingsScreen.swift")
+        let fixtures = try String(
+            contentsOf: Self.ios.appendingPathComponent("JarvisKit/Sources/JarvisKit/PreviewFixtures.swift"), encoding: .utf8)
+        XCTAssertTrue(chat.contains("Message \\(title) · @yamin to ask Yamin"))
+        XCTAssertTrue(chat.contains("Type @yamin when you want Yamin to answer."))
+        XCTAssertTrue(chat.contains("name: \"yamin\""))
+        XCTAssertTrue(chat.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
+        XCTAssertFalse(chat.contains("@jarvis"))
+        XCTAssertTrue(settings.contains("Only when someone types @yamin"))
+        XCTAssertFalse(settings.contains("@jarvis"))
+        XCTAssertTrue(fixtures.contains("\"@yamin when is the inspection window?\""))
+        XCTAssertFalse(fixtures.contains("@jarvis"))
+        // The list row's id stays the internal key. A companion: the same
+        // screen still has that key, so this scan can tell a rename from a deletion.
+        XCTAssertTrue(chat.contains("id: \"jarvis\""))
     }
 
     // MARK: Icon

@@ -149,7 +149,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertFalse(LeadDates.isDue(next: "2026-08-10", today: "2026-08-16", status: "Not Interested"))
         XCTAssertEqual(
             LeadDates.firstFollowUp(LeadCadence(hot: 1, warm: 2, other: 5)),
-            "Jarvis sets the first follow-up: tomorrow if hot, in two days if warm, otherwise in 5 days.")
+            "Yamin sets the first follow-up: tomorrow if hot, in two days if warm, otherwise in 5 days.")
     }
 
     func testCyclesAndSmallWords() {
@@ -165,7 +165,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertTrue(LeadWording.statusCycle.contains("Dead? (confirm)"))
         XCTAssertEqual(Wording.initials("Dana Whitfield"), "DW")
         XCTAssertEqual(Wording.initials("priya"), "P")
-        XCTAssertEqual(Wording.initials(""), "J")
+        XCTAssertEqual(Wording.initials(""), "Y")
         XCTAssertEqual(Wording.humanSize(300), "1 KB")
         XCTAssertEqual(Wording.humanSize(1_572_864), "1.5 MB")
         XCTAssertEqual(SettingsWording.clockLabel("09:00"), "9 AM")
@@ -176,12 +176,27 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(ApprovalWording.fieldLabel("reply_to"), "Reply to")
     }
 
+    func testAnActivityChipNamesTheEmailsAReplyActuallyRead() {
+        let read = StepWording.activityChip([
+            ("Looking through your email", "14 emails"),
+            ("Writing the email", nil),
+            ("Checking your to-do list", nil),
+        ])
+        XCTAssertEqual(read, "Read 14 emails · 3 steps")
+        XCTAssertEqual(StepWording.activityChip([("Looking through your email", "1 email")]), "Read 1 email · 1 step")
+        XCTAssertEqual(
+            StepWording.activityChip([("Checking your to-do list", nil), ("Putting it on your calendar", nil)]),
+            "2 steps")
+        XCTAssertNil(StepWording.activityChip([]))
+        XCTAssertNil(StepWording.activityChip([("  ", nil)]))
+    }
+
     func testMentionsOnlyCountWholeNames() {
-        let runs = Mentions.runs("@jarvis ask @Dana, not dana@mail.example or @danab", names: ["jarvis", "Dana"], selfNames: ["dana"])
-        XCTAssertEqual(runs.filter(\.isMention).map(\.text), ["@jarvis", "@Dana"])
-        XCTAssertEqual(runs.filter(\.isMention).map(\.isSelf), [false, true])
-        XCTAssertEqual(runs.map(\.text).joined(), "@jarvis ask @Dana, not dana@mail.example or @danab")
-        XCTAssertEqual(Mentions.runs("no mention here", names: ["jarvis"]).count, 1)
+        let runs = Mentions.runs("@yamin ask @jarvis and @Dana, not dana@mail.example or @danab or @yaminbot", names: ["yamin", "jarvis", "Dana"], selfNames: ["dana"])
+        XCTAssertEqual(runs.filter(\.isMention).map(\.text), ["@yamin", "@jarvis", "@Dana"])
+        XCTAssertEqual(runs.filter(\.isMention).map(\.isSelf), [false, false, true])
+        XCTAssertEqual(runs.map(\.text).joined(), "@yamin ask @jarvis and @Dana, not dana@mail.example or @danab or @yaminbot")
+        XCTAssertEqual(Mentions.runs("no mention here", names: ["yamin", "jarvis"]).count, 1)
         // The longer name wins over its own first word.
         XCTAssertEqual(
             Mentions.runs("hi @Dana Whitfield", names: ["Dana", "Dana Whitfield"]).last?.text, "@Dana Whitfield")
@@ -218,12 +233,15 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(full.last?.pieces, [mention("@Dana Whitfield"), plain("!")])
 
         // Nothing is lost: the pieces and blanks put back together are the text.
-        let text = "Seller  signed @jarvis.\nUploading (for @Dana) now"
-        let rebuilt = Mentions.words(text, names: ["jarvis", "Dana"]).map { word in
+        let text = "Seller  signed @yamin.\nUploading (for @Dana) @jarvis now"
+        let rebuilt = Mentions.words(text, names: ["yamin", "jarvis", "Dana"]).map { word in
             String(repeating: "\n", count: word.breaksBefore) + String(repeating: " ", count: word.spacesBefore)
                 + word.pieces.map(\.text).joined()
         }.joined()
         XCTAssertEqual(rebuilt, text)
+        XCTAssertEqual(
+            Mentions.words(text, names: ["yamin", "jarvis", "Dana"]).filter(\.hasMention).flatMap { $0.pieces.filter(\.isMention).map(\.text) },
+            ["@yamin", "@Dana", "@jarvis"])
         XCTAssertTrue(Mentions.words("", names: ["Dana"]).isEmpty)
         XCTAssertTrue(Mentions.words(" \n ", names: ["Dana"]).isEmpty)
     }
@@ -251,7 +269,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(SettingsWording.macDetail("2026-08-16T15:30:35+00:00", now: now), "synced 5m")
         XCTAssertEqual(
             SettingsWording.macDetail("2026-08-16T12:35:35+00:00", now: now),
-            "last synced 3h: open Jarvis on the Mac to see what’s wrong")
+            "last synced 3h: open Yamin on the Mac to see what’s wrong")
 
         let connected = GoogleConnection(status: "connected", googleEmail: "a@b.example", connectedAt: "2026-08-10T15:35:35+00:00", refreshedAt: "2026-08-16T14:35:35+00:00")
         let copy = SettingsWording.googleStatus(connected, phase: .idle, now: now)
@@ -446,6 +464,17 @@ final class WebParityTests: XCTestCase {
         XCTAssertNil(PKCE.code(fromCallback: URL(string: "jarvis://auth?error=denied")!))
     }
 
+    func testAGoogleSignInShowsTheAccountChooser() {
+        XCTAssertTrue(GoogleAccountChoice.willAsk(ephemeral: true, prompt: "select_account", loginHint: nil))
+        XCTAssertTrue(GoogleAccountChoice.willAsk(ephemeral: true, prompt: "select_account consent", loginHint: nil))
+        // A shared sheet, a missing chooser, or a hinted address signs the
+        // last account back in. Each of those has to fail.
+        XCTAssertFalse(GoogleAccountChoice.willAsk(ephemeral: false, prompt: "select_account", loginHint: nil))
+        XCTAssertFalse(GoogleAccountChoice.willAsk(ephemeral: true, prompt: "consent", loginHint: nil))
+        XCTAssertFalse(GoogleAccountChoice.willAsk(ephemeral: true, prompt: nil, loginHint: nil))
+        XCTAssertFalse(GoogleAccountChoice.willAsk(ephemeral: true, prompt: "select_account", loginHint: "tega@34dev.com"))
+    }
+
     func testGoogleSignInStartsExchangesAndUsesTheBearer() async throws {
         let fake = RecordingTransport()
         fake.handler = { request in
@@ -637,6 +666,8 @@ final class WebParityTests: XCTestCase {
                 XCTAssertEqual(members.map(\.personKey), thread.members ?? [], thread.threadId)
             }
         }
+        let alder = try await client.chatHistory(threadID: "ch-alder")
+        XCTAssertEqual(alder.messages.first { $0.serverId == 202 }?.content, "@yamin when is the inspection window?")
         let direct = try await client.chatHistory(threadID: "direct-dana")
         XCTAssertEqual(direct.messages.map(\.serverId), [101, 102, 103, 104])
         XCTAssertEqual(direct.messages.map(\.isAssistant), [false, true, false, true])
@@ -711,6 +742,7 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(PreviewTransport.session(.empty)?.personKey, "dana")
         XCTAssertEqual(PreviewTransport.session(.member)?.role, "member")
         XCTAssertNil(PreviewTransport.session(.signedOut))
+        XCTAssertEqual(PreviewTransport.session(.crowded)?.displayName, PreviewTransport.longOwnerName)
     }
 
     func testPreviewScenariosDiffer() async throws {
@@ -721,6 +753,11 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(memberLeads.count, 2)
         let memberThreads = try await member.threads()
         XCTAssertLessThan(memberThreads.threads.count, 5)
+        let ownerThreads = try await PreviewTransport.client(.owner).threads()
+        let crowded = try await PreviewTransport.client(.crowded).threads()
+        XCTAssertEqual(crowded.threads.count, ownerThreads.threads.count + 18)
+        XCTAssertTrue(crowded.threads.contains { $0.name == "212 E 24th St" && ($0.preview ?? "").isEmpty })
+        XCTAssertTrue(crowded.threads.contains { $0.name.count > 40 })
 
         let empty = PreviewTransport.client(.empty)
         let emptyTasks = try await empty.tasks()
@@ -729,6 +766,17 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(emptyThreads.threads.count, 1)
         let emptyHistory = try await empty.chatHistory(threadID: "direct-dana")
         XCTAssertTrue(emptyHistory.messages.isEmpty)
+        let paged = try await PreviewTransport.client(.owner).chatHistory(threadID: "direct-dana", limit: 60)
+        XCTAssertFalse(paged.messages.isEmpty, "a paged history request still hits the fixture")
+        let openTasks = try await PreviewTransport.client(.owner).tasksResponse(limit: 40, status: "open")
+        XCTAssertFalse(openTasks.tasks.contains { $0.status == "done" })
+        let notDone = try await PreviewTransport.client(.owner).tasksResponse(limit: 40, status: "open,in_progress")
+        XCTAssertTrue(notDone.tasks.contains { $0.title == "Photograph 40 Marsh Lane" && $0.status == "in_progress" })
+        XCTAssertFalse(notDone.tasks.contains { $0.status == "done" })
+        let inbox = try await PreviewTransport.client(.owner).inbox()
+        XCTAssertEqual(inbox.mailbox, "yamin@sample-brokerage.example")
+        let memberGoogle = try await member.googleConnection()
+        XCTAssertEqual(memberGoogle.googleEmail, "omar@sample-brokerage.example")
         let emptyLeads = try await empty.leadsResponse()
         XCTAssertEqual(emptyLeads.today, JarvisFormat.dayString(Date()))
 

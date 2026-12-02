@@ -147,7 +147,7 @@ export function history(threadId) {
   if (threadId === 'ch-alder') {
     const messages = [
       { id: 201, role: 'user', author: 'priya', author_name: 'Priya', content: 'Seller signed the disclosure. Uploading it now.', ts: secondsAgo(3 * 3600) },
-      { id: 202, role: 'user', author: 'dana', author_name: 'Dana', content: '@jarvis when is the inspection window?', ts: secondsAgo(2.5 * 3600) },
+      { id: 202, role: 'user', author: 'dana', author_name: 'Dana', content: '@yamin when is the inspection window?', ts: secondsAgo(2.5 * 3600) },
       {
         id: 203,
         role: 'assistant',
@@ -344,7 +344,7 @@ export function inbox() {
       handling: 'Filed under 40 Marsh Lane.',
     },
   ]
-  return { status: 'connected', mailbox: 'jarvis@sample-brokerage.example', unread: 2, messages, notice: null }
+  return { status: 'connected', mailbox: 'yamin@sample-brokerage.example', unread: 2, messages, notice: null }
 }
 
 export function tasks() {
@@ -567,16 +567,17 @@ export function lead(id) {
   }
 }
 
-export function googleConnection() {
+export function googleConnection(role) {
   return {
     status: 'connected',
-    google_email: 'dana@sample-brokerage.example',
+    google_email: role === 'member' ? 'omar@sample-brokerage.example' : 'dana@sample-brokerage.example',
     connected_at: ago(60 * 24 * 20),
     refreshed_at: ago(60 * 2),
   }
 }
 
-export function websiteLogins() {
+export function websiteLogins(role) {
+  if (role === 'member') return { logins: [] }
   return {
     logins: [
       { site: 'mls.example', username: 'dana@sample-brokerage.example', updated_at: ago(60 * 24 * 14), last_used_at: ago(60 * 24 * 2) },
@@ -585,7 +586,10 @@ export function websiteLogins() {
   }
 }
 
-export function macStatus() {
+export function macStatus(role) {
+  if (role === 'member') {
+    return { devices: [], messages: 0, retention_days: 30, mac_app: true }
+  }
   return {
     devices: [{ device_id: 'mac-1', name: "Dana's MacBook Air", created_at: ago(60 * 24 * 9), last_sync_at: ago(1) }],
     messages: 1284,
@@ -649,7 +653,7 @@ export function team() {
       },
     ],
     features: ['ask', 'leads', 'tasks', 'send', 'browser', 'imessage'],
-    feature_labels: { ask: 'Ask Jarvis', leads: 'Leads', tasks: 'Tasks', send: 'Sending', browser: 'Browser', imessage: 'iMessage' },
+    feature_labels: { ask: 'Ask Yamin', leads: 'Leads', tasks: 'Tasks', send: 'Sending', browser: 'Browser', imessage: 'iMessage' },
     can_invite_admins: true,
     invites_ready: true,
   }

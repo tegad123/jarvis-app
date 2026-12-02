@@ -194,7 +194,7 @@ final class AppleSignInTests: XCTestCase {
 
             // Neither: one sentence, and no button.
             let neither = AuthMethods(passphrase: passphrase, google: false, apple: false)
-            XCTAssertEqual(SignInWording.subtitle(neither), "This Jarvis has no sign-in for the iPhone app.")
+            XCTAssertEqual(SignInWording.subtitle(neither), "This server has no sign-in for the iPhone app.")
             XCTAssertEqual(SignInWording.subtitle(neither), SignInWording.none)
             XCTAssertEqual(SignInChoices(neither).controls, [])
 

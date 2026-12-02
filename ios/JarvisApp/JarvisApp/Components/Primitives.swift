@@ -30,13 +30,15 @@ struct JMButton: View {
     var wide = false
     /// A 44pt touch target, for a sheet's or the sign-in screen's main action.
     var tall = false
+    /// The chat-first Google button: 52pt, surface fill, hairline, 17/600.
+    var cfSignIn = false
     /// Read aloud in place of the title: what an icon or a bare number means.
     var label: String?
     var action: () -> Void
 
     init(
         _ title: String? = nil, icon: JarvisIcon? = nil, kind: JMButtonKind = .secondary, size: JMButtonSize = .md,
-        wide: Bool = false, tall: Bool = false, label: String? = nil, action: @escaping () -> Void
+        wide: Bool = false, tall: Bool = false, cfSignIn: Bool = false, label: String? = nil, action: @escaping () -> Void
     ) {
         self.title = title
         self.icon = icon
@@ -44,15 +46,16 @@ struct JMButton: View {
         self.size = size
         self.wide = wide
         self.tall = tall
+        self.cfSignIn = cfSignIn
         self.label = label
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
-            JMButtonLabel(title: title, icon: icon, size: size)
+            JMButtonLabel(title: title, icon: icon, size: size, cfSignIn: cfSignIn)
         }
-        .buttonStyle(JMButtonStyle(kind: kind, size: size, iconOnly: title == nil, wide: wide, tall: tall))
+        .buttonStyle(JMButtonStyle(kind: kind, size: size, iconOnly: title == nil, wide: wide, tall: tall, cfSignIn: cfSignIn))
         .accessibilityLabel(label ?? title ?? "")
     }
 }
@@ -62,6 +65,7 @@ struct JMButtonLabel: View {
     var title: String?
     var icon: JarvisIcon?
     var size: JMButtonSize = .md
+    var cfSignIn = false
 
     var body: some View {
         HStack(spacing: size.gap) {
@@ -69,9 +73,15 @@ struct JMButtonLabel: View {
                 Icon(icon, size: size.icon)
             }
             if let title {
-                Text(title)
-                    .jmText(.label)
-                    .lineLimit(1)
+                if cfSignIn {
+                    Text(title)
+                        .font(CFType.font(17, .semibold))
+                        .lineLimit(1)
+                } else {
+                    Text(title)
+                        .jmText(.label)
+                        .lineLimit(1)
+                }
             }
         }
     }
@@ -83,11 +93,12 @@ struct JMButtonStyle: ButtonStyle {
     var iconOnly = false
     var wide = false
     var tall = false
+    var cfSignIn = false
 
     func makeBody(configuration: Configuration) -> some View {
         JMButtonChrome(
             label: configuration.label, pressed: configuration.isPressed,
-            kind: kind, size: size, iconOnly: iconOnly, wide: wide, tall: tall)
+            kind: kind, size: size, iconOnly: iconOnly, wide: wide, tall: tall, cfSignIn: cfSignIn)
     }
 }
 
@@ -99,11 +110,13 @@ private struct JMButtonChrome<Label: View>: View {
     var iconOnly: Bool
     var wide: Bool
     var tall: Bool
+    var cfSignIn: Bool
     @Environment(\.isEnabled) private var isEnabled
 
-    private var height: CGFloat { tall ? JM.Size.touch : size.height }
+    private var height: CGFloat { cfSignIn ? 52 : (tall ? JM.Size.touch : size.height) }
 
     private var foreground: Color {
+        if cfSignIn { return .cfFg }
         switch kind {
         case .primary: return .jmOnAccent
         case .secondary: return .jmFg
@@ -112,6 +125,7 @@ private struct JMButtonChrome<Label: View>: View {
     }
 
     private var fill: Color {
+        if cfSignIn { return .cfSf }
         switch kind {
         case .primary: return pressed ? .jmAccentPressed : .jmAccent
         case .secondary: return .jmPanelRaised
@@ -120,6 +134,7 @@ private struct JMButtonChrome<Label: View>: View {
     }
 
     private var edge: Color {
+        if cfSignIn { return .cfBd }
         guard kind == .secondary else { return .clear }
         return pressed ? .jmBorderStrong : .jmBorder
     }

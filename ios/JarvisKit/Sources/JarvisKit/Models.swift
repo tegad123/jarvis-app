@@ -60,6 +60,12 @@ public struct AuthMethods: Decodable, Equatable {
         self.apple = apple
     }
 
+    /// Sign in with Apple stays on the phone even when this answer left it
+    /// off. App Review expects it beside any other sign-in service.
+    public func showingApple() -> AuthMethods {
+        apple ? self : AuthMethods(passphrase: passphrase, google: google, apple: true)
+    }
+
     enum CodingKeys: String, CodingKey { case passphrase, google, apple }
 
     public init(from decoder: Decoder) throws {
@@ -277,6 +283,13 @@ public struct SavedChatAction: Decodable, Equatable {
     public var label: String?
 }
 
+/// One tool the assistant ran for a reply, when the server kept it on the row.
+public struct ToolStep: Decodable, Equatable {
+    public var tool: String?
+    public var label: String?
+    public var detail: String?
+}
+
 public struct ChatMessage: Decodable, Equatable, Identifiable {
     /// The stored row's id. Nil until the server has saved it.
     public var serverId: Int?
@@ -290,6 +303,10 @@ public struct ChatMessage: Decodable, Equatable, Identifiable {
     public var partial: Bool?
     public var attachments: [AttachmentItem]?
     public var actions: [SavedChatAction]?
+    /// Tools this reply ran. Absent on a reply that did not use any.
+    public var toolSteps: [ToolStep]?
+    /// A pending approval this reply filed, when the server names one.
+    public var approvalId: String?
 
     public var id: String {
         if let serverId { return "s\(serverId)" }
@@ -312,6 +329,8 @@ public struct ChatMessage: Decodable, Equatable, Identifiable {
         case role, content, author, ts, partial, attachments, actions
         case serverId = "id"
         case authorName = "author_name"
+        case approvalId = "approval_id"
+        case toolSteps = "tool_steps"
     }
 }
 
@@ -321,11 +340,14 @@ public struct ChatHistory: Decodable, Equatable {
     public var lastId: Int?
     /// Channels: whom Jarvis is answering right now, by name.
     public var jarvisAnswering: [String]?
+    /// True when older messages than this page exist.
+    public var hasMore: Bool?
 
     enum CodingKeys: String, CodingKey {
         case messages
         case threadId = "thread_id"
         case lastId = "last_id"
+        case hasMore = "has_more"
         case jarvisAnswering = "jarvis_answering"
     }
 }
@@ -578,6 +600,17 @@ public struct TaskCounts: Decodable, Equatable {
     }
 }
 
+public struct TaskPerson: Decodable, Equatable, Identifiable {
+    public var personKey: String
+    public var name: String
+    public var id: String { personKey }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case personKey = "person_key"
+    }
+}
+
 public struct TasksResponse: Decodable, Equatable {
     public var tasks: [TaskItem]
     public var counts: TaskCounts?
@@ -585,10 +618,17 @@ public struct TasksResponse: Decodable, Equatable {
     public var source: String?
     public var bodiesVisible: Bool?
     public var notice: String?
+    /// The next page, or nil when this page is the end.
+    public var nextCursor: String?
+    /// Who has a visible task. The chips use this, not just the page on screen.
+    public var assignees: [TaskPerson]?
+    /// How many tasks match, across every page.
+    public var count: Int?
 
     enum CodingKeys: String, CodingKey {
-        case tasks, counts, source, notice
+        case tasks, counts, source, notice, assignees, count
         case bodiesVisible = "bodies_visible"
+        case nextCursor = "next_cursor"
     }
 }
 
@@ -641,6 +681,19 @@ public struct LeadCadence: Decodable, Equatable {
     public var other: Int?
 }
 
+public struct LeadCounts: Decodable, Equatable {
+    public var all: Int?
+    public var needsTouch: Int?
+    public var hot: Int?
+    public var new: Int?
+    public var due: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case all, hot, new, due
+        case needsTouch = "needs_touch"
+    }
+}
+
 public struct LeadsResponse: Decodable, Equatable {
     public var leads: [LeadItem]
     public var count: Int?
@@ -650,6 +703,15 @@ public struct LeadsResponse: Decodable, Equatable {
     /// YYYY-MM-DD in the tenant's zone: what "due today" means.
     public var today: String?
     public var cadence: LeadCadence?
+    /// Totals for the leads this person may see, not the page.
+    public var counts: LeadCounts?
+    /// The next page's offset, or nil when this page is the end.
+    public var nextOffset: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case leads, count, source, tabs, today, cadence, counts
+        case nextOffset = "next_offset"
+    }
 }
 
 public struct LeadTouchItem: Decodable, Equatable, Identifiable {
@@ -851,7 +913,7 @@ public enum JarvisError: Error, Equatable {
 /// What Ask tells the person before a turn is dispatched. Matches
 /// app/model_proxy.py: the server posts the turn to Anthropic.
 public enum AIDisclosure {
-    public static let text = "Messages you send in Ask go to this Jarvis server, which sends them to Anthropic to write the reply. Saying yes here covers only those messages. It does not change reminders, imports, or other jobs the server already runs."
+    public static let text = "Messages you send in Ask go to this Yamin server, which sends them to Anthropic to write the reply. Saying yes here covers only those messages. It does not change reminders, imports, or other jobs the server already runs."
     public static let confirmPhrase = "request-account-deletion"
 }
 
@@ -908,6 +970,52 @@ public struct TeamDeletionReceipt: Decodable, Equatable {
         case signInBlocked = "sign_in_blocked"
         case stillExists = "still_exists"
         case confirmedWith = "confirmed_with"
+    }
+}
+
+public struct SelfDeletionImpact: Decodable, Equatable {
+    public var action: String
+    public var phrase: String
+    public var removes: [String]
+    public var notRemoved: [String]
+    public var nonce: String?
+    public var expiresIn: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case action, phrase, removes, nonce
+        case notRemoved = "not_removed"
+        case expiresIn = "expires_in"
+    }
+}
+
+public struct SelfDeletionReceipt: Decodable, Equatable {
+    public var ok: Bool
+    public var action: String
+    public var deleted: Bool
+    public var removed: [String]
+    public var stillExists: [String]
+    public var detail: String
+    public var apple: DeletionReceipt.AppleClosure?
+    public var confirmedWith: ConfirmedWith?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, action, deleted, removed, detail, apple
+        case stillExists = "still_exists"
+        case confirmedWith = "confirmed_with"
+    }
+}
+
+extension SelfDeletionReceipt {
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try box.decode(Bool.self, forKey: .ok)
+        action = try box.decode(String.self, forKey: .action)
+        deleted = try box.decode(Bool.self, forKey: .deleted)
+        removed = try box.decode([String].self, forKey: .removed)
+        stillExists = try box.decode([String].self, forKey: .stillExists)
+        detail = try box.decode(String.self, forKey: .detail)
+        apple = try box.decodeIfPresent(DeletionReceipt.AppleClosure.self, forKey: .apple)
+        confirmedWith = try? box.decode(ConfirmedWith.self, forKey: .confirmedWith)
     }
 }
 

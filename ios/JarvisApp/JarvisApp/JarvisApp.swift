@@ -38,7 +38,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var checking = false
     /// A sentence for the first screen, such as a deletion receipt.
     @Published var status: String?
-    /// The web's theme switch: dark unless the person chose light.
+    /// Light unless the person chose dark.
     @Published var light: Bool {
         didSet { UserDefaults.standard.set(light ? "light" : "dark", forKey: Self.themeKey) }
     }
@@ -52,7 +52,8 @@ final class AppModel: ObservableObject {
         webSignIn = .shared
         let saved = UserDefaults.standard.string(forKey: Self.originKey) ?? ""
         originText = saved
-        light = UserDefaults.standard.string(forKey: Self.themeKey) == "light"
+        // Light is the primary theme. A saved "dark" stays dark.
+        light = UserDefaults.standard.string(forKey: Self.themeKey) != "dark"
         let consent = UserDefaults.standard.bool(forKey: Self.consentKey)
         client = JarvisClient(
             transport: URLSessionTransport(), aiConsent: consent, sessionStore: DeviceSessionStore.make())
@@ -102,14 +103,18 @@ final class AppModel: ObservableObject {
         await client.logout()
         client.clearOrigin()
         session = nil
+        Platform.forgetGoogleAccount()
         originText = ""
         UserDefaults.standard.removeObject(forKey: Self.originKey)
     }
 
-    /// Signs out here, at the server, and in the Keychain.
+    /// Signs out here, at the server, in the Keychain, and in the Google
+    /// sheet. The next Google sign-in is a private sheet, and the server
+    /// asks Google for the account chooser.
     func signOut() async {
         await client.logout()
         session = nil
+        Platform.forgetGoogleAccount()
     }
 
     /// Asks the server about a session restored from the Keychain, as the
@@ -135,7 +140,7 @@ final class AppModel: ObservableObject {
         do {
             let start = try client.appStartURL(challenge: proof.challenge)
             let callback = try await Platform.webSignIn(
-                url: start, callbackScheme: JarvisClient.appCallbackScheme, owner: webSignIn)
+                url: start, callbackScheme: JarvisClient.appCallbackScheme, ephemeral: true, owner: webSignIn)
             guard let code = PKCE.code(fromCallback: callback) else { return Self.googleFailed }
             try await client.exchange(code: code, verifier: proof.verifier, deviceName: Platform.deviceName)
             session = try await client.session()
@@ -148,7 +153,7 @@ final class AppModel: ObservableObject {
             if error.isUnauthorized { return Self.googleFailed }
             return error.serverMessage ?? "Something went wrong. Try again."
         } catch {
-            return "Could not reach Jarvis."
+            return "Could not reach Yamin."
         }
     }
 
@@ -171,7 +176,7 @@ final class AppModel: ObservableObject {
         } catch is AppleSignInFailed {
             return Self.appleFailed
         } catch {
-            return "Could not reach Jarvis."
+            return "Could not reach Yamin."
         }
     }
 
@@ -204,7 +209,8 @@ final class AppModel: ObservableObject {
             case .google:
                 let start = try await client.googleConfirmation(for: purpose)
                 let callback = try await Platform.webSignIn(
-                    url: start, callbackScheme: JarvisClient.appCallbackScheme, ephemeral: true, owner: webSignIn)
+                    url: start, callbackScheme: JarvisClient.appCallbackScheme,
+                    ephemeral: true, announceInterruption: false, owner: webSignIn)
                 return .google(try GoogleConfirmation.read(callback: callback, asked: purpose).get())
             case .apple:
                 guard let (credential, nonce) = try await appleProof() else { return nil }
@@ -229,7 +235,7 @@ final class AppModel: ObservableObject {
     /// because the sign-in screen is the message. (JarvisKit has by then
     /// dropped the session it was holding, and the copy in the Keychain.)
     func words(for error: Error, fallback: String) -> String? {
-        guard let known = error as? JarvisError else { return "Could not reach Jarvis." }
+        guard let known = error as? JarvisError else { return "Could not reach Yamin." }
         if known.isUnauthorized {
             session = nil
             return nil
@@ -266,7 +272,7 @@ final class AppModel: ObservableObject {
 
     static let appleFailed = "Apple sign-in did not finish. Check that this iPhone is signed in to an Apple Account, then try again."
 
-    static let googleFailed = "That Google account isn't on this Jarvis. Ask the owner to add your email, or try another account."
+    static let googleFailed = "That Google account isn't on this Yamin. Ask the owner to add your email, or try another account."
 
     private static let originKey = "jarvis.tenantOrigin"
     private static let consentKey = "jarvis.aiConsent"

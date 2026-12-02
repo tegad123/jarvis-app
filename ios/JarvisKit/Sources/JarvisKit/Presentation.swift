@@ -152,12 +152,40 @@ public enum JarvisFormat {
         return calendar
     }
 
+    /// One formatter per template, locale, and zone. Building one per row is
+    /// what freezes a long list: DateFormatter is expensive, and a task row
+    /// used to make one for every date on screen.
+    private static let formatterLock = NSLock()
+    private static var formatters: [String: DateFormatter] = [:]
+    /// How many formatters have been built. Tests assert a long list does not
+    /// build one per row.
+    static var formatterBuilds = 0
+
     public static func string(_ date: Date, template: String) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.setLocalizedDateFormatFromTemplate(template)
+        let key = "\(template)\u{1f}\(locale.identifier)\u{1f}\(timeZone.identifier)"
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        let formatter: DateFormatter
+        if let cached = formatters[key] {
+            formatter = cached
+        } else {
+            let made = DateFormatter()
+            made.locale = locale
+            made.timeZone = timeZone
+            made.setLocalizedDateFormatFromTemplate(template)
+            formatters[key] = made
+            formatterBuilds += 1
+            formatter = made
+        }
         return formatter.string(from: date)
+    }
+
+    /// Drops the cache. A test that changes locale or zone calls this first.
+    static func resetFormattersForTests() {
+        formatterLock.lock()
+        formatters.removeAll()
+        formatterBuilds = 0
+        formatterLock.unlock()
     }
 
     public static func monthDay(_ date: Date) -> String {
@@ -301,6 +329,46 @@ public enum StepWording {
         return verbs[key] ?? Wording.prettify(key, empty: thinking)
     }
 
+    /// The Ask chip over a reply that ran tools. Nil when there are no steps,
+    /// so a plain reply draws nothing there. An email step that names a count
+    /// reads "Read 14 emails · 3 steps"; any other run reads "3 steps".
+    public static func activityChip(_ steps: [(label: String, detail: String?)]) -> String? {
+        let kept = steps.filter { !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !kept.isEmpty else { return nil }
+        let n = kept.count
+        let stepWord = n == 1 ? "step" : "steps"
+        if let emails = emailCount(kept) {
+            let emailWord = emails == 1 ? "email" : "emails"
+            return "Read \(emails) \(emailWord) · \(n) \(stepWord)"
+        }
+        return "\(n) \(stepWord)"
+    }
+
+    private static func emailCount(_ steps: [(label: String, detail: String?)]) -> Int? {
+        for step in steps {
+            let label = step.label.lowercased()
+            let detail = (step.detail ?? "").lowercased()
+            guard label.contains("email") || detail.contains("email") else { continue }
+            if let n = firstCount(step.detail) { return n }
+            if let n = firstCount(step.label) { return n }
+        }
+        return nil
+    }
+
+    private static func firstCount(_ text: String?) -> Int? {
+        guard let text else { return nil }
+        var digits = ""
+        for character in text {
+            if character.isNumber {
+                digits.append(character)
+            } else if !digits.isEmpty {
+                break
+            }
+        }
+        guard let n = Int(digits), n > 0 else { return nil }
+        return n
+    }
+
     /// Labels can be whole shell commands; keep the step to one line.
     public static func truncate(_ label: String?, max: Int = 48) -> String {
         guard let label, !label.isEmpty else { return "" }
@@ -361,7 +429,7 @@ public enum LeadDates {
         func day(_ n: Int) -> String {
             n == 1 ? "tomorrow" : n == 2 ? "in two days" : "in \(n) days"
         }
-        return "Jarvis sets the first follow-up: \(day(cadence?.hot ?? 1)) if hot, \(day(cadence?.warm ?? 2)) if warm, otherwise \(day(cadence?.other ?? 3))."
+        return "Yamin sets the first follow-up: \(day(cadence?.hot ?? 1)) if hot, \(day(cadence?.warm ?? 2)) if warm, otherwise \(day(cadence?.other ?? 3))."
     }
 }
 
@@ -480,10 +548,10 @@ public enum SettingsWording {
 
     public static func macDetail(_ lastSync: String?, now: Date = Date()) -> String {
         guard let lastSync, !lastSync.isEmpty else {
-            return "paired, but the Mac hasn’t synced yet: open Jarvis on it and turn on Full Disk Access"
+            return "paired, but the Mac hasn’t synced yet: open Yamin on it and turn on Full Disk Access"
         }
         if macSyncing(lastSync, now: now) { return "synced \(JarvisTime.relative(lastSync, now: now))" }
-        return "last synced \(JarvisTime.relative(lastSync, now: now)): open Jarvis on the Mac to see what’s wrong"
+        return "last synced \(JarvisTime.relative(lastSync, now: now)): open Yamin on the Mac to see what’s wrong"
     }
 
     /// "09:00" → "9 AM", "16:30" → "4:30 PM"
@@ -606,7 +674,7 @@ public enum Wording {
     public static func initials(_ name: String?) -> String {
         let words = (name ?? "").split(whereSeparator: { $0.isWhitespace })
         let letters = words.prefix(2).compactMap(\.first).map { String($0).uppercased() }.joined()
-        return letters.isEmpty ? "J" : letters
+        return letters.isEmpty ? "Y" : letters
     }
 
     public static func firstName(_ name: String) -> String {
@@ -621,12 +689,12 @@ public enum Wording {
 
 /// Words for the Sign in with Apple card and for closing a sign-in.
 public enum AppleWording {
-    public static let removeOnPhone = "To finish, open Settings on this iPhone, tap your name, Sign in with Apple, Jarvis, then Stop Using Apple Account."
+    public static let removeOnPhone = "To finish, open Settings on this iPhone, tap your name, Sign in with Apple, Yamin, then Stop Using Apple Account."
 
     public static func description(linked: Bool) -> String {
         linked
-            ? "Your Apple Account signs you in to this Jarvis. Unlinking does not sign this phone out."
-            : "Link your Apple Account to sign in to this Jarvis with it. Hide My Email works here."
+            ? "Your Apple Account signs you in to Yamin. Unlinking does not sign this phone out."
+            : "Link your Apple Account to sign in to Yamin with it. Hide My Email works here."
     }
 
     public static func account(_ email: String?) -> String {
@@ -642,12 +710,24 @@ public enum AppleWording {
     }
 }
 
-/// The line under "Jarvis" on the sign-in screen: only the ways in that this
-/// Jarvis offers the phone.
+/// The name on the icon and in the app. The server, the web app and the Mac
+/// helper still say Jarvis; a private line named "Ask Jarvis" is shown as
+/// "Ask Yamin" until that server string changes.
+public enum ProductName {
+    public static let name = "Yamin"
+
+    public static func conversationTitle(_ name: String, direct: Bool) -> String {
+        if direct && name == "Ask Jarvis" { return "Ask Yamin" }
+        return name
+    }
+}
+
+/// The line under "Yamin" on the sign-in screen: only the ways in that this
+/// server offers the phone.
 public enum SignInWording {
     /// Shown alone, with no button, when the server offers neither Google
     /// nor Apple.
-    public static let none = "This Jarvis has no sign-in for the iPhone app."
+    public static let none = "This server has no sign-in for the iPhone app."
 
     public static func subtitle(_ methods: AuthMethods) -> String {
         var services: [String] = []
@@ -692,20 +772,21 @@ public enum ConfirmWording {
         let first = "You sign in again to confirm it is you. Nothing is changed until you do. "
         switch purpose {
         case .accountDeletion: return first + "Once you have, your sign-in is turned off."
+        case .selfDeletion: return first + "Once you have, your account is deleted and the messages you wrote are deleted. The team’s leads, tasks, and other people’s messages stay."
         case .teamDeletion: return first + "Once you have, the team is deleted."
         }
     }
 
     /// In place of the buttons when this Jarvis has neither sign-in. The
     /// server takes no other confirmation.
-    public static let none = "This Jarvis has no Google or Apple sign-in to confirm with, so this is not available."
+    public static let none = "This server has no Google or Apple sign-in to confirm with, so this is not available."
 
     /// The sheet came back with nothing the app can use. The server's own
     /// sentence for the same thing (app/reauth.py).
     public static let googleFailed = "Google did not confirm it was you. Nothing was changed. Try again."
 
     /// The server named a confirmation page that is not on its own address.
-    public static let notThisJarvis = "This Jarvis sent a confirmation page that is not its own. Nothing was opened and nothing was changed."
+    public static let notThisJarvis = "This server sent a confirmation page that is not its own. Nothing was opened and nothing was changed."
 }
 
 /// Which fresh sign-ins a deletion can be confirmed with: the ones this

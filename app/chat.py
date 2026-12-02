@@ -78,9 +78,10 @@ TIMEOUT = httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
 # in main.py unchanged and give one place to swap the store again if needed.
 
 
-def get_history(thread_id: str, after_id: int = 0) -> List[Dict]:
+def get_history(thread_id: str, after_id: int = 0, limit: Optional[int] = None,
+                before_id: int = 0) -> List[Dict]:
     """The stored transcript for a thread, oldest first; newer than after_id if given."""
-    return threads.get_history(thread_id, after_id=after_id)
+    return threads.get_history(thread_id, limit=limit, after_id=after_id, before_id=before_id)
 
 
 def append_messages(thread_id: str, *messages: Dict) -> List[int]:
@@ -749,7 +750,7 @@ async def stream_channel_post(
 ) -> AsyncIterator[bytes]:
     """A message in a team channel. Saved FIRST, so the others see it while
     Jarvis works (or when Jarvis is not asked at all); then Jarvis answers only
-    when the channel's setting says to: an @jarvis, or every message.
+    when the channel's setting says to: an @yamin (or the old @jarvis), or every message.
 
     First line, always:
         {"type":"posted","message":{...},"jarvis":true|false}

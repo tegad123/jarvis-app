@@ -15,6 +15,8 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         case empty
         /// Not signed in: every signed-in route answers 401.
         case signedOut
+        /// The owner, with a long name and enough channels to fill the drawer.
+        case crowded
     }
 
     /// The zone every preview renders in, and the zone the web reference
@@ -49,6 +51,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         case .signedOut: source = nil
         case .member: source = PreviewFixtures.member["/api/session"]
         case .owner, .empty: source = PreviewFixtures.owner["/api/session"]
+        case .crowded: source = Self.longDisplayName(PreviewFixtures.owner["/api/session"] ?? "")
         }
         return source.flatMap { try? JSONDecoder().decode(SessionInfo.self, from: Data($0.utf8)) }
     }
@@ -58,8 +61,18 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         let path = request.url?.path ?? "/"
         let key = request.url?.query.map { "\(path)?\($0)" } ?? path
 
-        if method == "GET", let body = answer(key: key, path: path) {
-            return (Data(resolve(body).utf8), response(request, 200))
+        if method == "GET", let body = answer(key: key, path: path, query: request.url?.query) {
+            var text = resolve(body)
+            if path == "/api/tasks", let status = Self.queryValue("status", query: request.url?.query) {
+                text = Self.tasks(text, status: status)
+            }
+            if scenario == .crowded, path == "/api/session" {
+                text = Self.longDisplayName(text)
+            }
+            if scenario == .crowded, path == "/api/threads" {
+                text = Self.extraChannels(text)
+            }
+            return (Data(text.utf8), response(request, 200))
         }
         if method == "GET", scenario == .signedOut {
             return (Data(#"{"detail":"Not authenticated."}"#.utf8), response(request, 401))
@@ -89,19 +102,109 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
 
     private static let open = ["/api/auth/methods"]
 
-    private func answer(key: String, path: String) -> String? {
+    /// What the signed-out preview offers, read from the fixture with no request.
+    func offeredMethods() -> AuthMethods {
+        let raw = resolve(PreviewFixtures.owner["/api/auth/methods"] ?? "")
+        return (try? JSONDecoder().decode(AuthMethods.self, from: Data(raw.utf8)))
+            ?? AuthMethods(passphrase: false, google: true, apple: true)
+    }
+
+    private func answer(key: String, path: String, query: String?) -> String? {
+        func pick(_ table: [String: String]) -> String? {
+            if let exact = table[key] ?? table[path] { return exact }
+            // A page adds limit, after, or before. The fixture is keyed by thread.
+            if path == "/api/chat/history", let id = Self.queryValue("thread_id", query: query) {
+                return table["/api/chat/history?thread_id=\(id)"]
+            }
+            return nil
+        }
         switch scenario {
         case .signedOut:
             return Self.open.contains(path) ? PreviewFixtures.owner[path] : nil
-        case .owner:
-            return PreviewFixtures.owner[key] ?? PreviewFixtures.owner[path]
+        case .owner, .crowded:
+            return pick(PreviewFixtures.owner)
         case .member:
-            return PreviewFixtures.member[key] ?? PreviewFixtures.member[path]
-                ?? PreviewFixtures.owner[key] ?? PreviewFixtures.owner[path]
+            return pick(PreviewFixtures.member) ?? pick(PreviewFixtures.owner)
         case .empty:
             return Self.empty[path] ?? (path == "/api/chat/history" ? Self.emptyHistory : nil)
-                ?? PreviewFixtures.owner[key] ?? PreviewFixtures.owner[path]
+                ?? pick(PreviewFixtures.owner)
         }
+    }
+
+    /// A name long enough that the drawer footer has to ellipsize it.
+    static let longOwnerName = "Spencer Huck of Whitfield Brokerage"
+
+    private static func longDisplayName(_ json: String) -> String {
+        json.replacingOccurrences(of: "\"Dana Whitfield\"", with: "\"\(longOwnerName)\"")
+    }
+
+    /// Channels past the fold, including the address from the overlap report
+    /// and one name longer than the drawer row.
+    private static let extraChannelNames = [
+        "212 E 24th St",
+        "The Whitfield Building at 400 North Michigan Avenue, Chicago",
+        "88 Harbor Point",
+        "14 Sycamore Court",
+        "901 Lake Shore Drive",
+        "55 West Elm, Unit 12B",
+        "The Alder Annex at 128 Alder Avenue South",
+        "3 Marsh Lane",
+        "440 North Clark",
+        "18 Prairie View",
+        "77 East Chestnut",
+        "2100 Lincoln Park West",
+        "9 Old Orchard",
+        "600 West Chicago Avenue, Suite 400",
+        "12 Division Street",
+        "301 East Erie",
+        "48 Astor Street",
+        "1500 North State Parkway",
+    ]
+
+    private static func extraChannels(_ json: String) -> String {
+        guard let data = json.data(using: .utf8),
+            var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            var threads = root["threads"] as? [[String: Any]]
+        else { return json }
+        for (index, name) in extraChannelNames.enumerated() {
+            threads.append([
+                "thread_id": "ch-extra-\(index)",
+                "name": name,
+                "created_by": "user",
+                "archived": false,
+                "is_direct": false,
+                "preview": "",
+                "unread": false,
+            ])
+        }
+        root["threads"] = threads
+        guard let out = try? JSONSerialization.data(withJSONObject: root),
+            let text = String(data: out, encoding: .utf8)
+        else { return json }
+        return text
+    }
+
+    private static func queryValue(_ name: String, query: String?) -> String? {
+        guard let query else { return nil }
+        for piece in query.split(separator: "&") {
+            let parts = piece.split(separator: "=", maxSplits: 1).map(String.init)
+            if parts.count == 2, parts[0] == name {
+                return parts[1].removingPercentEncoding ?? parts[1]
+            }
+        }
+        return nil
+    }
+
+    /// Drops tasks the Open or Done tab did not ask for. The full fixture is
+    /// what a request with no status gets.
+    private static func tasks(_ json: String, status: String) -> String {
+        guard var root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let rows = root["tasks"] as? [[String: Any]] else { return json }
+        let wanted = Set(status.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        root["tasks"] = rows.filter { wanted.contains($0["status"] as? String ?? "open") }
+        guard let data = try? JSONSerialization.data(withJSONObject: root),
+              let text = String(data: data, encoding: .utf8) else { return json }
+        return text
     }
 
     // MARK: Deletions
@@ -109,6 +212,8 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
     /// The phrase and nonce the stubbed team deletion asks for.
     static let teamPhrase = "delete whitfield"
     static let teamNonce = "preview-nonce-0001"
+    static let selfPhrase = "delete my account"
+    static let selfNonce = "preview-self-nonce"
 
     /// Answers the two deletions, and the two calls that prepare them, in
     /// the server's words (app/main.py, app/reauth.py, app/tenant_delete.py),
@@ -119,6 +224,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
     private func deletionAnswer(_ request: URLRequest, path: String) -> (Int, String)? {
         let paths = [
             "/api/account/confirm/google", "/api/account/deletion-request",
+            "/api/account/self-deletion/challenge", "/api/account/self-deletion",
             "/api/account/tenant-deletion/challenge", "/api/account/tenant-deletion",
         ]
         guard paths.contains(path) else { return nil }
@@ -142,9 +248,12 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         switch path {
         case "/api/account/confirm/google":
             guard let purpose = ConfirmationPurpose(rawValue: text("purpose")) else {
-                return refuse(422, "purpose must be account-deletion or team-deletion.")
+                return refuse(422, "purpose must be account-deletion, self-deletion, or team-deletion.")
             }
             if purpose == .teamDeletion && !owner { return ownerOnly }
+            if purpose == .selfDeletion && owner {
+                return refuse(403, "You own this team, so deleting only your account is refused. Nothing was deleted.")
+            }
             let host = request.url?.host ?? "jarvis.example"
             return (200, #"{"start_url":"https://\#(host)\#(GoogleConfirmation.path)?ticket=preview-ticket","expires_in":120}"#)
         case "/api/account/deletion-request":
@@ -154,6 +263,24 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             guard let confirmed else { return unconfirmed }
             let person = Self.session(scenario)?.personKey ?? "dana"
             return (200, #"{"ok":true,"deleted":false,"deactivated":true,"deletion":"pending","person_key":"\#(person)","request_id":"adr_preview","apple":null,"confirmed_with":\#(confirmed),"detail":"Sign-in is turned off and a deletion request is recorded. Leads, tasks, and messages were not deleted."}"#)
+        case "/api/account/self-deletion/challenge":
+            if owner {
+                return refuse(403, "You own this team, so deleting only your account is refused. Nothing was deleted.")
+            }
+            return (200, Self.selfDeletion)
+        case "/api/account/self-deletion":
+            if owner {
+                return refuse(403, "You own this team, so deleting only your account is refused. Nothing was deleted.")
+            }
+            if request.value(forHTTPHeaderField: "X-Jarvis-Confirm") != "delete-my-account" {
+                return refuse(403, "Missing confirmation header. Nothing was deleted.")
+            }
+            if text("confirm") != Self.selfPhrase { return refuse(422, "Type delete my account exactly. Nothing was deleted.") }
+            guard let confirmed else { return unconfirmed }
+            if text("nonce") != Self.selfNonce {
+                return refuse(409, "That confirmation has already been used or has expired. Nothing was deleted.")
+            }
+            return (200, #"{"ok":true,"action":"account-deleted","deleted":true,"removed":["account","ask_line"],"still_exists":["Leads and tasks stay with the team.","Other people's channel messages stay, including replies to yours."],"apple":null,"confirmed_with":\#(confirmed),"detail":"Your account, the personal data stored for you, and the messages you wrote on this team were deleted. Leads, tasks, and other people's messages were not deleted."}"#)
         case "/api/account/tenant-deletion/challenge":
             return owner ? (200, Self.teamDeletion) : ownerOnly
         default:
@@ -166,9 +293,11 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
             if text("nonce") != Self.teamNonce {
                 return refuse(409, "That confirmation has already been used or has expired. Nothing was deleted.")
             }
-            return (200, #"{"ok":true,"action":"team-deleted","deleted_local":true,"sign_in_blocked":true,"removed":["accounts","leads","tasks","threads"],"still_exists":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","A closure marker stays so sign-in remains off. It has no leads or messages."],"confirmed_with":\#(confirmed),"detail":"This team's records stored by this Jarvis were deleted, and sign-in is off. The list of what still exists is in still_exists. This is not a deletion of the Gmail mailbox, backups, or another tenant."}"#)
+            return (200, #"{"ok":true,"action":"team-deleted","deleted_local":true,"sign_in_blocked":true,"removed":["accounts","leads","tasks","threads"],"still_exists":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","A closure marker stays so sign-in remains off. It has no leads or messages."],"confirmed_with":\#(confirmed),"detail":"This team's records stored by this Yamin were deleted, and sign-in is off. The list of what still exists is in still_exists. This is not a deletion of the Gmail mailbox, backups, or another tenant."}"#)
         }
     }
+
+    private static let selfDeletion = #"{"action":"delete-my-account","phrase":"\#(selfPhrase)","removes":["Your sign-in on this team","Your Apple link and this app's copy of your own Google connection","Saved website logins, the browser profile, and synced iMessages","Your private Ask conversation and the files attached to it","Channel and chat messages you wrote, and the files attached to them","This phone's saved sign-in for this team"],"not_removed":["Leads and tasks stay with the team.","Other people's channel messages stay, including replies to yours.","The team's shared Google mailbox is not disconnected.","Prompts already sent to the language-model provider are not deleted."],"nonce":"\#(selfNonce)","expires_in":600}"#
 
     private static let teamDeletion = #"{"action":"delete-team","slug":"whitfield","phrase":"\#(teamPhrase)","removes":["Every person's sign-in on this team","Leads, contact history, and the import send log stored here","Tasks and digest records stored here","Channels, messages, and files stored for this team","This app's copies of Google tokens, saved site logins, and iMessage text","The activity feed and follow-up schedules stored here"],"not_removed":["The Gmail mailbox was not deleted or disconnected at Google. Tokens stored by this app are removed; mail already sent is still in that mailbox.","Backups, host environment files, and prompts already sent to Anthropic are not deleted by this action.","A closure marker stays so sign-in remains off. It has no leads or messages."],"nonce":"\#(teamNonce)","expires_in":600}"#
 
@@ -179,7 +308,7 @@ public final class PreviewTransport: HTTPTransport, @unchecked Sendable {
         "/api/feed": #"{"events":[]}"#,
         "/api/feed/summary": #"{"total":0,"counts":{}}"#,
         "/api/approvals": #"{"approvals":[]}"#,
-        "/api/inbox": #"{"status":"connected","mailbox":"jarvis@whitfield.example","unread":0,"messages":[]}"#,
+        "/api/inbox": #"{"status":"connected","mailbox":"yamin@whitfield.example","unread":0,"messages":[]}"#,
         "/api/tasks": #"{"tasks":[],"counts":{"open":0,"in_progress":0,"done":0,"stale":0,"overdue":0},"source":"store","bodies_visible":true}"#,
         "/api/leads": #"{"leads":[],"count":0,"source":"store","tabs":[],"today":"@@DAY:0@@"}"#,
         "/api/google/connection": #"{"status":"disconnected"}"#,

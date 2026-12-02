@@ -21,11 +21,11 @@ export function get(path, search, state) {
   if (path === '/api/tasks') return fx.tasks()
   if (path === '/api/leads') return fx.leads(state.role)
   if (/^\/api\/leads\/[^/]+$/.test(path)) return fx.lead(decodeURIComponent(path.split('/')[3]))
-  if (path === '/api/google/connection') return fx.googleConnection()
+  if (path === '/api/google/connection') return fx.googleConnection(state.role)
   if (path === '/api/browser/status') return { enabled: true, running: false, taken_over: false, access: [] }
   if (path === '/api/browser/screen') return { running: false, taken_over: false }
-  if (path === '/api/browser/logins') return fx.websiteLogins()
-  if (path === '/api/imessage/status') return fx.macStatus()
+  if (path === '/api/browser/logins') return fx.websiteLogins(state.role)
+  if (path === '/api/imessage/status') return fx.macStatus(state.role)
   if (path === '/api/team') return fx.team()
   if (path === '/api/channels/settings') return fx.channelSettings()
   return null

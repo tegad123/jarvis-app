@@ -3,6 +3,17 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// Whether a Google sign-in will show the account chooser. The sheet has to
+/// be private, Google has to be asked for `select_account`, and the request
+/// must not name an address. A cookie for one Gmail account is not a choice.
+public enum GoogleAccountChoice {
+    public static func willAsk(ephemeral: Bool, prompt: String?, loginHint: String?) -> Bool {
+        guard ephemeral else { return false }
+        if let loginHint, !loginHint.isEmpty { return false }
+        return (prompt ?? "").split(separator: " ").contains("select_account")
+    }
+}
+
 public protocol HTTPTransport {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
     func stream(_ request: URLRequest) -> AsyncThrowingStream<Data, Error>
@@ -275,6 +286,15 @@ public final class JarvisClient {
 
     // MARK: Sign-in
 
+    #if DEBUG
+    /// The sign-in methods the preview fixture answers, without a request.
+    /// Nil for a live client. The signed-out preview draws from this so the
+    /// screen is not blank while a task is still starting.
+    public func previewAuthMethods() -> AuthMethods? {
+        (transport as? PreviewTransport)?.offeredMethods()
+    }
+    #endif
+
     /// What this address offers the phone. When the answer cannot be read,
     /// the Google button is shown and the Apple one is not.
     public func authMethods() async -> AuthMethods {
@@ -285,9 +305,10 @@ public final class JarvisClient {
         return methods
     }
 
-    /// The page to open in the system sign-in sheet. It signs the person in
-    /// with Google (or the web session they already have) and comes back to
-    /// `appRedirect` with a one-time code.
+    /// The page to open in the system sign-in sheet. It sends the person to
+    /// Google to choose an account and comes back to `appRedirect` with a
+    /// one-time code. A cookie left in the sheet from last time is not a
+    /// sign-in.
     public func appStartURL(challenge: String) throws -> URL {
         guard let origin else { throw JarvisError.noOrigin }
         return origin.endpoint("/app/start", query: [
@@ -413,6 +434,47 @@ public final class JarvisClient {
         return receipt
     }
 
+    /// What permanently deleting this person's own account would remove, and
+    /// a one-time nonce. Does not delete anything. Owner sessions are refused.
+    public func selfDeletionChallenge() async throws -> SelfDeletionImpact {
+        let data = try await send(
+            method: "POST", path: "/api/account/self-deletion/challenge", body: Data("{}".utf8),
+            headers: ["X-Jarvis-Confirm": "delete-my-account"])
+        return try APIDecoding.decode(SelfDeletionImpact.self, from: data)
+    }
+
+    /// Deletes the signed-in person's own account and personal data, confirmed
+    /// with a fresh Google sign-in. `nonce` is from `selfDeletionChallenge()`.
+    /// Refuses a reply that does not say the account was deleted.
+    public func deleteOwnAccount(google proof: GoogleProof, phrase: String, nonce: String) async throws -> SelfDeletionReceipt {
+        try await deleteOwnAccount(body: ["confirm": phrase, "nonce": nonce, "google_proof": proof.proof])
+    }
+
+    /// The same deletion, confirmed with a fresh Apple sign-in.
+    public func deleteOwnAccount(
+        apple credential: AppleCredential, appleNonce: AppleNonce, phrase: String, nonce: String
+    ) async throws -> SelfDeletionReceipt {
+        try await deleteOwnAccount(body: [
+            "confirm": phrase,
+            "nonce": nonce,
+            "apple_identity_token": credential.identityToken,
+            "apple_nonce": appleNonce.nonce,
+        ])
+    }
+
+    private func deleteOwnAccount(body fields: [String: Any]) async throws -> SelfDeletionReceipt {
+        let body = try Self.json(fields)
+        let data = try await send(
+            method: "POST", path: "/api/account/self-deletion", body: body,
+            headers: ["X-Jarvis-Confirm": "delete-my-account"])
+        let receipt = try APIDecoding.decode(SelfDeletionReceipt.self, from: data)
+        if receipt.action != "account-deleted" || !receipt.deleted {
+            throw JarvisError.http(502, "The server did not confirm that this account was deleted.")
+        }
+        endSession()
+        return receipt
+    }
+
     /// Owner-only. Describes full team deletion and does not perform it.
     public func teamDeletionImpact() async throws -> TeamDeletionImpact {
         let data = try await send(method: "GET", path: "/api/account/tenant-deletion")
@@ -529,9 +591,13 @@ public final class JarvisClient {
     // MARK: Chat
 
     /// `after` is the newest id already on screen: only later rows come back.
-    public func chatHistory(threadID: String, after: Int = 0) async throws -> ChatHistory {
+    /// `before` plus `limit` is the page older than that id. `limit` alone is
+    /// the newest page, so opening a long channel does not download all of it.
+    public func chatHistory(threadID: String, after: Int = 0, before: Int = 0, limit: Int = 0) async throws -> ChatHistory {
         var query = [URLQueryItem(name: "thread_id", value: threadID)]
         if after > 0 { query.append(URLQueryItem(name: "after", value: String(after))) }
+        if before > 0 { query.append(URLQueryItem(name: "before", value: String(before))) }
+        if limit > 0 { query.append(URLQueryItem(name: "limit", value: String(limit))) }
         let data = try await send(method: "GET", path: "/api/chat/history", query: query)
         return try APIDecoding.decode(ChatHistory.self, from: data)
     }
@@ -628,8 +694,10 @@ public final class JarvisClient {
 
     // MARK: Activity, approvals, inbox
 
-    public func feed(limit: Int = 50) async throws -> [FeedEvent] {
-        let data = try await send(method: "GET", path: "/api/feed", query: [URLQueryItem(name: "limit", value: String(limit))])
+    public func feed(limit: Int = 50, before: String? = nil) async throws -> [FeedEvent] {
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before, !before.isEmpty { query.append(URLQueryItem(name: "before", value: before)) }
+        let data = try await send(method: "GET", path: "/api/feed", query: query)
         return try Self.boxed([FeedEvent].self, "events", from: data)
     }
 
@@ -669,8 +737,20 @@ public final class JarvisClient {
         try await tasksResponse().tasks
     }
 
-    public func tasksResponse() async throws -> TasksResponse {
-        let data = try await send(method: "GET", path: "/api/tasks")
+    /// One page. Filters run on the server, over the tasks this person may see.
+    /// Omit `cursor` for the first page.
+    public func tasksResponse(
+        limit: Int? = nil, cursor: String? = nil, status: String? = nil,
+        priority: String? = nil, assignee: String? = nil, stale: Bool? = nil
+    ) async throws -> TasksResponse {
+        var query: [URLQueryItem] = []
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        if let cursor, !cursor.isEmpty { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        if let status, !status.isEmpty { query.append(URLQueryItem(name: "status", value: status)) }
+        if let priority, !priority.isEmpty { query.append(URLQueryItem(name: "priority", value: priority)) }
+        if let assignee, !assignee.isEmpty { query.append(URLQueryItem(name: "assignee", value: assignee)) }
+        if let stale { query.append(URLQueryItem(name: "stale", value: stale ? "true" : "false")) }
+        let data = try await send(method: "GET", path: "/api/tasks", query: query)
         return try APIDecoding.decode(TasksResponse.self, from: data)
     }
 
@@ -704,8 +784,14 @@ public final class JarvisClient {
         try await leadsResponse().leads
     }
 
-    public func leadsResponse() async throws -> LeadsResponse {
-        let data = try await send(method: "GET", path: "/api/leads")
+    /// One page of the leads this person may see. `show` is due, needs_touch, hot, or new.
+    public func leadsResponse(limit: Int? = nil, offset: Int = 0, show: String? = nil, agent: String? = nil) async throws -> LeadsResponse {
+        var query: [URLQueryItem] = []
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        if offset > 0 { query.append(URLQueryItem(name: "offset", value: String(offset))) }
+        if let show, !show.isEmpty, show != "all" { query.append(URLQueryItem(name: "show", value: show)) }
+        if let agent, !agent.isEmpty { query.append(URLQueryItem(name: "agent", value: agent)) }
+        let data = try await send(method: "GET", path: "/api/leads", query: query)
         return try APIDecoding.decode(LeadsResponse.self, from: data)
     }
 
@@ -914,7 +1000,9 @@ public final class JarvisClient {
     /// a second time after a token refresh: a proof and an Apple nonce work
     /// once, and the server counts every refused one.
     private static func confirmsWithAFreshSignIn(method: String, path: String) -> Bool {
-        method == "POST" && ["/api/account/deletion-request", "/api/account/tenant-deletion"].contains(path)
+        method == "POST" && [
+            "/api/account/deletion-request", "/api/account/self-deletion", "/api/account/tenant-deletion",
+        ].contains(path)
     }
 
     private func perform(

@@ -252,11 +252,23 @@ def _tasks_writable() -> None:
         raise HTTPException(status_code=409, detail=tasks_src.LEGACY_SENTENCE)
 
 
-def _task_or_404(task_id: str) -> dict:
+def _task_role(sess: dict) -> str:
+    return auth.role_of(sess)
+
+
+def _task_or_404(task_id: str, sess: dict) -> dict:
+    """Missing and invisible are the same 404. A private task's id is not a hint."""
     t = tasks_store.get(task_id)
-    if t is None:
+    if t is None or not tasks_store.can_see(t, auth.person_of(sess), _task_role(sess)):
         raise HTTPException(status_code=404, detail="No such task.")
     return t
+
+
+def _present_task(task: dict, sess: dict) -> dict:
+    shown = tasks_store.present(task, auth.person_of(sess))
+    if auth.is_operator(sess):
+        shown["detail"] = None
+    return shown
 
 
 def _may_change_status(sess: dict, task: dict) -> dict:
@@ -531,13 +543,13 @@ class TeamDeletionBody(FreshSignIn):
     nonce: str = Field(..., min_length=10, max_length=80)
 
 
-def _deletion_origin_ok(request: Request) -> None:
+def _deletion_origin_ok(request: Request, header_value: str = "delete-tenant") -> None:
     """A browser on another site cannot ride the cookie. SameSite=lax already
     drops it on a cross-site POST; the header and Origin check are the rest.
     A native client sends no Origin, which is allowed."""
     from urllib.parse import urlparse
     header = (request.headers.get("x-jarvis-confirm") or "").strip()
-    if header != "delete-tenant":
+    if header != header_value:
         raise HTTPException(status_code=403, detail="Missing confirmation header. Nothing was deleted.")
     origin = request.headers.get("origin")
     if origin:
@@ -607,6 +619,73 @@ def post_tenant_deletion(body: TeamDeletionBody, request: Request, response: Res
     return result
 
 
+class SelfDeletionBody(FreshSignIn):
+    confirm: str = Field(..., max_length=80)
+    nonce: str = Field(..., min_length=10, max_length=80)
+
+
+def _self_delete_caller(sess: dict) -> str:
+    """The signed-in person, when they are not an owner. An owner is told
+    to delete the team or transfer ownership. Nothing is changed."""
+    auth.require_person(sess)
+    caller = auth.person_of(sess)
+    if auth.role_of(sess) == "owner":
+        from app import self_delete  # noqa: PLC0415
+        raise HTTPException(status_code=403, detail=self_delete.OWNER_REFUSAL)
+    return caller
+
+
+@app.get("/api/account/self-deletion")
+def get_self_deletion(sess: dict = Depends(auth.current_session)):
+    """What deleting the caller's own account would remove. Does not delete anything."""
+    caller = _self_delete_caller(sess)
+    from app import self_delete  # noqa: PLC0415
+    try:
+        return self_delete.impact(caller)
+    except self_delete.SelfDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.post("/api/account/self-deletion/challenge")
+def post_self_deletion_challenge(request: Request, sess: dict = Depends(auth.current_session)):
+    """Mint a one-time nonce. Does not delete anything."""
+    caller = _self_delete_caller(sess)
+    _deletion_origin_ok(request, "delete-my-account")
+    from app import self_delete  # noqa: PLC0415
+    try:
+        return self_delete.issue_challenge(caller)
+    except self_delete.SelfDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.post("/api/account/self-deletion")
+def post_self_deletion(body: SelfDeletionBody, request: Request, response: Response,
+                       sess: dict = Depends(auth.current_session)):
+    """Permanently delete the caller's own account and personal data.
+
+    A non-owner, a fresh sign-in by them (Google or Apple), the typed phrase
+    ``delete my account``, and the one-time nonce. Leads, tasks, and other
+    people's messages stay. Messages this person wrote are deleted. An owner
+    gets 403. Not the pending deactivation request.
+    """
+    caller = _self_delete_caller(sess)
+    _deletion_origin_ok(request, "delete-my-account")
+    from app import self_delete  # noqa: PLC0415
+    if body.pin is not None:
+        auth.refuse_pin("/api/account/self-deletion")
+    # The phrase first: a typo must not spend the sign-in that confirms it.
+    if body.confirm != self_delete.PHRASE:
+        raise HTTPException(status_code=422, detail="Type delete my account exactly. Nothing was deleted.")
+    confirmed = _fresh_signin(request, caller, reauth_mod.SELF_DELETION, body, "/api/account/self-deletion")
+    try:
+        result = self_delete.erase(caller, body.nonce, body.confirm)
+    except self_delete.SelfDeleteError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+    auth.clear_cookie(response)
+    result["confirmed_with"] = confirmed
+    return result
+
+
 @app.get("/api/session")
 def session(sess: dict = Depends(auth.current_session)):
     body = {"ok": True, "authenticated": True, "issued_at": sess.get("iat"),
@@ -634,9 +713,12 @@ def get_feed(
     kind: Optional[str] = Query(None),
     destination: Optional[str] = Query(None),
     since: Optional[str] = Query(None, description="ISO-8601 ts; returns events strictly newer"),
+    before: Optional[str] = Query(None, description="ISO-8601 ts; returns events strictly older"),
 ):
     return feed_mod.query(limit=limit, skill=skill, kind=kind,
-                          destination=destination, since=since, viewer=_viewer(sess))
+                          destination=destination, since=since, before=before,
+                          viewer=_viewer(sess), person=auth.person_of(sess),
+                          role=auth.role_of(sess))
 
 
 @app.get("/api/feed/summary")
@@ -651,7 +733,8 @@ def get_feed_summary(
     Registered after /api/feed but the paths are distinct, so ordering is not
     load-bearing here.
     """
-    return feed_mod.summary(tz_name=tz, viewer=_viewer(sess))
+    return feed_mod.summary(tz_name=tz, viewer=_viewer(sess),
+                            person=auth.person_of(sess), role=auth.role_of(sess))
 
 
 class ChatRequest(BaseModel):
@@ -724,6 +807,8 @@ def get_chat_history(
     sess: dict = Depends(auth.current_session),
     thread_id: str = Query(chat_mod.DIRECT_THREAD, min_length=1, max_length=64),
     after: int = Query(0, ge=0, description="only messages newer than this id (a channel's poll)"),
+    before: int = Query(0, ge=0, description="only messages older than this id"),
+    limit: int = Query(0, ge=0, le=200, description="newest page, or the page older than `before`"),
 ):
     """Durable per-thread transcript. Survives reload AND service restart."""
     auth.require_bodies(sess)
@@ -731,7 +816,19 @@ def get_chat_history(
     if thread["is_direct"]:
         auth.require_feature(sess, "ask")
     people = channels_mod.directory()
-    messages = [chat_mod.public_message(m, people) for m in chat_mod.get_history(thread_id, after_id=after)]
+    # A poll asks for what is new and must not be cut off by the page size.
+    # Opening the thread, or walking upward, asks for one page.
+    has_more = False
+    if after:
+        raw = chat_mod.get_history(thread_id, after_id=after)
+    elif limit:
+        raw = chat_mod.get_history(thread_id, before_id=before, limit=limit + 1)
+        if len(raw) > limit:
+            has_more = True
+            raw = raw[1:]
+    else:
+        raw = chat_mod.get_history(thread_id)
+    messages = [chat_mod.public_message(m, people) for m in raw]
     # Resolve attachment ids to full records so a reload can re-render chips
     # without one request per attachment.
     role = auth.role_of(sess)
@@ -746,7 +843,8 @@ def get_chat_history(
     answering = [] if thread["is_direct"] else [
         channels_mod.name_of(k, people) for k in channels_mod.answering(thread_id) if k]
     return {"thread_id": thread_id, "messages": messages, "count": len(messages),
-            "last_id": threads_mod.max_message_id(thread_id), "jarvis_answering": answering}
+            "last_id": threads_mod.max_message_id(thread_id), "has_more": has_more,
+            "jarvis_answering": answering}
 
 
 # ------------------------------------------------------------------- threads
@@ -1235,11 +1333,20 @@ def archive_lead(lead_id: str, sess: dict = Depends(_needs("leads"))):
 
 @app.get("/api/leads")
 def get_leads(sess: dict = Depends(_needs("leads")),
-              archive: Optional[str] = Query(None)):
+              archive: Optional[str] = Query(None),
+              limit: Optional[int] = Query(None, ge=1, le=200),
+              offset: int = Query(0, ge=0),
+              show: Optional[str] = Query(None),
+              agent: Optional[str] = Query(None, max_length=120)):
     if archive and archive not in leads_store.ARCHIVE_BUCKETS:
         raise HTTPException(status_code=422, detail="archive must be old, purchased or sold.")
+    if show and show not in ("all", "due", "needs_touch", "hot", "new"):
+        raise HTTPException(status_code=422, detail="show must be all, due, needs_touch, hot or new.")
     try:
-        payload = leads_src.load(viewer=_viewer(sess), archive_bucket=archive)
+        payload = leads_src.load(
+            viewer=_viewer(sess), archive_bucket=archive,
+            limit=limit, offset=offset, show=None if show in (None, "all") else show,
+            agent=agent)
         # follow_up and the internal address are the agent's own words.
         if auth.is_operator(sess):
             for lead in payload.get("leads") or []:
@@ -1262,11 +1369,12 @@ def get_leads(sess: dict = Depends(_needs("leads")),
 
 # --------------------------------------------------------------------- tasks
 #
-# THE TASK LIST IS TEAM-VISIBLE. Every member reads every task, which is the
-# product's promise ("one shared task list that you and your team can see").
-# That is deliberately NOT the leads rule, where a member sees only their own —
-# a shared list you can only half see is not shared. The scoping that remains
-# is on the FEED, where an event still belongs to whoever the task is for.
+# THE SHARED LIST IS TEAM-VISIBLE. A task someone typed, or that the team
+# created, is everyone's. A task taken from one person's texts, personal mail,
+# or calls is not: only the source owner, an explicit assignee, and a real
+# person who created it can see it. Another admin does not, and neither does
+# an operator. The feed uses the same rule, so a private title does not show
+# up there either.
 
 
 class TaskCreate(BaseModel):
@@ -1311,19 +1419,40 @@ def get_inbox(sess: dict = Depends(auth.current_session)):
     return inbox_mod.snapshot()
 
 
+def _task_status_filter(raw: Optional[str]):
+    """One status, or several separated by commas. Blank is no status filter."""
+    if raw is None:
+        return None
+    parts = [part.strip() for part in str(raw).split(",") if part.strip()]
+    if not parts:
+        return None
+    return parts[0] if len(parts) == 1 else parts
+
+
 @app.get("/api/tasks")
 def get_tasks(sess: dict = Depends(_needs("tasks")),
               status_: Optional[str] = Query(None, alias="status"),
               priority: Optional[str] = Query(None),
               assignee: Optional[str] = Query(None),
               stale: Optional[bool] = Query(None),
-              archived: bool = Query(False)):
+              archived: bool = Query(False),
+              limit: Optional[int] = Query(None, ge=1, le=200),
+              cursor: Optional[str] = Query(None, max_length=80)):
     # STRUCTURE, NOT BODIES — the same line drawn for thread previews. An
-    # operator sees the list, the titles, who each is for and when it is due,
-    # and none of the detail written inside.
+    # operator sees shared titles and none of the detail. A private-source
+    # task is not in this payload unless the session is the source owner,
+    # the assignee, or the person who created it.
     bodies = not auth.is_operator(sess)
-    return tasks_src.load(bodies=bodies, status=status_, priority=priority,
-                          assignee=assignee, stale=stale, archived=archived)
+    # "open,in_progress" is the Open tab: not done. One status stays one status.
+    # Privacy is unchanged: person and role still scope the page.
+    status = _task_status_filter(status_)
+    try:
+        return tasks_src.load(
+            bodies=bodies, status=status, priority=priority, assignee=assignee,
+            stale=stale, archived=archived, person=auth.person_of(sess),
+            role=auth.role_of(sess), limit=limit, cursor=cursor)
+    except tasks_store.TaskError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.post("/api/tasks", status_code=201)
@@ -1332,11 +1461,11 @@ def create_task(body: TaskCreate, sess: dict = Depends(_needs("tasks"))):
     auth.require_person(sess)
     _tasks_writable()
     try:
-        return {"ok": True, "task": tasks_store.create(
+        return {"ok": True, "task": _present_task(tasks_store.create(
             title=body.title, created_by=auth.person_of(sess),
             detail=body.detail, assignee=body.assignee,
             priority=body.priority, deadline=body.deadline,
-            source="manual")}
+            source="manual"), sess)}
     except tasks_store.TaskError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -1346,10 +1475,10 @@ def patch_task(task_id: str, body: TaskPatch, sess: dict = Depends(_needs("tasks
     auth.require_person(sess)
     auth.require_task_admin(sess)
     _tasks_writable()
-    _task_or_404(task_id)
+    _task_or_404(task_id, sess)
     try:
         fields = body.model_dump(exclude_unset=True)
-        return {"ok": True, "task": tasks_store.update(task_id, **fields)}
+        return {"ok": True, "task": _present_task(tasks_store.update(task_id, **fields), sess)}
     except tasks_store.TaskNotFound:
         raise HTTPException(status_code=404, detail="No such task.")
     except tasks_store.TaskError as exc:
@@ -1361,10 +1490,10 @@ def assign_task(task_id: str, body: TaskAssign, sess: dict = Depends(_needs("tas
     auth.require_person(sess)
     auth.require_task_admin(sess)
     _tasks_writable()
-    _task_or_404(task_id)
+    _task_or_404(task_id, sess)
     try:
-        return {"ok": True, "task": tasks_store.assign(
-            task_id, body.assignee, by=auth.person_of(sess))}
+        return {"ok": True, "task": _present_task(tasks_store.assign(
+            task_id, body.assignee, by=auth.person_of(sess)), sess)}
     except tasks_store.TaskNotFound:
         raise HTTPException(status_code=404, detail="No such task.")
     except tasks_store.TaskError as exc:
@@ -1375,11 +1504,11 @@ def assign_task(task_id: str, body: TaskAssign, sess: dict = Depends(_needs("tas
 def set_task_status(task_id: str, body: TaskStatus,
                     sess: dict = Depends(_needs("tasks"))):
     _tasks_writable()
-    task = _task_or_404(task_id)
+    task = _task_or_404(task_id, sess)
     _may_change_status(sess, task)
     try:
-        return {"ok": True, "task": tasks_store.set_status(
-            task_id, body.status, by=auth.person_of(sess))}
+        return {"ok": True, "task": _present_task(tasks_store.set_status(
+            task_id, body.status, by=auth.person_of(sess)), sess)}
     except tasks_store.TaskNotFound:
         raise HTTPException(status_code=404, detail="No such task.")
     except tasks_store.TaskError as exc:
@@ -1391,12 +1520,35 @@ def archive_task(task_id: str, sess: dict = Depends(_needs("tasks"))):
     auth.require_person(sess)
     auth.require_task_admin(sess)
     _tasks_writable()
-    _task_or_404(task_id)
+    _task_or_404(task_id, sess)
     try:
-        return {"ok": True, "task": tasks_store.set_archived(
-            task_id, True, by=auth.person_of(sess))}
+        return {"ok": True, "task": _present_task(tasks_store.set_archived(
+            task_id, True, by=auth.person_of(sess)), sess)}
     except tasks_store.TaskNotFound:
         raise HTTPException(status_code=404, detail="No such task.")
+
+
+@app.post("/api/broker/tasks/open")
+async def broker_open_tasks(request: Request):
+    """Open tasks the person in this chat turn is allowed to see.
+
+    Ask calls this instead of the unfiltered skill list. Titles only: a
+    private source line is never part of the answer.
+    """
+    broker_mod._authorize(request)
+    body = await broker_mod._json_body(request)
+    entry = broker_mod._turn_person(body.get("ref"))
+    if entry is None:
+        return JSONResponse(status_code=403, content={"error": "no_turn", "detail": "No running chat turn."})
+    person = entry["person_key"]
+    role = entry.get("role") or "member"
+    if tasks_src.source() != "store":
+        return {"ok": True, "source": "legacy", "tasks": []}
+    rows = tasks_store.open_for(person, role, limit=50)
+    return {"ok": True, "source": "store", "tasks": [
+        {"id": r["task_id"], "title": r["title"], "due": r.get("deadline") or "", "status": r["status"]}
+        for r in rows
+    ]}
 
 
 # --------------------------------------------------------------- attachments

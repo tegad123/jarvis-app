@@ -231,7 +231,7 @@ export interface ThreadsResponse {
   jarvis_replies?: JarvisReplies
 }
 
-/** 'mention': only a message that says @jarvis; 'every': every message. */
+/** 'mention': only a message that says @yamin (@jarvis still counts); 'every': every message. */
 export type JarvisReplies = 'mention' | 'every'
 
 export interface ChannelSettings {

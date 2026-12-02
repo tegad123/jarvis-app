@@ -5,13 +5,20 @@ import JarvisKit
 /// Follows frontend/src/screens/Ask.tsx.
 struct ChatScreen: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.jmMenu) private var menu
 
     var thread: ThreadItem
     var people: [PersonChoice]
     /// Settings → Channels: "mention" or "always".
     var jarvisReplies: String
+    var openingLine = ""
+    var sendOpening = false
+    var pendingApprovals = 0
     var onRead: () -> Void
     var onThreadsChanged: () -> Void
+    var onConsumeOpening: () -> Void = {}
+    var onApprovals: () -> Void = {}
+    var onNewChat: () -> Void = {}
 
     private struct Turn: Equatable {
         var question: String
@@ -29,6 +36,9 @@ struct ChatScreen: View {
     @State private var streaming = false
     @State private var steps: [ChatStep] = []
     @State private var stepsOpen = true
+    /// Steps kept on a reply after the turn, keyed by the reply's local id.
+    @State private var rememberedSteps: [String: [ChatStep]] = [:]
+    @State private var openSteps: Set<String> = []
     @State private var turn: Turn?
     @State private var stoppedKey: String?
     @State private var stopped = false
@@ -45,7 +55,12 @@ struct ChatScreen: View {
     @State private var membersError: String?
     /// A message held back until the person allows Ask.
     @State private var consentDraft: String?
+    @State private var approvals: [ApprovalItem] = []
 
+    private static let pageSize = 60
+
+    @State private var hasMore = false
+    @State private var loadingOlder = false
     @State private var lastID = 0
     @State private var readUpTo = 0
     @State private var shownElsewhere: Set<Int> = []
@@ -92,7 +107,7 @@ struct ChatScreen: View {
         let known = named
         let inChannel = (members ?? []).flatMap { names(of: known[$0.personKey]?.name) }
         let me = model.personKey.flatMap { known[$0] }
-        return MentionNames(names: ["jarvis", "assistant"] + inChannel, own: names(of: me?.name))
+        return MentionNames(names: ["yamin", "jarvis", "assistant"] + inChannel, own: names(of: me?.name))
     }
 
     private var mentionables: [Mentionable] {
@@ -105,23 +120,65 @@ struct ChatScreen: View {
                 let hint = (person.title ?? "").isEmpty ? nil : person.title
                 return Mentionable(id: member.personKey, name: person.name, hint: hint)
             }
-        return [Mentionable(id: "jarvis", name: "jarvis", hint: "Ask Jarvis")] + others
+        return [Mentionable(id: "jarvis", name: "yamin", hint: "Ask Yamin")] + others
     }
 
+    private var title: String { ProductName.conversationTitle(thread.name, direct: thread.direct) }
+
     private var placeholder: String {
-        if !channel { return "Ask Jarvis…" }
-        return jarvisReplies == "mention" ? "Message \(thread.name) · @jarvis to ask Jarvis" : "Message \(thread.name)"
+        if !channel { return "Ask anything" }
+        return jarvisReplies == "mention" ? "Message \(title) · @yamin to ask Yamin" : "Message \(title)"
+    }
+
+    /// A pending approval this assistant message is about. The id wins; otherwise
+    /// the summary has to appear in the reply, or the reply says it filed a draft.
+    private func draft(for message: ChatMessage) -> ApprovalItem? {
+        guard message.isAssistant else { return nil }
+        let pending = approvals.filter(\.isPending)
+        if let id = message.approvalId, let match = pending.first(where: { $0.id == id }) { return match }
+        if let match = pending.first(where: { message.content.localizedCaseInsensitiveContains($0.summary) }) {
+            return match
+        }
+        let filed = message.content.localizedCaseInsensitiveContains("draft")
+            && message.content.localizedCaseInsensitiveContains("approval")
+        if filed { return pending.first }
+        return nil
+    }
+
+    private var showsApprovalBanner: Bool {
+        pendingApprovals > 0 && !messages.contains { draft(for: $0) != nil }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if showsApprovalBanner {
+                Button(action: onApprovals) {
+                    HStack(spacing: JM.Space.s2) {
+                        Icon(.approvals, size: 16)
+                        Text("\(pendingApprovals) approval\(pendingApprovals == 1 ? "" : "s") waiting")
+                            .font(.system(size: 14, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(Color.jmFg)
+                    .padding(JM.Space.s3)
+                    .background(Color.jmPanel, in: RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous).strokeBorder(Color.jmBorder, lineWidth: 1))
+                }
+                .buttonStyle(JMPlainStyle())
+                .padding(.horizontal, JM.Space.s4)
+                .padding(.top, JM.Space.s3)
+                .frame(maxWidth: JM.Size.chat)
+                .frame(maxWidth: .infinity)
+            }
             transcript
             if !structureOnly {
                 Composer(
                     text: $draft,
                     placeholder: placeholder,
-                    label: channel ? "Message \(thread.name)" : "Message Jarvis",
+                    label: channel ? "Message" : "Ask Yamin",
+                    fieldSize: channel ? 15 : 16,
                     attachments: pending,
                     uploading: uploading,
                     streaming: streaming,
@@ -132,14 +189,13 @@ struct ChatScreen: View {
                     onProblem: { error = $0 },
                     onRemove: { removed in pending.removeAll { $0.id == removed.id } }
                 )
-                .frame(maxWidth: JM.Size.chat)
-                .padding(.horizontal, JM.Space.s4)
-                .padding(.top, JM.Space.s2)
-                .padding(.bottom, JM.Space.s4)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 30)
                 .frame(maxWidth: .infinity)
             }
         }
-        .background(Color.jmBg.ignoresSafeArea())
+        .background(Color.cfBg.ignoresSafeArea())
         .jmSheet(isPresented: membersOpen, onClose: closeMembers) {
             MembersSheet(
                 channelName: thread.name,
@@ -175,7 +231,21 @@ struct ChatScreen: View {
                 },
                 onClose: { consentDraft = nil })
         }
-        .task { await load() }
+        .task {
+            if sendOpening, !openingLine.isEmpty {
+                let line = openingLine
+                onConsumeOpening()
+                send(line)
+            } else if !openingLine.isEmpty {
+                draft = openingLine
+                onConsumeOpening()
+            }
+            await load()
+            if let queue = try? await model.client.approvals() {
+                guard !Task.isCancelled else { return }
+                approvals = queue
+            }
+        }
         .task {
             guard channel, !structureOnly else { return }
             while !Task.isCancelled {
@@ -191,27 +261,19 @@ struct ChatScreen: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: JM.Space.s2) {
-            BackButton(label: "Back to conversations")
-            Text(thread.name)
-                .jmText(.heading)
-                .foregroundStyle(Color.jmFg)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+        CFBar(
+            title: title,
+            subtitle: channel ? "\(members?.count ?? thread.members?.count ?? 0) members" : "Your private assistant",
+            hairline: channel,
+            leading: channel ? .back : .menu,
+            leadingLabel: channel ? "Back" : "Menu",
+            onLeading: { menu?() }
+        ) {
             if channel {
-                JMButton(
-                    members.map { "\($0.count)" } ?? "—", icon: .members, kind: .ghost, size: .sm,
-                    label: "Members of \(thread.name)"
-                ) {
-                    membersOpen = true
-                }
+                CFIconButton(name: .members, label: "Members of \(thread.name)") { membersOpen = true }
+            } else {
+                CFIconButton(name: .compose, label: "New chat", action: onNewChat)
             }
-        }
-        .padding(.horizontal, JM.Space.s4)
-        .frame(minHeight: 56)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.jmBorder).frame(height: 1)
         }
     }
 
@@ -222,40 +284,16 @@ struct ChatScreen: View {
             let column = min(outer.size.width, JM.Size.chat) - JM.Space.s4 * 2
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 0) {
-                        VStack(alignment: .leading, spacing: JM.Space.s5) {
-                            conversation(width: column)
-                            if let error {
-                                SystemLine(tone: .error, text: error)
-                            }
-                            if let notice {
-                                SystemLine(text: notice)
-                            }
-                            if let verified {
-                                SystemLine(tone: verified.ok ? .done : .error, text: verified.message)
-                            }
-                            if lastAssistant == nil {
-                                SavedActions(saved: [], live: chatActions)
-                            }
-                        }
+                    conversation(width: column)
                         .padding(.horizontal, JM.Space.s4)
                         .padding(.vertical, JM.Space.s6)
                         .frame(maxWidth: JM.Size.chat, alignment: .leading)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: outer.size.height, alignment: .top)
                         .background(GeometryReader { inner in
                             let frame = inner.frame(in: .named("chat"))
                             Color.clear.preference(
                                 key: ChatGeometryKey.self, value: ChatGeometry(bottom: frame.maxY, height: frame.height))
                         })
-                        Color.clear.frame(height: 1).id(Self.end)
-                    }
-                    // As on the web, a conversation starts at the top and
-                    // grows down: one too short to fill the screen sits
-                    // under the header, not on the composer. The column is
-                    // at least as tall as the screen, so the bottom anchor
-                    // below only has something to do once there is more
-                    // than a screenful, and then it shows the latest.
-                    .frame(maxWidth: .infinity, minHeight: outer.size.height, alignment: .top)
                 }
                 .coordinateSpace(name: "chat")
                 .defaultScrollAnchor(.bottom)
@@ -290,14 +328,14 @@ struct ChatScreen: View {
                 action: { membersOpen = true })
         } else if messages.isEmpty && !streaming && channel {
             VStack(alignment: .leading, spacing: JM.Space.s2) {
-                Text("This is the start of \(thread.name).")
+                Text("This is the start of \(title).")
                     .jmText(.title)
                     .foregroundStyle(Color.jmFg)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(
                     "Everyone in this channel reads what is written here. "
                         + (jarvisReplies == "mention"
-                            ? "Type @jarvis when you want Jarvis to answer." : "Jarvis answers every message here.")
+                            ? "Type @yamin when you want Yamin to answer." : "Yamin answers every message here.")
                 )
                 .jmText(.body)
                 .foregroundStyle(Color.jmFgSecondary)
@@ -306,7 +344,7 @@ struct ChatScreen: View {
             .padding(.vertical, JM.Space.s8)
         } else if messages.isEmpty && !streaming {
             VStack(alignment: .leading, spacing: JM.Space.s4) {
-                Text("Ask Jarvis anything about your leads, email, or schedule.")
+                Text("Ask Yamin anything about your leads, email, or schedule.")
                     .jmText(.title)
                     .foregroundStyle(Color.jmFg)
                     .fixedSize(horizontal: false, vertical: true)
@@ -320,57 +358,161 @@ struct ChatScreen: View {
         } else {
             let names = mentionNames
             let last = lastAssistant
+            // The ForEach is a direct child of this stack, which is the
+            // scroll view's content, so a long thread builds the rows on screen.
+            LazyVStack(alignment: .leading, spacing: JM.Space.s3) {
+            if hasMore {
+                JMButton(loadingOlder ? "Loading…" : "Earlier messages", kind: .ghost) {
+                    Task { await loadOlder() }
+                }
+                .disabled(loadingOlder)
+                .frame(maxWidth: .infinity)
+            }
             ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                 let live = turn != nil && message.localId == turn?.answer
-                VStack(alignment: .leading, spacing: JM.Space.s3) {
-                    if live && !steps.isEmpty {
-                        stepList(width: width)
-                    }
+                VStack(alignment: .leading, spacing: 10) {
                     if message.isAssistant {
                         let wasStopped = stoppedKey != nil && message.localId == stoppedKey
-                        MessageBubble(
-                            mine: false,
-                            text: message.content,
-                            partial: message.partial == true || wasStopped,
-                            partialLabel: wasStopped ? "You stopped this answer." : nil,
-                            from: channel ? "Jarvis" : nil,
-                            width: width)
-                        SavedActions(saved: message.actions ?? [], live: index == last ? chatActions : [])
+                        let carried = carriedSteps(message, live: live)
+                        let chip = StepWording.activityChip(carried.map { ($0.label, $0.detail) })
+                        let stepKey = message.localId ?? message.id
+                        let stepsShown = live ? stepsOpen : openSteps.contains(stepKey)
+                        HStack(alignment: .top, spacing: 10) {
+                            if channel {
+                                CFYaminAvatar()
+                            }
+                            VStack(alignment: .leading, spacing: 10) {
+                                if let chip {
+                                    CFActivityChip(title: chip, open: stepsShown) {
+                                        if live {
+                                            stepsOpen.toggle()
+                                        } else if stepsShown {
+                                            openSteps.remove(stepKey)
+                                        } else {
+                                            openSteps.insert(stepKey)
+                                        }
+                                    }
+                                    if stepsShown {
+                                        stepRows(carried)
+                                    }
+                                }
+                                MessageBubble(
+                                    mine: false,
+                                    text: message.content,
+                                    partial: message.partial == true || wasStopped,
+                                    partialLabel: wasStopped ? "You stopped this answer." : nil,
+                                    from: channel ? "Yamin" : nil,
+                                    when: channel ? clock(message.ts) : nil,
+                                    mentions: channel ? names : nil,
+                                    width: max(120, width - (channel ? 42 : 0)))
+                                SavedActions(saved: message.actions ?? [], live: index == last ? chatActions : [])
+                                if let approval = draft(for: message) {
+                                    CFDraftCard(
+                                        title: approval.summary,
+                                        subtitle: channel
+                                            ? "Draft · waiting for \(Wording.firstName(model.session?.displayName ?? "") == "" ? "you" : Wording.firstName(model.session?.displayName ?? ""))"
+                                            : "Draft · waiting for your approval",
+                                        showsWell: !channel,
+                                        review: onApprovals)
+                                }
+                                if !channel && !message.content.isEmpty && !(live && streaming) {
+                                    CFReplyActions(
+                                        onCopy: { Platform.copy(message.content) },
+                                        onRetry: { retry(before: index) })
+                                }
+                            }
+                        }
                     } else {
                         let mine = !channel || message.author == model.personKey
                         let author = (message.authorName ?? "").isEmpty ? "Earlier message" : (message.authorName ?? "")
-                        MessageBubble(
-                            mine: mine,
-                            text: message.content,
-                            attachments: message.attachments ?? [],
-                            from: mine ? nil : author,
-                            mentions: channel ? names : nil,
-                            width: width)
+                        HStack(alignment: .top, spacing: 10) {
+                            if channel && !mine {
+                                Avatar(name: author)
+                            }
+                            MessageBubble(
+                                mine: mine,
+                                text: message.content,
+                                attachments: message.attachments ?? [],
+                                from: mine || !channel ? nil : author,
+                                when: channel && !mine ? clock(message.ts) : nil,
+                                mentions: channel ? names : nil,
+                                width: max(120, width - (channel && !mine ? 42 : 0)))
+                        }
                     }
                 }
             }
             if waiting {
                 if steps.isEmpty {
                     MessageBubble(mine: false, typing: true, width: width)
-                } else {
-                    stepList(width: width)
+                } else if let chip = StepWording.activityChip(steps.map { ($0.label, $0.detail) }) {
+                    CFActivityChip(title: chip, open: stepsOpen) { stepsOpen.toggle() }
+                    if stepsOpen { stepRows(steps) }
                 }
             }
-            if !streaming && !waiting && turn != nil && !hasReply && !steps.isEmpty {
-                stepList(width: width)
+            if !streaming && !waiting && turn != nil && !hasReply && !steps.isEmpty,
+               let chip = StepWording.activityChip(steps.map { ($0.label, $0.detail) }) {
+                CFActivityChip(title: chip, open: stepsOpen) { stepsOpen.toggle() }
+                if stepsOpen { stepRows(steps) }
             }
             if channel && !streaming && !answering.isEmpty {
                 MessageBubble(
                     mine: false, typing: true,
-                    typingLabel: "Jarvis is answering \(answering.joined(separator: " and "))",
-                    from: "Jarvis", width: width)
+                    typingLabel: "Yamin is answering \(answering.joined(separator: " and "))",
+                    from: "Yamin", width: width)
+            }
+            if let error {
+                SystemLine(tone: .error, text: error)
+            }
+            if let notice {
+                SystemLine(text: notice)
+            }
+            if let verified {
+                SystemLine(tone: verified.ok ? .done : .error, text: verified.message)
+            }
+            if lastAssistant == nil {
+                SavedActions(saved: [], live: chatActions)
+            }
+            Color.clear.frame(height: 1).id(Self.end)
             }
         }
     }
 
-    private func stepList(width: CGFloat) -> some View {
-        StepList(steps: steps, open: stepsOpen, onToggle: { stepsOpen.toggle() })
-            .frame(maxWidth: width * JM.Size.bubble, alignment: .leading)
+    private func clock(_ ts: Double?) -> String? {
+        guard let ts else { return nil }
+        let text = JarvisFormat.string(Date(timeIntervalSince1970: ts), template: "jmm")
+        return text.isEmpty ? nil : text
+    }
+
+    /// Tool steps on this reply. A reply with none returns an empty list and
+    /// the chip stays hidden.
+    private func carriedSteps(_ message: ChatMessage, live: Bool) -> [ChatStep] {
+        if live, !steps.isEmpty { return steps }
+        if let key = message.localId, let saved = rememberedSteps[key], !saved.isEmpty { return saved }
+        return (message.toolSteps ?? []).enumerated().map { index, step in
+            ChatStep(
+                id: "\(index)-\(step.tool ?? step.label ?? "step")",
+                label: step.label ?? StepWording.name(step.tool),
+                detail: step.detail,
+                status: .done)
+        }
+    }
+
+    private func retry(before index: Int) {
+        guard !streaming else { return }
+        let earlier = messages[..<index].last { !$0.isAssistant }
+        let text = earlier?.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !text.isEmpty { send(text) }
+    }
+
+    private func stepRows(_ rows: [ChatStep]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(rows) { step in
+                Text(step.detail.map { "\(step.label) · \($0)" } ?? step.label)
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     // MARK: Loading
@@ -387,8 +529,10 @@ struct ChatScreen: View {
         // The one thing an operator does not fetch.
         if structureOnly { return }
         do {
-            let history = try await model.client.chatHistory(threadID: thread.threadId)
+            let history = try await model.client.chatHistory(threadID: thread.threadId, limit: Self.pageSize)
+            guard !Task.isCancelled else { return }
             lastID = history.lastId ?? 0
+            hasMore = history.hasMore == true
             answering = history.jarvisAnswering ?? []
             // A turn started before the history arrived stays on screen.
             messages = Self.merge(history.messages.filter { $0.serverId != nil }, into: messages)
@@ -412,6 +556,28 @@ struct ChatScreen: View {
             answering = history.jarvisAnswering ?? []
             if !fresh.isEmpty { messages = Self.merge(fresh, into: messages) }
         } catch {
+            guard !Task.isCancelled else { return }
+            _ = model.words(for: error, fallback: "")
+        }
+    }
+
+    /// The page older than the oldest row on screen. One tap, one page.
+    private func loadOlder() async {
+        guard hasMore, !loadingOlder else { return }
+        guard let oldest = messages.compactMap(\.serverId).min() else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        let wasPinned = pinned
+        pinned = false
+        do {
+            let history = try await model.client.chatHistory(
+                threadID: thread.threadId, before: oldest, limit: Self.pageSize)
+            guard !Task.isCancelled else { return }
+            hasMore = history.hasMore == true
+            messages = Self.merge(history.messages.filter { $0.serverId != nil }, into: messages)
+        } catch {
+            guard !Task.isCancelled else { return }
+            pinned = wasPinned
             _ = model.words(for: error, fallback: "")
         }
     }
@@ -574,6 +740,7 @@ struct ChatScreen: View {
                 case .done:
                     settle(.done)
                     stepsOpen = false
+                    if !steps.isEmpty { rememberedSteps[answer] = steps }
                 case .error(let words, _):
                     error = words
                     settle(.error)
@@ -617,7 +784,7 @@ struct ChatScreen: View {
                 }
             } else {
                 settle(.error)
-                self.error = "Can't reach Jarvis right now."
+                self.error = "Can't reach Yamin right now."
                 restore(message, sending)
             }
         }
@@ -682,33 +849,24 @@ struct MessageBubble: View {
     /// The turn ended before the model finished.
     var partial = false
     var partialLabel: String?
-    /// Channels: who wrote it, above the bubble.
+    /// Channels: who wrote it, above the words.
     var from: String?
+    /// Clock time beside a channel name. Outgoing pills have none.
+    var when: String?
     var mentions: MentionNames?
-    /// The width of the column; a bubble takes at most 80% of it.
+    /// The width of the column. An outgoing pill is at most 280pt.
     var width: CGFloat
 
-    private var limit: CGFloat { max(0, width * JM.Size.bubble) }
+    private var limit: CGFloat { mine ? min(280, max(0, width)) : max(0, width) }
     private var side: Alignment { mine ? .trailing : .leading }
 
-    private var shape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            topLeadingRadius: JM.Radius.xl,
-            bottomLeadingRadius: mine ? JM.Radius.xl : JM.Radius.tail,
-            bottomTrailingRadius: mine ? JM.Radius.tail : JM.Radius.xl,
-            topTrailingRadius: JM.Radius.xl,
-            style: .continuous)
-    }
-
-    /// The reader's own words, with each @name marked. Inside the blue
-    /// bubble a tinted chip would vanish: weight and an underline instead.
+    /// The reader's own words. An @name is 600, with no chip, inside the pill.
     private func marked(_ text: String, _ mentions: MentionNames) -> AttributedString {
         var out = AttributedString()
         for run in Mentions.runs(text, names: mentions.names + mentions.own, selfNames: mentions.own) {
             var part = AttributedString(run.text)
             if run.isMention {
-                part.swiftUI.font = JMTextStyle.body.font(.semibold)
-                part.swiftUI.underlineStyle = Text.LineStyle.single
+                part.swiftUI.font = Font.system(size: 16, weight: .semibold)
             }
             out += part
         }
@@ -725,13 +883,18 @@ struct MessageBubble: View {
     }
 
     var body: some View {
-        VStack(alignment: mine ? .trailing : .leading, spacing: JM.Space.s2) {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 8) {
             if let from {
-                Text(from)
-                    .jmText(.caption, weight: .semibold)
-                    .foregroundStyle(Color.jmFgSecondary)
-                    .padding(.horizontal, JM.Space.s1)
-                    .padding(.bottom, -JM.Space.s1)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(from)
+                        .font(CFType.font(15, .semibold))
+                        .foregroundStyle(Color.cfFg)
+                    if let when {
+                        Text(when)
+                            .font(CFType.font(12, .regular))
+                            .foregroundStyle(Color.cfF3)
+                    }
+                }
             }
             if !attachments.isEmpty {
                 FlowLayout(spacing: JM.Space.s2, lineSpacing: JM.Space.s2) {
@@ -743,10 +906,8 @@ struct MessageBubble: View {
             }
             if !mine && typing {
                 Dots()
-                    .padding(.horizontal, JM.Space.s4)
-                    .frame(minHeight: 46)
-                    .background(Color.jmPanel, in: shape)
-                    .accessibilityLabel(typingLabel ?? "Jarvis is thinking")
+                    .frame(minHeight: 32, alignment: .leading)
+                    .accessibilityLabel(typingLabel ?? "Yamin is thinking")
             } else if let text, !text.isEmpty {
                 Group {
                     if let words = chipped(text) {
@@ -759,22 +920,26 @@ struct MessageBubble: View {
                                 Text(text)
                             }
                         }
-                        .jmText(.body)
+                        .font(CFType.font(16, .regular))
+                        .lineSpacing(mine ? 3 : 5)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .foregroundStyle(mine ? Color.jmOnAccent : Color.jmFg)
-                .padding(.horizontal, JM.Space.s4)
-                .padding(.vertical, JM.Space.s3)
-                .background(mine ? Color.jmAccent : Color.jmPanel, in: shape)
-                .frame(maxWidth: limit, alignment: side)
+                .foregroundStyle(Color.cfFg)
+                .padding(.horizontal, mine ? 16 : 0)
+                .padding(.vertical, mine ? 11 : 0)
+                .background {
+                    if mine {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.cfRs)
+                    }
+                }
+                .frame(maxWidth: mine ? 280 : .infinity, alignment: side)
             }
             if partial {
                 Text(partialLabel ?? "This answer was cut short.")
-                    .jmText(.caption)
-                    .foregroundStyle(Color.jmFgSecondary)
-                    .padding(.horizontal, JM.Space.s1)
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
             }
         }
         .frame(maxWidth: .infinity, alignment: side)
@@ -804,7 +969,7 @@ private struct MentionFlow: View {
                         if piece.isMention {
                             chip(piece)
                         } else {
-                            Text(piece.text).jmText(.body)
+                            Text(piece.text).font(CFType.font(16, .regular)).lineSpacing(5)
                         }
                     }
                 }
@@ -821,14 +986,12 @@ private struct MentionFlow: View {
 
     private func chip(_ piece: MentionRun) -> some View {
         Text(piece.text)
-            .font(Self.style.font())
+            .font(CFType.font(16, .medium))
             .lineLimit(1)
-            .foregroundStyle(piece.isSelf ? Color.jmOnAccent : Color.jmAccentSoftText)
-            .padding(.horizontal, 2)
-            .background(
-                piece.isSelf ? Color.jmAccent : Color.jmAccentSoft,
-                in: RoundedRectangle(cornerRadius: JM.Radius.sm))
-            .padding(.vertical, Self.style.leading / 2)
+            .foregroundStyle(Color.cfFg)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Color.cfRs, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 
@@ -1090,6 +1253,8 @@ struct Composer: View {
     @Binding var text: String
     var placeholder: String
     var label: String
+    /// Home and Ask are 16; a channel composer is 15.
+    var fieldSize: CGFloat = 16
     var attachments: [AttachmentItem]
     var uploading: Bool
     /// While a reply streams the send button becomes stop.
@@ -1136,37 +1301,46 @@ struct Composer: View {
                 .padding(.horizontal, JM.Space.s2)
                 .padding(.top, JM.Space.s2)
             }
-            HStack(spacing: JM.Space.s1) {
+            HStack(spacing: 0) {
                 AttachmentPicker(disabled: streaming || uploading, onPick: onPick, onProblem: onProblem) {
-                    Icon(.plus, size: 18)
-                        .foregroundStyle(Color.jmFgSecondary)
-                        .frame(width: JM.Size.control, height: JM.Size.control)
-                        .contentShape(Circle())
-                        .opacity(streaming || uploading ? JM.disabledOpacity : 1)
+                    CFIcon(name: .plus, size: 22)
+                        .foregroundStyle(Color.cfFg)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .opacity(streaming || uploading ? 0.35 : 1)
                 }
-                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(.jmFgSecondary))
-                    .font(JMTextStyle.body.font())
-                    .foregroundStyle(Color.jmFg)
+                .accessibilityLabel("Add attachment")
+                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(Color.cfF3))
+                    .font(CFType.font(fieldSize, .regular))
+                    .foregroundStyle(Color.cfFg)
                     .focused($focused)
                     .submitLabel(.send)
                     .onSubmit(submit)
                     .disabled(streaming)
-                    .padding(.horizontal, JM.Space.s2)
-                    .frame(height: JM.Size.control)
+                    .lineLimit(1)
+                    .frame(height: 44)
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel(label)
                 if streaming {
                     JMButton(icon: .stop, kind: .primary, label: "Stop the answer", action: onStop)
                 } else {
-                    JMButton(icon: .send, kind: .primary, label: "Send", action: submit)
-                        .disabled(!canSend)
+                    Button(action: submit) {
+                        CFIcon(name: .send, size: 18, weight: 2.2)
+                            .foregroundStyle(Color.cfOn)
+                            .frame(width: 36, height: 36)
+                            .background(Color.cfAc, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .opacity(canSend ? 1 : 0.35)
+                    }
+                    .buttonStyle(JMPlainStyle())
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send")
                 }
             }
         }
-        .padding(JM.Space.s2)
-        .frame(minHeight: JM.Size.composer)
-        .background(Color.jmPanel, in: box)
-        .overlay(box.strokeBorder(focused ? Color.jmAccent : Color.jmBorder, lineWidth: 1))
+        .padding(5)
+        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Color.cfBd, lineWidth: 1))
         .animation(JM.Motion.easeOut(JM.Motion.press), value: focused)
         .overlay(alignment: .topLeading) {
             if !options.isEmpty {
