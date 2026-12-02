@@ -71,15 +71,29 @@ enum Platform {
 
     /// Opens the tenant's own sign-in page in the system sheet and waits for
     /// it to come back to the app's scheme. Throws `JarvisError.cancelled`
-    /// when the person closes the sheet.
+    /// when the person closes the sheet, and `WebSignInInterrupted` when a
+    /// sign-in sheet (not a deletion's private one) ends because the app
+    /// left the foreground before Google redirected back.
     ///
     /// `ephemeral` opens a private sheet: it shares no cookies with Safari
     /// or with an earlier sheet and keeps none afterwards, so whoever is
     /// holding the phone has to sign in from nothing. Confirming a deletion
     /// asks for that; signing in does not.
-    @MainActor static func webSignIn(url: URL, callbackScheme: String, ephemeral: Bool = false) async throws -> URL {
-        let flow = WebSignIn()
-        return try await flow.run(url: url, callbackScheme: callbackScheme, ephemeral: ephemeral)
+    ///
+    /// The sheet is owned by `owner`, which the app model holds, not by
+    /// this call. See `WebSignInCoordinator`.
+    @MainActor static func webSignIn(
+        url: URL, callbackScheme: String, ephemeral: Bool = false, owner: WebSignInOwner
+    ) async throws -> URL {
+        let coordinator = WebSignInCoordinator.shared
+        owner.retainer = coordinator
+        return try await coordinator.signIn(url: url, callbackScheme: callbackScheme, ephemeral: ephemeral)
+    }
+
+    /// The scene changed. Recorded so a sheet that ends here can be told
+    /// from a Cancel tap. This does not cancel the sheet.
+    @MainActor static func noteForeground(_ phase: ScenePhase) {
+        WebSignInCoordinator.shared.note(phase)
     }
 
     /// Shows the system Sign in with Apple sheet and waits for its answer.
@@ -202,50 +216,135 @@ private struct AppleIDButton: UIViewRepresentable {
     }
 }
 
-/// One run of the system sign-in sheet. The window is looked up before the
-/// sheet starts, so the delegate callback only hands back a stored value.
-private final class WebSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+/// The system sign-in sheet, for the life of the app.
+///
+/// `ASWebAuthenticationSession.presentationContextProvider` is weak, and the
+/// session cancels itself (`canceledLogin`) when it is released. The old
+/// owner was a `WebSignIn` local of the sign-in task. Leaving the app — to
+/// approve a Google 2-step prompt in Gmail or the Google app — suspends
+/// that task, the local is released, the sheet is torn down, and Google's
+/// redirect never reaches the server. The person comes back to the sign-in
+/// screen with nothing said.
+///
+/// This object is that owner instead. `WebSignInOwner`, which the app model
+/// holds, retains it, and so does `shared`. A scene-phase change records
+/// the trip and does not call `cancel()`. The anchor window is the one
+/// captured while the app was in front; it is not looked up again while the
+/// sheet is up, because during the switch nothing is the key window and a
+/// fresh anchor is an unattached window the system also treats as a cancel.
+///
+/// SwiftUI's `WebAuthenticationSession` environment action (iOS 16.4) was
+/// not used. The deployment target is iOS 17.0, and the only way that API
+/// can open the deletion sheet as a private session
+/// (`preferredBrowserSession`) is iOS 17.4. `prefersEphemeralWebBrowserSession`
+/// stays explicit here, false for sign-in and true for a deletion.
+private final class WebSignInCoordinator: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = WebSignInCoordinator()
+
     private var session: ASWebAuthenticationSession?
     private var anchor: ASPresentationAnchor?
     private var continuation: CheckedContinuation<URL, Error>?
-    private let lock = NSLock()
+    private var lifecycle = WebSignInLifecycle()
+    private var ephemeral = false
 
-    @MainActor func run(url: URL, callbackScheme: String, ephemeral: Bool) async throws -> URL {
+    /// Starts a sheet, or throws `JarvisError.badResponse` when one is
+    /// already up. The one that is up is left alone.
+    @MainActor func signIn(url: URL, callbackScheme: String, ephemeral: Bool) async throws -> URL {
+        if lifecycle.held { throw JarvisError.badResponse }
+        // Held before the await, so a scene change during start() is
+        // recorded against this sheet and a second tap cannot replace it.
+        lifecycle.start()
+        self.ephemeral = ephemeral
         anchor = Platform.keyWindow()
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             self.continuation = continuation
+            // The callback keeps the session alive until it has finished
+            // with it. Releasing it inside the callback is what cancels
+            // the sheet.
+            let held = HeldSession()
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { callback, error in
-                if let callback {
-                    self.finish(.success(callback))
-                } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
-                    self.finish(.failure(JarvisError.cancelled))
+                let finish = {
+                    WebSignInCoordinator.shared.complete(callback: callback, error: error)
+                    // Drop the callback's own retain next turn, after this
+                    // call has returned. Dropping it here can deallocate
+                    // the session inside its callback.
+                    DispatchQueue.main.async { held.session = nil }
+                }
+                // Read the foreground on the turn iOS ended the sheet, not
+                // a turn later, or a cancel from the switch looks like a
+                // tap after the app is already back.
+                if Thread.isMainThread {
+                    finish()
                 } else {
-                    self.finish(.failure(error ?? JarvisError.badResponse))
+                    DispatchQueue.main.async(execute: finish)
                 }
             }
+            held.session = session
             session.presentationContextProvider = self
+            // False for sign-in, so the sheet keeps Safari's cookies. True
+            // only for a deletion, which must sign in from nothing.
             session.prefersEphemeralWebBrowserSession = ephemeral
+            // On this object, which outlives the task, before start().
             self.session = session
             if !session.start() {
-                self.finish(.failure(JarvisError.badResponse))
+                self.complete(callback: nil, error: JarvisError.badResponse)
+                held.session = nil
             }
         }
     }
 
-    /// Resumes the waiting sign-in once, whichever callback gets here first.
-    private func finish(_ result: Result<URL, Error>) {
-        lock.lock()
-        let waiting = continuation
-        continuation = nil
-        lock.unlock()
-        waiting?.resume(with: result)
+    /// Records a scene change. Never cancels the sheet.
+    @MainActor func note(_ phase: ScenePhase) {
+        lifecycle.scenePhase(AppForeground(phase))
+        guard lifecycle.held, phase == .active, lifecycle.leftForeground else { return }
+        let token = lifecycle.returnToken
+        Task { @MainActor in
+            self.lifecycle.noteStillHeldAfterReturn(token: token)
+        }
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        // Set in run(), before the sheet starts.
-        anchor!
+        // The window captured at start. Not looked up again: mid-switch
+        // there is no key window, and a new one is not in the scene.
+        anchor ?? ASPresentationAnchor()
     }
+
+    /// Resumes the waiting sign-in once. Main thread: it reads whether the
+    /// app is in front.
+    private func complete(callback: URL?, error: Error?) {
+        guard let waiting = continuation else { return }
+        continuation = nil
+
+        let active = UIApplication.shared.applicationState == .active
+        let canceled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+        let end = lifecycle.end(canceledLogin: canceled, applicationActive: active)
+        let ephemeral = self.ephemeral
+        lifecycle.finish()
+        session = nil
+        anchor = nil
+
+        let result: Result<URL, Error>
+        if let callback {
+            result = .success(callback)
+        } else if let end {
+            switch WebSignInFailure.forSheet(end, ephemeral: ephemeral) {
+            case .interrupted:
+                result = .failure(WebSignInInterrupted())
+            case .cancelled:
+                result = .failure(JarvisError.cancelled)
+            }
+        } else {
+            result = .failure(error ?? JarvisError.badResponse)
+        }
+        waiting.resume(with: result)
+    }
+}
+
+/// Holds the sheet for the length of its own callback. The callback cannot
+/// name the session while the session is being created.
+private final class HeldSession {
+    var session: ASWebAuthenticationSession?
 }
 
 /// The composer's plus button: a photo from the library or a file.
@@ -359,9 +458,14 @@ enum Platform {
     @MainActor static func open(_ url: URL) {}
     static func copy(_ text: String) {}
     static func preparedPhoto(_ data: Data) -> Data? { nil }
-    @MainActor static func webSignIn(url: URL, callbackScheme: String, ephemeral: Bool = false) async throws -> URL {
+    @MainActor static func webSignIn(
+        url: URL, callbackScheme: String, ephemeral: Bool = false, owner: WebSignInOwner
+    ) async throws -> URL {
+        _ = owner
         throw JarvisError.cancelled
     }
+
+    @MainActor static func noteForeground(_: ScenePhase) {}
     @MainActor static func appleSignIn(requestNonce: String) async throws -> AppleCredential {
         throw AppleSignInFailed()
     }

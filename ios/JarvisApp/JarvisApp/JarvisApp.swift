@@ -43,8 +43,13 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(light ? "light" : "dark", forKey: Self.themeKey) }
     }
     let client: JarvisClient
+    /// Keeps the Google sign-in sheet alive across an app switch. The
+    /// property is the retain; the sheet itself lives on the coordinator
+    /// this owner holds.
+    let webSignIn: WebSignInOwner
 
     init() {
+        webSignIn = .shared
         let saved = UserDefaults.standard.string(forKey: Self.originKey) ?? ""
         originText = saved
         light = UserDefaults.standard.string(forKey: Self.themeKey) == "light"
@@ -58,6 +63,7 @@ final class AppModel: ObservableObject {
     /// For previews: a client that is already pointed somewhere, and
     /// optionally someone already signed in.
     init(client: JarvisClient, session: SessionInfo?, light: Bool = false) {
+        webSignIn = .shared
         self.client = client
         self.session = session
         self.light = light
@@ -122,16 +128,20 @@ final class AppModel: ObservableObject {
     /// Google sign-in through the system sheet (app/devices.py): the tenant's
     /// own page signs the person in and hands back a one-time code, which is
     /// traded for this phone's tokens. Returns a sentence when it fails and
-    /// nil when it worked or the person closed the sheet.
+    /// nil when it worked or the person closed the sheet. Leaving the app
+    /// before Google redirects back returns `WebSignInWording.interrupted`.
     func signInWithGoogle() async -> String? {
         let proof = PKCE()
         do {
             let start = try client.appStartURL(challenge: proof.challenge)
-            let callback = try await Platform.webSignIn(url: start, callbackScheme: JarvisClient.appCallbackScheme)
+            let callback = try await Platform.webSignIn(
+                url: start, callbackScheme: JarvisClient.appCallbackScheme, owner: webSignIn)
             guard let code = PKCE.code(fromCallback: callback) else { return Self.googleFailed }
             try await client.exchange(code: code, verifier: proof.verifier, deviceName: Platform.deviceName)
             session = try await client.session()
             return nil
+        } catch is WebSignInInterrupted {
+            return WebSignInWording.interrupted
         } catch JarvisError.cancelled {
             return nil
         } catch let error as JarvisError {
@@ -194,7 +204,7 @@ final class AppModel: ObservableObject {
             case .google:
                 let start = try await client.googleConfirmation(for: purpose)
                 let callback = try await Platform.webSignIn(
-                    url: start, callbackScheme: JarvisClient.appCallbackScheme, ephemeral: true)
+                    url: start, callbackScheme: JarvisClient.appCallbackScheme, ephemeral: true, owner: webSignIn)
                 return .google(try GoogleConfirmation.read(callback: callback, asked: purpose).get())
             case .apple:
                 guard let (credential, nonce) = try await appleProof() else { return nil }

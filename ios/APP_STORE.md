@@ -15,7 +15,7 @@ the submission itself are done in App Store Connect, not here.
 | Name on the home screen | Jarvis (`INFOPLIST_KEY_CFBundleDisplayName`) |
 | App Store Connect Apple ID | `6840402671` |
 | SKU | `JARVIS-IOS-001` |
-| Version / build | 1.0 / 1 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
+| Version / build | 1.0 / 2 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
 | Devices | iPhone only, portrait, iOS 17.0 or later |
 | Signing | Automatic. No certificate, key or profile is in the repo, and none may be added. |
 | Capabilities | Sign in with Apple. Nothing else: no In-App Purchase code, no push, no background modes, no associated domains. |
