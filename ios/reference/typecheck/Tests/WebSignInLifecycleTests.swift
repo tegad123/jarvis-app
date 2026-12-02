@@ -159,6 +159,10 @@ final class WebSignInLifecycleTests: XCTestCase {
         XCTAssertTrue(platform.contains("self.session = session"))
         XCTAssertTrue(platform.contains("session.prefersEphemeralWebBrowserSession = ephemeral"))
         XCTAssertTrue(platform.contains("callbackScheme: String, ephemeral: Bool = false"))
+        let ephemeralAt = try XCTUnwrap(platform.range(of: "session.prefersEphemeralWebBrowserSession = ephemeral"))
+        let providerAt = try XCTUnwrap(platform.range(of: "session.presentationContextProvider = self"))
+        XCTAssertLessThan(ephemeralAt.lowerBound, providerAt.lowerBound, "a private sheet is ignored when the flag is set after the anchor")
+        XCTAssertTrue(platform.contains("func forgetGoogleAccount()"))
         XCTAssertTrue(platform.contains("WebSignInFailure.forSheet"))
         XCTAssertTrue(platform.contains("static let shared = WebSignInCoordinator()"))
         // The window is captured once, while the app is in front, and the
@@ -174,6 +178,7 @@ final class WebSignInLifecycleTests: XCTestCase {
         let model = try String(contentsOf: Self.project.appendingPathComponent("JarvisApp/JarvisApp.swift"), encoding: .utf8)
         XCTAssertEqual(model.components(separatedBy: "return WebSignInWording.interrupted").count - 1, 1)
         XCTAssertEqual(model.components(separatedBy: "ephemeral: true").count - 1, 2)
+        XCTAssertEqual(model.components(separatedBy: "Platform.forgetGoogleAccount()").count - 1, 2)
         XCTAssertEqual(model.components(separatedBy: "announceInterruption: false").count - 1, 1)
         XCTAssertTrue(model.contains("client.exchange(code: code, verifier: proof.verifier, deviceName: Platform.deviceName)"))
         XCTAssertTrue(model.contains("func freshSignIn"))

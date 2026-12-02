@@ -103,14 +103,18 @@ final class AppModel: ObservableObject {
         await client.logout()
         client.clearOrigin()
         session = nil
+        Platform.forgetGoogleAccount()
         originText = ""
         UserDefaults.standard.removeObject(forKey: Self.originKey)
     }
 
-    /// Signs out here, at the server, and in the Keychain.
+    /// Signs out here, at the server, in the Keychain, and in the Google
+    /// sheet. The next Google sign-in is a private sheet, and the server
+    /// asks Google for the account chooser.
     func signOut() async {
         await client.logout()
         session = nil
+        Platform.forgetGoogleAccount()
     }
 
     /// Asks the server about a session restored from the Keychain, as the

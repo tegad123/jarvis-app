@@ -464,6 +464,17 @@ final class WebParityTests: XCTestCase {
         XCTAssertNil(PKCE.code(fromCallback: URL(string: "jarvis://auth?error=denied")!))
     }
 
+    func testAGoogleSignInShowsTheAccountChooser() {
+        XCTAssertTrue(GoogleAccountChoice.willAsk(ephemeral: true, prompt: "select_account", loginHint: nil))
+        XCTAssertTrue(GoogleAccountChoice.willAsk(ephemeral: true, prompt: "select_account consent", loginHint: nil))
+        // A shared sheet, a missing chooser, or a hinted address signs the
+        // last account back in. Each of those has to fail.
+        XCTAssertFalse(GoogleAccountChoice.willAsk(ephemeral: false, prompt: "select_account", loginHint: nil))
+        XCTAssertFalse(GoogleAccountChoice.willAsk(ephemeral: true, prompt: "consent", loginHint: nil))
+        XCTAssertFalse(GoogleAccountChoice.willAsk(ephemeral: true, prompt: nil, loginHint: nil))
+        XCTAssertFalse(GoogleAccountChoice.willAsk(ephemeral: true, prompt: "select_account", loginHint: "tega@34dev.com"))
+    }
+
     func testGoogleSignInStartsExchangesAndUsesTheBearer() async throws {
         let fake = RecordingTransport()
         fake.handler = { request in

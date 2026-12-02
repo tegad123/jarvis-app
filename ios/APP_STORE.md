@@ -49,7 +49,7 @@ strings change. The private Ask line is the exception: the server calls it
 ### The icon
 
 `JarvisApp/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` is the Yamin
-mark: a dark navy square (`#0C1C3A`) and a white four-point sparkle, the same
+mark: a dark navy square (`#101C38`) and a white four-point sparkle, the same
 idea as the Google OAuth consent screen. 1024 × 1024, RGB, no alpha, no
 rounded corners. Xcode makes the other sizes from it.
 

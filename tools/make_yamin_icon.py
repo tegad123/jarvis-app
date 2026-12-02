@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path
 
 SIZE = 1024
-NAVY = (12, 28, 58)       # #0C1C3A
+NAVY = (16, 28, 56)       # #101C38, the same navy as the light-mode accent
 LIGHT = (255, 255, 255)
 # Main sparkle, then a smaller one up and to the right.
 STARS = (

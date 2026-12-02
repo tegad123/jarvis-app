@@ -99,6 +99,12 @@ enum Platform {
             announceInterruption: announceInterruption)
     }
 
+    /// Forgets a Google account left in a finished sign-in sheet. Sign-out
+    /// calls this so the next sign-in has to show the account chooser.
+    @MainActor static func forgetGoogleAccount() {
+        WebSignInCoordinator.shared.forgetCachedAccount()
+    }
+
     /// The scene changed. Recorded so a sheet that ends here can be told
     /// from a Cancel tap. This does not cancel the sheet.
     @MainActor static func noteForeground(_ phase: ScenePhase) {
@@ -294,15 +300,33 @@ private final class WebSignInCoordinator: NSObject, ASWebAuthenticationPresentat
                 }
             }
             held.session = session
-            session.presentationContextProvider = self
-            // Private for sign-in and for a deletion. Safari's Google cookie
-            // is what skipped the account chooser.
+            // Private for sign-in and for a deletion. Set before the anchor
+            // provider: iOS ignores the flag if it is set afterwards, and a
+            // shared Safari cookie then signs the last Google account back
+            // in with no chooser. The server also sends prompt=select_account.
             session.prefersEphemeralWebBrowserSession = ephemeral
+            session.presentationContextProvider = self
             // On this object, which outlives the task, before start().
             self.session = session
             if !session.start() {
                 self.complete(callback: nil, error: JarvisError.badResponse)
                 held.session = nil
+            }
+        }
+    }
+
+    /// Drops a finished sheet. Does not cancel one that is up: a scene
+    /// change must leave it alone. Cookies for Google are removed from this
+    /// app's jar so a later private sheet cannot be handed the last account.
+    @MainActor func forgetCachedAccount() {
+        guard !lifecycle.held else { return }
+        session = nil
+        anchor = nil
+        let jar = HTTPCookieStorage.shared
+        for cookie in jar.cookies ?? [] {
+            let domain = cookie.domain.lowercased()
+            if domain.contains("google.") || domain.contains("youtube.") || domain.contains("gstatic.") {
+                jar.deleteCookie(cookie)
             }
         }
     }
@@ -479,6 +503,7 @@ enum Platform {
         throw JarvisError.cancelled
     }
 
+    @MainActor static func forgetGoogleAccount() {}
     @MainActor static func noteForeground(_: ScenePhase) {}
     @MainActor static func appleSignIn(requestNonce: String) async throws -> AppleCredential {
         throw AppleSignInFailed()

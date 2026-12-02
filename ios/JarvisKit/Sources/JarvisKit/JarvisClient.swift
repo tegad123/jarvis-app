@@ -3,6 +3,17 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// Whether a Google sign-in will show the account chooser. The sheet has to
+/// be private, Google has to be asked for `select_account`, and the request
+/// must not name an address. A cookie for one Gmail account is not a choice.
+public enum GoogleAccountChoice {
+    public static func willAsk(ephemeral: Bool, prompt: String?, loginHint: String?) -> Bool {
+        guard ephemeral else { return false }
+        if let loginHint, !loginHint.isEmpty { return false }
+        return (prompt ?? "").split(separator: " ").contains("select_account")
+    }
+}
+
 public protocol HTTPTransport {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
     func stream(_ request: URLRequest) -> AsyncThrowingStream<Data, Error>
