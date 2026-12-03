@@ -207,6 +207,19 @@ struct ShellView: View {
             await every(60) { await loadInboxCount() }
         }
         .task {
+            await model.enablePush()
+        }
+        .onChange(of: model.pushRoute, initial: true) { _, tapped in
+            guard let tapped else { return }
+            model.pushRoute = nil
+            menuOpen = false
+            switch tapped {
+            case .thread(let id): route = .thread(id)
+            case .approvals: select(.approvals)
+            case .tasks: select(.tasks)
+            }
+        }
+        .task {
             await every(30) { await loadChipCounts() }
         }
     }

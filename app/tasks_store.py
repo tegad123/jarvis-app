@@ -318,6 +318,12 @@ def _emit(headline: str, detail: str, kind: str, task_id: str,
         pass
 
 
+
+def _push_assigned(task_id: str, assignee: str, by: Optional[str]) -> None:
+    from . import push  # noqa: PLC0415
+    push.task_assigned(task_id, assignee, by or "")
+
+
 # ── row shaping ───────────────────────────────────────────────────────────────
 
 def _due_label(deadline: Optional[str], status: str, today: date) -> str:
@@ -484,6 +490,7 @@ def create(title: str, created_by: str, **fields: Any) -> Dict[str, Any]:
         _emit(f"Assigned {title} to {_display_name(assignee)}, from {by_name}",
               f"{task_id} · assignee {assignee} · by {created_by}",
               "task.assigned", task_id, assignee, assignee)
+        _push_assigned(task_id, assignee, created_by)
     return get(task_id)
 
 
@@ -594,6 +601,7 @@ def assign(task_id: str, assignee: Optional[str], by: str) -> Dict[str, Any]:
             headline += f", from {by_name}"
         _emit(headline, f"{task_id} · assignee {assignee} · by {by}",
               "task.assigned", task_id, assignee, assignee)
+        _push_assigned(task_id, assignee, by)
     return get(task_id)
 
 

@@ -18,7 +18,7 @@ the submission itself are done in App Store Connect, not here.
 | Version / build | 1.0 / 3 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
 | Devices | iPhone only, portrait, iOS 17.0 or later |
 | Signing | Automatic. No certificate, key or profile is in the repo, and none may be added. |
-| Capabilities | Sign in with Apple. Nothing else: no In-App Purchase code, no push, no background modes, no associated domains. |
+| Capabilities | Sign in with Apple and Push Notifications (`aps-environment`). Nothing else: no In-App Purchase code, no background modes, no associated domains. |
 
 **Where the team ID is set:** `ios/JarvisApp/Config/Signing.xcconfig`, one
 line, `DEVELOPMENT_TEAM`. The bundle ID is the line under it. The project
@@ -99,8 +99,58 @@ choice can be changed in Settings → Ask Yamin on this phone.
 
 **Permission prompts:** the only usage string is for adding a photo to the
 library (Save Image in an attachment's share sheet). Picking a photo uses the
-system picker, which needs no permission. No camera, microphone, location,
-contacts, tracking or Face ID.
+system picker, which needs no permission. iOS asks once, after sign-in,
+whether Yamin may send notifications; that prompt has no usage string. No
+camera, microphone, location, contacts, tracking or Face ID.
+
+## Push notifications
+
+The phone asks for notifications after sign-in and sends its APNs token to
+its own tenant (`PUT /api/push/token`, app/push.py). Signing out, removing
+the phone, turning a person off or deleting the account stops them. A
+notification says who and where, never the message, task or approval text:
+
+| Event | Who is told | What it says |
+| --- | --- | --- |
+| A message in a channel | Every other member of it | "#channel", "New message from Dana" |
+| A channel message that @-names someone | That person | "#channel", "Dana mentioned you" |
+| An approval waiting | The owners (a browser approval: its own person) | "Approval needed", "Yamin is waiting for your approval." |
+| A task given to someone else | The assignee | "New task", "Dana gave you a task" |
+
+Tapping one opens that channel, Approvals or Tasks. Yamin's own replies are
+not pushed (the person is in the conversation that asked), nor is the email
+digest.
+
+Apple setup, once for the team:
+
+1. Certificates, Identifiers & Profiles → Identifiers → `com.34dev.jarvis` →
+   enable **Push Notifications**. (Xcode's automatic signing can do this when
+   the capability is in the entitlements; check the portal shows it.)
+2. Keys → a key with **Apple Push Notifications service (APNs)** enabled,
+   environment Sandbox & Production, team scoped. The Sign in with Apple key
+   `ZQVQ258654` serves only if APNs is ticked on it. The App Store Connect
+   API key used for uploads is a different kind of key and cannot send
+   pushes. Download the `.p8` once; note its Key ID.
+3. On the host, per tenant, as for the Sign in with Apple key:
+   `/opt/<slug>/app-private/AuthKey_<Key ID>.p8`, owner and group
+   `jarvis-<slug>`, mode `600`. Then in the manifest (all four, or none):
+
+   ```yaml
+   push:
+     topic: com.34dev.jarvis
+     team_id: HN5S652G6D
+     key_id: <the Key ID>
+     key_file: /opt/<slug>/app-private/AuthKey_<Key ID>.p8
+   ```
+
+   `scripts/provision_tenant.py` turns it into `APP_APNS_TOPIC`,
+   `APP_APNS_TEAM_ID`, `APP_APNS_KEY_ID` and `APP_APNS_KEY_FILE`. Without
+   them the server sends nothing and counts `push_not_configured`.
+
+The entitlements file says `development`; an App Store or TestFlight export
+signs it as `production`, and the app tells the server which (Debug builds
+are sandbox). A build made before this change has no entitlement and never
+registers, so phones need the new build.
 
 ## Sign in with Apple (guideline 4.8)
 

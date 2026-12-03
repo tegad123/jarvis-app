@@ -54,7 +54,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
 
-from . import actor_refs, agent_status, attachments, channels, config, threads, whoami
+from . import actor_refs, agent_status, attachments, channels, config, push, threads, whoami
 
 log = logging.getLogger("jarvis.chat")
 
@@ -759,6 +759,7 @@ async def stream_channel_post(
     ids = append_messages(thread_id, {"role": "user", "content": message, "ts": _now(),
                                       "attachments": attachment_ids, "author": person_key})
     _bump("channel_message_posted")
+    push.channel_message(thread, person_key, message)
     # Your own message is not unread to you. Only members keep a position
     # (main.post_thread_read), so an admin posting from outside starts none.
     if threads.is_member(thread_id, person_key):
