@@ -4,6 +4,9 @@ import JarvisKit
 @main
 struct JarvisApp: App {
     @StateObject private var model = AppModel()
+    #if canImport(UIKit)
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
+    #endif
 
     init() {
         Platform.registerFonts()
@@ -38,6 +41,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var checking = false
     /// A sentence for the first screen, such as a deletion receipt.
     @Published var status: String?
+    /// A tapped notification's screen, for the shell to open.
+    @Published var pushRoute: PushRoute?
     /// Light unless the person chose dark.
     @Published var light: Bool {
         didSet { UserDefaults.standard.set(light ? "light" : "dark", forKey: Self.themeKey) }
@@ -59,6 +64,9 @@ final class AppModel: ObservableObject {
             transport: URLSessionTransport(), aiConsent: consent, sessionStore: DeviceSessionStore.make())
         if let parsed = try? Self.apply(saved, to: client) { originText = parsed }
         checking = client.restoreSession()
+        PushBridge.shared.onToken = { [weak self] token in Task { await self?.registerPush(token) } }
+        PushBridge.shared.onTap = { [weak self] route in self?.pushRoute = route }
+        pushRoute = PushBridge.shared.takeWaiting()
     }
 
     /// For previews: a client that is already pointed somewhere, and
@@ -115,6 +123,24 @@ final class AppModel: ObservableObject {
         await client.logout()
         session = nil
         Platform.forgetGoogleAccount()
+    }
+
+    /// Notifications for whoever is signed in. The token iOS hands back goes
+    /// to the server with this phone's session; signing out drops it there.
+    func enablePush() async {
+        guard session != nil else { return }
+        await Platform.enablePush()
+    }
+
+    private func registerPush(_ token: Data) async {
+        guard session != nil else { return }
+        do {
+            try await client.registerPushToken(token, environment: Platform.pushEnvironment)
+        } catch {
+            // A 401 signs out (words does that). Anything else is tried again
+            // on the next launch, which asks iOS for the token again.
+            _ = words(for: error, fallback: "")
+        }
     }
 
     /// Asks the server about a session restored from the Keychain, as the
