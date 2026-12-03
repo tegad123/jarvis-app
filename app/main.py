@@ -118,6 +118,8 @@ from app import devices as devices_mod  # noqa: E402
 app.include_router(devices_mod.router)
 from app import apple_signin as apple_mod  # noqa: E402
 app.include_router(apple_mod.router)
+from app import push as push_mod  # noqa: E402
+app.include_router(push_mod.router)
 from app import reauth as reauth_mod  # noqa: E402
 app.include_router(reauth_mod.router)
 from app import team as team_mod  # noqa: E402
