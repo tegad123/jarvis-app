@@ -399,6 +399,10 @@ bf_other = pending("bf-4", "Chat R", "Lender call", at(b_day, 13),
 calendar.append({"id": "own3", "summary": "Seller meeting", "start": {"dateTime": at(b_day, 16).isoformat()}})
 bf_cal = pending("bf-5", "Chat S", "Seller meeting", at(b_day, 16),
                  f"Booked {b_day.strftime('%-m/%-d')} at 4pm for the seller meeting")
+bf_mine = pending("bf-6", "Chat T", "Showing at Maple", at(b_day, 19),
+                  f"Confirmed {b_day.strftime('%-m/%-d')} at 7pm for the showing", age_min=60)
+bf_theirs = pending("bf-7", "Chat T", "Showing", at(b_day, 19),
+                    f"Can you show it {b_day.strftime('%-m/%-d')} at 7pm", from_me=False, age_min=5)
 spec_bf = importlib.util.spec_from_file_location("calendar_auto_backfill",
                                                  env.APP / "scripts" / "calendar_auto_backfill.py")
 backfill = importlib.util.module_from_spec(spec_bf)
@@ -418,24 +422,29 @@ def run_backfill(*argv):
 
 e0 = len(executed)
 dry = run_backfill()
-ck("dry run: would add the one passing invite, executes nothing, changes no row",
-   [r["id"] for r in dry["rows"]] == [bf_add] and len(executed) == e0
-   and all(rows[a]["status"] == "pending" for a in (bf_add, bf_dup, bf_past, bf_other, bf_cal)), dry)
+BF = (bf_add, bf_dup, bf_past, bf_other, bf_cal, bf_mine, bf_theirs)
+ck("dry run: would add the two passing invites, executes nothing, changes no row",
+   sorted(r["id"] for r in dry["rows"]) == sorted([bf_add, bf_mine]) and len(executed) == e0
+   and all(rows[a]["status"] == "pending" for a in BF), dry)
 res = run_backfill("--apply")
-statuses = {a: rows[a]["status"] for a in (bf_add, bf_dup, bf_past, bf_other, bf_cal)}
-ck("apply: exactly that one is approved by the backfill and created",
-   res["created"] == 1 and [r["id"] for r in res["rows"]] == [bf_add] and len(executed) == e0 + 1
-   and rows[bf_add]["status"] == "approved"
-   and (rows[bf_add]["decision_json"] or {}).get("via") == "calendar_auto_backfill", [res, statuses])
+statuses = {a: rows[a]["status"] for a in BF}
+ck("apply: exactly those two are approved by the backfill and created",
+   res["created"] == 2 and sorted(r["id"] for r in res["rows"]) == sorted([bf_add, bf_mine])
+   and len(executed) == e0 + 2
+   and all(rows[a]["status"] == "approved"
+           and (rows[a]["decision_json"] or {}).get("via") == "calendar_auto_backfill" for a in (bf_add, bf_mine)),
+   [res, statuses])
+ck("a newer failing invite for the same appointment does not hide Spencer's passing one",
+   statuses[bf_mine] == "approved" and statuses[bf_theirs] == "pending", statuses)
 ck("the duplicate, the past one, someone else's and the one already on the calendar stay pending",
    all(statuses[a] == "pending" for a in (bf_dup, bf_past, bf_other, bf_cal))
    and res["left_pending"].get("same appointment as a newer pending invite") == 1
    and res["left_pending"].get("starts now or has started", 0) >= 1
-   and res["left_pending"].get("someone else's text") == 1
+   and res["left_pending"].get("someone else's text") == 2
    and res["left_pending"].get("already on the calendar") == 1, [statuses, res["left_pending"]])
 ck("the backfill expired nothing", expired == [], expired)
 again = run_backfill("--apply")
-ck("a second run adds nothing more", again["created"] == 0 and len(executed) == e0 + 1, again)
+ck("a second run adds nothing more", again["created"] == 0 and len(executed) == e0 + 2, again)
 
 print("── the provisioner block ──")
 spec = importlib.util.spec_from_file_location("provision_tenant", env.APP / "scripts" / "provision_tenant.py")

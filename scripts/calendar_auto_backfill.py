@@ -11,10 +11,10 @@ A pending invite is added only when, re-checked against the text that filed
 it: it starts more than 15 minutes from now, the start is plausible, the new
 text itself sets the time, imessage_watch.auto_verdict says "add" (Spencer's
 own words, a stated clock time, no tentative wording, one reading of the
-time, nothing matching or at that time on the calendar), and it is the one
-kept of the pending invites for the same appointment (same chat or a similar
-title within an hour; the newest is kept) and matches no invite approved in
-the last 14 days.
+time, nothing matching or at that time on the calendar), and, of the invites
+that pass all that, it is the one kept for its appointment (same chat or a
+similar title within an hour; the newest is kept) and matches no invite
+approved in the last 14 days.
 
 Prints JSON: counts by reason, and each row added with its local time and
 title. No message text, no chat names.
@@ -99,7 +99,11 @@ def main() -> int:
         if not w._anchored(src["text"]):
             leave("the new text sets no time", item)
             continue
-        item["src"] = src
+        verdict, reason = w.auto_verdict(item["title"], item["start"], src["text"], src["from_me"],
+                                         src["sent_at"], w._prior(src["chat"], src["sent_at"]), now)
+        if verdict != "add":
+            leave(reason, item)
+            continue
         candidates.append(item)
 
     candidates.sort(key=lambda i: i["created_at"], reverse=True)
@@ -114,12 +118,6 @@ def main() -> int:
         kept.append(item)
 
     for item in kept:
-        src = item["src"]
-        verdict, reason = w.auto_verdict(item["title"], item["start"], src["text"], src["from_me"],
-                                         src["sent_at"], w._prior(src["chat"], src["sent_at"]), now)
-        if verdict != "add":
-            leave(reason, item)
-            continue
         entry = {"id": item["id"], "start_local": local_label(datetime.fromisoformat(item["start"])),
                  "start": item["start"], "title": item["title"]}
         if args.apply:
