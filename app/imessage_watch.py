@@ -18,10 +18,11 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -66,6 +67,11 @@ TASK_WINDOW = timedelta(days=7)
 CALENDAR_WINDOW = timedelta(days=14)
 SAME_TIME = timedelta(minutes=60)
 FURTHEST = timedelta(days=90)
+NOW_ISH = timedelta(minutes=15)
+_HEDGE = re.compile(
+    r"\?|\b(maybe|might|probably|prob|possibly|around|ish|tentative(ly)?|or so|tbd|tba|"
+    r"if (that|it) works|let me (check|confirm|see)|not sure|depends)\b|"
+    r"\d\s*(-|to|or)\s*\d{1,2}(:\d{2})?\s*([ap]\.?m)?\b", re.I)
 _PROMPT = (
     "You read one new text message from Spencer's phone. Spencer is the person marked me. "
     "Reply with JSON only, no markdown. "
@@ -427,8 +433,73 @@ def _add_tasks(guid: str, chat: str, tasks: List[Dict[str, str]],
     return ids
 
 
+def auto_add_on() -> bool:
+    """`app.calendar_auto_add.enabled`: a hold that passes every check goes
+    straight onto Spencer's own calendar. Off unless the tenant turned it on."""
+    try:
+        if str(config.SHARED) not in sys.path:
+            sys.path.insert(0, str(config.SHARED))
+        import tenant_config  # noqa: PLC0415
+        raw = tenant_config.get("app.calendar_auto_add", {}) or {}
+    except Exception as exc:
+        _count("imessage_calendar_auto_setting_unreadable")
+        log.error("imessage_watch: calendar_auto_add unreadable (%s); invites wait in Approvals",
+                  type(exc).__name__)
+        return False
+    return isinstance(raw, dict) and raw.get("enabled") is True
+
+
+def _event_start(ev: Dict[str, Any]) -> Optional[datetime]:
+    raw = str(((ev or {}).get("start") or {}).get("dateTime") or "")
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+    except ValueError:
+        return None
+
+
+def auto_verdict(title: str, start_iso: str, text: str, from_me: bool, sent_at: str = "",
+                 prior: Optional[List[tuple]] = None, now: Optional[datetime] = None) -> Tuple[str, str]:
+    """For a hold that already passed the plausibility, anchoring and 14-day
+    checks: ("add", "") to put it on the calendar now, ("drop", why) to file
+    nothing, ("hold", why) to leave it in Approvals. Anything not plainly one
+    appointment at one stated time is held."""
+    now = now or datetime.now(timezone.utc)
+    start = datetime.fromisoformat(start_iso)
+    if start <= now + NOW_ISH:
+        return "drop", "starts now or has started"
+    if not from_me:
+        return "hold", "someone else's text"
+    if not _CLOCK.search(text):
+        return "hold", "the clock time is not in the new text"
+    if _HEDGE.search(text):
+        return "hold", "tentative wording"
+    try:
+        span = resolve_appointment(text, datetime.fromisoformat(sent_at), prior or [], [title])
+    except (TypeError, ValueError):
+        span = None
+    if span and abs(span[0] - start) > timedelta(minutes=30):
+        return "hold", "the time reads two ways"
+    try:
+        events = broker.person_calendar_events(
+            PERSON, (start - SAME_TIME).isoformat(), (start + SAME_TIME).isoformat())
+    except Exception as exc:
+        _count("imessage_calendar_auto_check_failed")
+        log.warning("imessage_watch: Spencer's calendar could not be checked (%s); the invite waits in Approvals",
+                    type(exc).__name__)
+        return "hold", "calendar could not be checked"
+    for ev in events:
+        if similar(title, str(ev.get("summary") or "")) >= 0.34:
+            return "drop", "already on the calendar"
+    for ev in events:
+        when = _event_start(ev)
+        if when and abs(when - start) <= timedelta(minutes=5):
+            return "hold", "something else is on the calendar then"
+    return "add", ""
+
+
 def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]], text: str = "",
-              filed: Optional[List[Dict[str, str]]] = None) -> str:
+              filed: Optional[List[Dict[str, str]]] = None, from_me: bool = False,
+              sent_at: str = "", prior: Optional[List[tuple]] = None) -> str:
     if not cal:
         return ""
     start = _when(str(cal.get("start") or ""))
@@ -444,6 +515,14 @@ def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]], text: str = "
         _count("imessage_calendar_duplicate_skipped")
         log.info("imessage_watch: that appointment is already filed; not filed again")
         return "duplicate"
+    verdict, reason = ("hold", "")
+    auto = auto_add_on()
+    if auto:
+        verdict, reason = auto_verdict(title, start, text, from_me, sent_at, prior)
+        if verdict == "drop":
+            _count("imessage_calendar_auto_dropped")
+            log.info("imessage_watch: left a calendar hold off (%s)", reason)
+            return "duplicate" if reason == "already on the calendar" else ""
     end = _when(str(cal.get("end") or ""))
     if not end:
         end = (datetime.fromisoformat(start) + timedelta(hours=1)).isoformat()
@@ -465,6 +544,27 @@ def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]], text: str = "
         conn.execute("INSERT INTO filed_events (guid, chat, title, start, created_at) VALUES (?,?,?,?,?)",
                      (guid, chat, title, start, datetime.now(timezone.utc).isoformat()))
         conn.commit()
+        if status == 200 or not auto:
+            return "calendar"
+        if verdict != "add" or not content.get("approval_id"):
+            _count("imessage_calendar_auto_held")
+            log.info("imessage_watch: invite left in Approvals (%s)", reason or "no approval to answer")
+            return "calendar"
+        from . import approvals
+        try:
+            out = approvals.auto_approve_calendar(str(content["approval_id"]))
+        except Exception as exc:
+            _count("imessage_calendar_auto_failed")
+            log.error("imessage_watch: invite could not be added automatically (%s); it waits in Approvals",
+                      type(exc).__name__)
+            return "calendar"
+        if out.get("state") == "executed":
+            _count("imessage_calendar_auto_added")
+            log.info("imessage_watch: invite went straight onto Spencer's calendar")
+            return "calendar added"
+        _count("imessage_calendar_auto_failed")
+        log.error("imessage_watch: invite was approved automatically but not created (%s)",
+                  out.get("reason") or out.get("state"))
         return "calendar"
     log.error("imessage_watch: calendar was not filed (%s)", content.get("error") or status)
     return ""
@@ -505,7 +605,7 @@ def _handle(row: sqlite3.Row) -> None:
         _mark(guid, "failed", note="could not read the commitment")
         return
     plan = _complete_plan(plan, text, sent_at, prior)
-    cal = _calendar(guid, chat, plan["calendar"], text, filed)
+    cal = _calendar(guid, chat, plan["calendar"], text, filed, from_me, sent_at, prior)
     kept = _keep_tasks(plan["tasks"], text, from_me, plan["calendar"])
     task_ids = _add_tasks(guid, chat, kept, recent)
     note = []
@@ -513,10 +613,12 @@ def _handle(row: sqlite3.Row) -> None:
         note.append(f"{len(task_ids)} task(s)")
     if cal == "calendar":
         note.append("calendar")
+    elif cal == "calendar added":
+        note.append("added to calendar")
     elif cal == "duplicate":
         note.append("calendar already filed")
     _mark(guid, "handled", task_ids=",".join(task_ids), note=", ".join(note) or "nothing to file")
-    if task_ids or cal == "calendar":
+    if task_ids or cal in ("calendar", "calendar added"):
         log.info("imessage_watch: filed %s from a text in %s", ", ".join(note), chat[:80] or "a chat")
 
 

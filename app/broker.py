@@ -40,7 +40,7 @@ import os
 import re
 import sys
 from email import message_from_bytes
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -830,6 +830,18 @@ def _execute(api, version, method, params, klass, person: Optional[str] = None):
     _bump(f"broker_google_{klass}")
     log.info("broker: google %s.%s ok (%s)", api, method, klass)
     return {"result": result}
+
+
+def person_calendar_events(person: str, time_min: str, time_max: str) -> List[Dict[str, Any]]:
+    """Events on that person's own primary calendar in a window. Raises when the
+    calendar cannot be read, so a caller never mistakes a failed read for an
+    empty day."""
+    out = _execute("calendar", "v3", "events.list",
+                   {"calendarId": "primary", "timeMin": time_min, "timeMax": time_max,
+                    "singleEvents": True, "maxResults": 50}, READ, person=person)
+    if not isinstance(out, dict):
+        raise RuntimeError(f"calendar read failed (HTTP {getattr(out, 'status_code', '?')})")
+    return list((out.get("result") or {}).get("items") or [])
 
 
 # ── outbound messages with no app-side transport ─────────────────────────────

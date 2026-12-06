@@ -454,6 +454,21 @@ def text_followup(manifest: dict) -> dict:
             "older_than_hours": hours, "lookback_days": days}
 
 
+def calendar_auto_add(manifest: dict) -> dict:
+    """`calendar_auto_add: {enabled}`: an invite read from the owner's texts
+    that passes every check and starts in the future goes straight onto their
+    own calendar instead of waiting in Approvals. Off unless enabled: true."""
+    v = manifest.get("calendar_auto_add") or {}
+    if not isinstance(v, dict):
+        die("calendar_auto_add must be a mapping")
+    unknown = set(v) - {"enabled"}
+    if unknown:
+        die(f"calendar_auto_add has unknown keys: {sorted(unknown)}")
+    if "enabled" in v and not isinstance(v["enabled"], bool):
+        die("calendar_auto_add.enabled must be true or false")
+    return {"enabled": v.get("enabled") is True}
+
+
 def lead_followup(manifest: dict) -> dict:
     """`lead_followup: {enabled, time_local, suggest}`: each agent with leads
     due gets one morning email from their own Gmail to themselves, with a
@@ -1082,6 +1097,7 @@ def build_client_config(manifest: dict, paths: dict, shipped: List[str], loadout
             "imessage": {"history_days": imessage_history_days(manifest)},
             "channels": {"categories": channel_categories(manifest)},
             "text_followup": text_followup(manifest),
+            "calendar_auto_add": calendar_auto_add(manifest),
             "lead_followup": lead_followup(manifest),
             "lead_cadence": lead_cadence(manifest),
             "browser": {"mode": browser_mode(manifest)},
