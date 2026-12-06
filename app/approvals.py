@@ -211,6 +211,33 @@ def decide(request_id: str, decision: str, decided_by: str, scope: str = sentine
     return get(request_id) or {}
 
 
+AUTO_CALENDAR_BY = "jarvis:calendar_auto_add"
+
+
+def auto_approve_calendar(request_id: str, via: str = "calendar_auto_add") -> Dict[str, Any]:
+    """Approve one held event on a person's own calendar under the tenant's
+    calendar_auto_add setting, then run it; returns the execution. Only a
+    pending broker `calendar events.insert` with a person is accepted
+    (ValueError otherwise). Unlike decide(), this touches no other row: it does
+    not expire due requests."""
+    row = store.get_approval(request_id)
+    if row is None:
+        raise LookupError(request_id)
+    a = row["action_json"] or {}
+    if not (row["origin"] == "broker" and row["kind"] == KIND_ACTION and a.get("type") == "google"
+            and a.get("api") == "calendar" and a.get("method") == "events.insert" and a.get("person")):
+        raise ValueError("only an event on a person's own calendar can be added automatically")
+    if row["status"] != PENDING:
+        raise ValueError(f"already {row['status']}")
+    record: Dict[str, Any] = {"scope": sentinel.SCOPE_ONCE, "via": via}
+    if not store.resolve_approval(request_id, APPROVED, AUTO_CALENDAR_BY, record):
+        raise ValueError("already decided")
+    from . import broker  # noqa: PLC0415
+    execution = broker.execute_approved(row, sentinel.SCOPE_ONCE, AUTO_CALENDAR_BY)
+    store.annotate_approval(request_id, {"execution": execution})
+    return execution
+
+
 # ── approved send_email (producer filings) ───────────────────────────────────
 SEND_FIELDS = ("to", "subject")
 
