@@ -1596,6 +1596,7 @@ def signin_lines(manifest: dict) -> str:
     if operator == "host":
         lines.append("Environment=APP_OPERATOR_ACCESS=host")
     lines.extend(apple_signin_lines(manifest))
+    lines.extend(push_lines(manifest))
     return "\n".join(lines)
 
 
@@ -1630,6 +1631,32 @@ def apple_signin_lines(manifest: dict) -> List[str]:
         die("apple_signin.key_file must be an absolute path to the .p8 on the host")
     return lines + [f"Environment=APP_APPLE_TEAM_ID={team}", f"Environment=APP_APPLE_KEY_ID={key}",
                     f"Environment=APP_APPLE_KEY_FILE={key_file}"]
+
+
+def push_lines(manifest: dict) -> List[str]:
+    """`push:` (absent = off) lets the server send notifications to the phone
+    app through APNs (app/push.py). `topic` is the app's bundle ID; `team_id`,
+    `key_id` and `key_file` name an APNs auth key (a key with Apple Push
+    Notifications service enabled). All four or none. The key file is a
+    secret a person puts on the host, never in a manifest or this repository."""
+    cfg = manifest.get("push")
+    if cfg in (None, {}, ""):
+        log("push: not configured; phone notifications are off (counted at runtime)")
+        return []
+    if not isinstance(cfg, dict):
+        die("push must be a mapping with topic, team_id, key_id and key_file")
+    topic, team, key, key_file = (str(cfg.get(k) or "").strip() for k in ("topic", "team_id", "key_id", "key_file"))
+    if not (topic and team and key and key_file):
+        die("push: topic, team_id, key_id and key_file go together (all four, or none)")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{2,154}", topic):
+        die(f"push.topic: {topic!r} is not a bundle ID")
+    for label, value in (("team_id", team), ("key_id", key)):
+        if not re.fullmatch(r"[A-Z0-9]{10}", value):
+            die(f"push.{label} must be Apple's 10-character id")
+    if not re.fullmatch(r"/[A-Za-z0-9._/-]+\.p8", key_file):
+        die("push.key_file must be an absolute path to the .p8 on the host")
+    return [f"Environment=APP_APNS_TOPIC={topic}", f"Environment=APP_APNS_TEAM_ID={team}",
+            f"Environment=APP_APNS_KEY_ID={key}", f"Environment=APP_APNS_KEY_FILE={key_file}"]
 
 
 def validate_manifest(manifest: dict) -> tuple:

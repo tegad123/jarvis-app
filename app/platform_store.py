@@ -191,6 +191,9 @@ def create_approval(*, origin: str, user_id: str, kind: str, skill: str, summary
                    "run_id": run_id, "session_id": session_id, "task_id": task_id,
                    "source_kind": source_kind, "source_id": source_id, "reason": reason},
                   {"origin": origin, "kind": kind})
+    if status == "pending" and origin not in ("seed", "import"):
+        from . import push  # noqa: PLC0415
+        push.approval_waiting(aid, user_id, action)
     return aid
 
 

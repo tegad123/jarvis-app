@@ -930,6 +930,18 @@ public final class JarvisClient {
         return try APIDecoding.decode(ChannelSettings.self, from: data)
     }
 
+    /// Tells the server where to send this phone's notifications
+    /// (app/push.py). Only a phone session can; the server ties the token to
+    /// this device, and signing out drops it there.
+    public func registerPushToken(_ token: Data, environment: PushEnvironment) async throws {
+        let body = try Self.json(["token": PushToken.hex(token), "environment": environment.rawValue])
+        _ = try await send(method: "PUT", path: "/api/push/token", body: body)
+    }
+
+    public func unregisterPushToken() async throws {
+        _ = try await send(method: "DELETE", path: "/api/push/token")
+    }
+
     /// A page of the web app the phone hands to the browser, such as the
     /// Google connect flow. Nil for anything that is not a plain path.
     public func webURL(_ path: String) -> URL? {

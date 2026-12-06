@@ -251,6 +251,8 @@ def revoke_person(person_key: str, by: str) -> int:
     )
     conn.execute("DELETE FROM app_handoffs WHERE person_key = ?", (person_key,))
     conn.commit()
+    from . import push  # noqa: PLC0415
+    push.forget_person(person_key)
     if cur.rowcount:
         _bump("app_devices_revoked_for_erasure")
         log.warning("devices: revoked %s phone(s) for %s", cur.rowcount, person_key)
@@ -263,6 +265,8 @@ def revoke(device_id: str, by: str) -> bool:
     cur = conn.execute("UPDATE app_devices SET revoked_at = ?, revoked_by = ? "
                        "WHERE device_id = ? AND revoked_at IS NULL", (_now().isoformat(), by, device_id))
     conn.commit()
+    from . import push  # noqa: PLC0415
+    push.unregister(device_id)
     if cur.rowcount != 1:
         return False
     _bump("app_device_signed_out")
