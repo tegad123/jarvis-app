@@ -206,6 +206,15 @@ def expire_due(now: datetime) -> int:
     return len(rows)
 
 
+def recent_skill_approvals(skills: List[str], since: datetime) -> List[Dict[str, Any]]:
+    """Approvals these skills filed since `since`, any status. Read only: it
+    does not expire anything, unlike the Approvals screen's query."""
+    with platform_db.connect() as c:
+        return c.execute("SELECT status, skill, created_at, action_json FROM approvals "
+                         "WHERE skill = ANY(%s) AND created_at >= %s ORDER BY created_at DESC",
+                         (list(skills), since)).fetchall()
+
+
 def list_approvals() -> List[Dict[str, Any]]:
     with platform_db.connect() as c:
         return c.execute("SELECT * FROM approvals ORDER BY created_at DESC").fetchall()

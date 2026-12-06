@@ -1,8 +1,15 @@
-"""Turn Spencer's new texts into tasks, the way new email does.
+"""Turn Spencer's new texts into tasks and calendar holds, the way new email does.
 
-Only a text he sends, in which he commits to do something, becomes a task on
-his list. A text that names a meeting and a clock time is filed on his
-calendar and waits in Approvals. Nothing is sent back into the thread.
+Something he has to do at a set day and clock time goes on his calendar (it
+waits in Approvals). Something he has to do with no set time goes on his task
+list. Codes, machine texts, chit-chat, and things done within the next hour or
+two ("call you back in 5", "on my way") are dropped. Nothing is sent back into
+the thread.
+
+A calendar hold needs the model to have found an appointment AND the new text
+to carry a time, a day, or a confirmation; an old time earlier in the thread
+does not make a new hold. An item already on the list, or an appointment
+already filed for about the same time, is not filed again.
 
 The first run records whatever is already synced and leaves it alone.
 """
@@ -28,25 +35,62 @@ TICK_SECONDS = 45
 FIRST_TICK_SECONDS = 25
 PERSON = "owner"
 _TAPBACK = re.compile(r"^(Liked|Loved|Disliked|Laughed at|Emphasized|Questioned) ", re.I)
-_TIME_HINT = re.compile(r"\b(\d{1,2}(:\d{2})?\s*(am|pm)?|noon|midnight|meet|meeting|call|o'clock)\b", re.I)
+_CLOCK = re.compile(
+    r"\b(\d{1,2}:\d{2}\s*([ap]\.?m\.?)?|\d{1,2}\s*[ap]\.?m\b\.?|noon|midnight|o'clock)", re.I)
+_DAY = re.compile(
+    r"\b(today|tonight|tomorrow|tmrw?|mon(day)?|tues?(day)?|wed(nesday)?|thu(rs?)?(day)?|"
+    r"fri(day)?|sat(urday)?|sun(day)?|next week|this week|\d{1,2}/\d{1,2})\b", re.I)
+_CONFIRM = re.compile(
+    r"\b(see you|works|confirm(ed)?|booked|scheduled|i'?ll be there|we'?re on|sounds good|"
+    r"perfect|yes|yep|deal|locked in)\b", re.I)
+# Another person's text is read only when it asks Spencer for something or
+# names an appointment or a real clock time. "Ok" and "lol" are not read.
+_ASK = re.compile(
+    r"\b(can you|could you|would you|will you|please|pls|need you to|remind(er)?|don'?t forget|"
+    r"make sure|to-?do|list items|send (me|over|it|the)|sign|approve|call me|meet(ing)?|"
+    r"appointment|inspection|showing|closing|walk-?through)\b", re.I)
+# Spencer saying he is doing it right now: done before a list could help.
+_RIGHT_NOW = re.compile(
+    r"\b(call(ing)? (you|u) (back|right back|in a (sec|bit|min(ute)?)|soon|now)|call you back|"
+    r"about to call|calling (you|him|her|them|now)|i'?m calling|in (a )?(\d+|few|couple( of)?) ?"
+    r"(min|mins|minutes)\b|give me \d+|otw|omw|on my way|on the way|pulling up|heading (out|over|there|to)|"
+    r"be there in|leaving (now|soon)|getting in (the )?car|going in|order a car now)", re.I)
+_RIGHT_NOW_TASK = re.compile(
+    r"^(call|text|message|head|go|drive|meet|join|pass by|come by|vacate|order|leave|pick up)\b", re.I)
+_ONLY_LINK = re.compile(r"^\s*(https?://\S+\s*)+$")
+_SMALL_HOURS_OK = re.compile(r"\b\d{1,2}(:\d{2})?\s*a\.?m\b|midnight", re.I)
+_STOP = frozenset(
+    "a an the to and of for with on at in my me i is be will about re get it this that from by "
+    "up out his her their our your spencer".split())
+TASK_WINDOW = timedelta(days=7)
+CALENDAR_WINDOW = timedelta(days=14)
+SAME_TIME = timedelta(minutes=60)
+FURTHEST = timedelta(days=90)
 _PROMPT = (
     "You read one new text message from Spencer's phone. Spencer is the person marked me. "
     "Reply with JSON only, no markdown. "
     'Shape: {"tasks":[{"title":"","deadline":""}],"calendar":null}. '
-    "tasks are things Spencer just said he will do. "
-    "A short agreement such as sounds good, ok, thank you, or just sent counts only when the "
-    "recent messages asked for something specific, and then the task is that thing. "
-    "If he did not commit to anything, tasks is empty. Do not turn other people's requests "
-    "into tasks unless his new message agrees to do them. deadline is YYYY-MM-DD or empty. "
-    "calendar is an object with title, start, end, and attendees only when a meeting is "
-    "confirmed or asked for AND a clock time is given AND a day can be told. "
+    "Most texts need nothing: greetings, thanks, banter, social chat, codes, ads, delivery and "
+    "bank notices, and anything Spencer is doing right now or within the next hour or two "
+    "(call you back, on my way, give me 5, heading out). For those return no tasks and no calendar. "
+    "calendar is for an appointment Spencer himself will attend at a specific day AND clock time: "
+    "a meeting, call, showing, inspection, closing, walk-through, or similar. The new message must "
+    "set, confirm, or accept that time; a time that only appears in older messages is not a new "
+    "appointment. calendar is an object with title, start, end, and attendees. "
     "Resolve today, tonight, tomorrow, tomorrow night, a weekday, or 'next <weekday>' "
     "against the timestamp of the message that says them (shown with each message). "
     "A clock time in the new message combines with a day stated in a recent message. "
     "start and end are ISO 8601 datetimes with the America/Chicago offset. "
     "end is one hour after start unless the messages say otherwise. "
     "attendees are email addresses actually written in the messages. "
-    "If the time or the day is missing, calendar is null. Do not invent a time or a date."
+    "If the time or the day is missing, calendar is null. Do not invent a time or a date. "
+    "tasks are concrete things Spencer has to do later with no set clock time: what he says he "
+    "will do or needs to do, or a specific request addressed to him that he has to act on. "
+    "A short agreement such as ok or yes counts only when the recent messages asked him for "
+    "something specific, and then the task is that thing. Anything that went in calendar is "
+    "not also a task. Do not repeat anything listed under Already filed. "
+    "A title is a short imperative with the names, addresses, or documents it is about. "
+    "deadline is YYYY-MM-DD when a date is stated, else empty."
 )
 
 
@@ -61,8 +105,17 @@ def _ledger() -> sqlite3.Connection:
             guid TEXT PRIMARY KEY, status TEXT NOT NULL, task_ids TEXT, note TEXT, created_at TEXT NOT NULL)"""
     )
     conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS filed_events (
+            guid TEXT NOT NULL, chat TEXT, title TEXT, start TEXT NOT NULL, created_at TEXT NOT NULL)"""
+    )
     conn.commit()
     return conn
+
+
+def _count(name: str) -> None:
+    from . import threads
+    threads.bump_counter(name)
 
 
 def _seen(guid: str) -> bool:
@@ -157,38 +210,155 @@ def _prior(chat: str, sent_at: str) -> List[tuple]:
     return out
 
 
+def _tokens(title: str) -> set:
+    return {w for w in re.findall(r"[a-z0-9']+", (title or "").lower()) if w not in _STOP}
+
+
+def similar(a: str, b: str) -> float:
+    """Word overlap of two titles, 0..1. A short title wholly inside a longer
+    one counts as the same item."""
+    x, y = _tokens(a), _tokens(b)
+    if not x or not y:
+        return 0.0
+    small, big = (x, y) if len(x) <= len(y) else (y, x)
+    if len(small) >= 3 and small <= big:
+        return 1.0
+    return len(x & y) / len(x | y)
+
+
+def _anchored(text: str) -> bool:
+    """The new text itself sets or accepts a time."""
+    return bool(_CLOCK.search(text) or _DAY.search(text) or _CONFIRM.search(text))
+
+
 def _complete_plan(plan: Dict[str, Any], text: str, sent_at: str, prior: List[tuple]) -> Dict[str, Any]:
-    """Fill a real start time when the day and the clock are both stated."""
+    """Keep a calendar hold only when the model found an appointment (or an
+    item to do) and the new text carries its time; fill the start from the
+    thread when the day was said earlier. A time that only appears in older
+    messages never makes a hold on its own."""
+    existing = plan.get("calendar") if isinstance(plan.get("calendar"), dict) else None
+    titles = [task["title"] for task in plan.get("tasks") or []]
+    if existing is None:
+        if not (titles and _CLOCK.search(text)):
+            plan["calendar"] = None
+            return plan
+        existing = {"title": titles[0], "start": "", "end": "", "attendees": []}
+        plan["calendar"] = existing
+    if not _anchored(text):
+        _count("imessage_calendar_unanchored_dropped")
+        log.info("imessage_watch: left a calendar hold off; the new text sets no time")
+        plan["calendar"] = None
+        return plan
     try:
         moment = datetime.fromisoformat(sent_at)
     except ValueError:
-        return plan
-    titles = [task["title"] for task in plan.get("tasks") or []]
-    existing = plan.get("calendar") if isinstance(plan.get("calendar"), dict) else None
-    if not (existing and _when(str(existing.get("start") or ""))):
-        span = resolve_appointment(text, moment, prior, titles)
-        if span:
-            start, end = span
-            title = titles[0] if titles else "Appointment"
-            plan["calendar"] = {
-                "title": title[:200],
-                "start": start.isoformat(),
-                "end": end.isoformat(),
-                "attendees": (existing or {}).get("attendees") or [],
-            }
-            existing = plan["calendar"]
-    start_iso = _when(str((existing or {}).get("start") or ""))
+        moment = None
+    if not _when(str(existing.get("start") or "")):
+        names = [str(existing.get("title") or "")] + titles
+        span = resolve_appointment(text, moment, prior, names) if moment else None
+        if not span:
+            plan["calendar"] = None
+            return plan
+        existing["start"], existing["end"] = span[0].isoformat(), span[1].isoformat()
+    start_iso = _when(str(existing.get("start") or ""))
+    if start_iso and not _when(str(existing.get("end") or "")):
+        existing["end"] = (datetime.fromisoformat(start_iso) + timedelta(hours=1)).isoformat()
+    existing["title"] = str(existing.get("title") or "Appointment")[:200]
     if start_iso:
         day = as_chicago(datetime.fromisoformat(start_iso)).date().isoformat()
         for task in plan.get("tasks") or []:
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", task.get("deadline") or ""):
                 task["deadline"] = day
-        if existing and not _when(str(existing.get("end") or "")):
-            existing["end"] = (datetime.fromisoformat(start_iso) + timedelta(hours=1)).isoformat()
     return plan
 
 
-def _extract(chat: str, new_text: str, prior: str, from_me: bool, sent_at: str = "") -> Dict[str, Any]:
+def _sane_start(start_iso: str, text: str, now: Optional[datetime] = None) -> str:
+    """Why this start cannot be right, or "" when it can."""
+    now = now or datetime.now(timezone.utc)
+    start = datetime.fromisoformat(start_iso)
+    if start < now - timedelta(minutes=5):
+        return "past"
+    if start > now + FURTHEST:
+        return "too far out"
+    if as_chicago(start).hour < 6 and not _SMALL_HOURS_OK.search(text):
+        return "small hours"
+    return ""
+
+
+def _keep_tasks(tasks: List[Dict[str, str]], text: str, from_me: bool,
+                cal: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+    out = []
+    for task in tasks:
+        title = task["title"]
+        if cal and (similar(title, str(cal.get("title") or "")) >= 0.5 or _CLOCK.search(title)):
+            _count("imessage_task_folded_into_calendar")
+            continue
+        if from_me and _RIGHT_NOW.search(text) and _RIGHT_NOW_TASK.match(title):
+            _count("imessage_task_right_now_dropped")
+            log.info("imessage_watch: left a right-now item off the list")
+            continue
+        out.append(task)
+    return out
+
+
+def _recent_task_titles(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    now = now or datetime.now(timezone.utc)
+    since = (now - TASK_WINDOW).isoformat()
+    return [t for t in tasks_store.created_since(since) if (t.get("assignee") or "") == PERSON]
+
+
+def _duplicate_task(title: str, recent: List[Dict[str, Any]]) -> bool:
+    return any(similar(title, str(t.get("title") or "")) >= 0.6 for t in recent)
+
+
+def _filed_calendar(now: Optional[datetime] = None) -> List[Dict[str, str]]:
+    """Calendar holds from texts and mail in the window: the watcher's own
+    ledger plus the Approvals queue, which also holds ones filed before the
+    ledger existed."""
+    now = now or datetime.now(timezone.utc)
+    since = now - CALENDAR_WINDOW
+    out = [{"chat": r["chat"] or "", "title": r["title"] or "", "start": r["start"]}
+           for r in _ledger().execute(
+               "SELECT chat, title, start FROM filed_events WHERE created_at >= ?", (since.isoformat(),))]
+    try:
+        from . import platform_store
+        rows = platform_store.recent_skill_approvals(["imessage", "inbox"], since)
+    except Exception as exc:
+        _count("imessage_calendar_dedupe_unavailable")
+        log.warning("imessage_watch: Approvals could not be read for duplicates (%s); "
+                    "checking this watcher's own ledger only", type(exc).__name__)
+        return out
+    for row in rows:
+        action = row.get("action_json") or {}
+        if isinstance(action, str):
+            try:
+                import json
+                action = json.loads(action)
+            except ValueError:
+                continue
+        body = ((action.get("params") or {}).get("body") or {}) if isinstance(action, dict) else {}
+        start = ((body.get("start") or {}).get("dateTime")) or ""
+        if not start:
+            continue
+        desc = str(body.get("description") or "")
+        out.append({"chat": desc.split("chat:", 1)[1].strip() if "chat:" in desc else "",
+                    "title": str(body.get("summary") or ""), "start": start})
+    return out
+
+
+def _duplicate_calendar(chat: str, title: str, start_iso: str, filed: List[Dict[str, str]]) -> bool:
+    start = datetime.fromisoformat(start_iso)
+    for item in filed:
+        when = _when(item.get("start") or "")
+        if not when or abs(datetime.fromisoformat(when) - start) > SAME_TIME:
+            continue
+        if (chat and item.get("chat") == chat) or similar(title, item.get("title") or "") >= 0.34:
+            return True
+    return False
+
+
+def _extract(chat: str, new_text: str, prior: str, from_me: bool, sent_at: str = "",
+             already: str = "") -> Dict[str, Any]:
     key = os.environ.get("API_SERVER_KEY", "")
     if not key:
         raise RuntimeError("no model key")
@@ -204,6 +374,7 @@ def _extract(chat: str, new_text: str, prior: str, from_me: bool, sent_at: str =
         "system": _PROMPT,
         "messages": [{"role": "user", "content":
                       f"Chat: {chat}\nNew message local time: {when}\n\n"
+                      f"Already filed:\n{already[:2000] or '(nothing)'}\n\n"
                       f"Recent messages:\n{prior[:6000]}\n\nNew message from {who}:\n{new_text[:2000]}"}],
     }
     resp = httpx.post(
@@ -215,15 +386,29 @@ def _extract(chat: str, new_text: str, prior: str, from_me: bool, sent_at: str =
     resp.raise_for_status()
     data = resp.json()
     parts = [b.get("text") or "" for b in data.get("content") or [] if isinstance(b, dict)]
-    plan = parse_plan("".join(parts))
-    if not from_me:
-        plan["tasks"] = []
-    return plan
+    return parse_plan("".join(parts))
 
 
-def _add_tasks(guid: str, chat: str, tasks: List[Dict[str, str]]) -> List[str]:
+def _already(chat: str, recent: List[Dict[str, Any]], filed: List[Dict[str, str]]) -> str:
+    """What is already on the list from this chat, for the model to not repeat."""
+    lines = [f"- task: {t.get('title')}" for t in recent if chat and (t.get("detail") or "").endswith(chat)]
+    for item in filed:
+        if chat and item.get("chat") == chat:
+            when = _when(item.get("start") or "")
+            label = local_label(datetime.fromisoformat(when)) if when else ""
+            lines.append(f"- calendar: {item.get('title')} ({label})")
+    return "\n".join(lines[-20:])
+
+
+def _add_tasks(guid: str, chat: str, tasks: List[Dict[str, str]],
+               recent: Optional[List[Dict[str, Any]]] = None) -> List[str]:
     ids = []
+    recent = list(recent or [])
     for i, task in enumerate(tasks):
+        if _duplicate_task(task["title"], recent):
+            _count("imessage_task_duplicate_skipped")
+            log.info("imessage_watch: an item from a text is already on the list; not filed again")
+            continue
         deadline = task["deadline"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", task["deadline"]) else None
         try:
             row = tasks_store.create(
@@ -238,19 +423,30 @@ def _add_tasks(guid: str, chat: str, tasks: List[Dict[str, str]]) -> List[str]:
             log.error("imessage_watch: task was not filed (%s)", type(exc).__name__)
             continue
         ids.append(row["task_id"])
+        recent.append({"title": task["title"], "detail": f"From Spencer's texts, chat: {chat}"})
     return ids
 
 
-def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]]) -> str:
+def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]], text: str = "",
+              filed: Optional[List[Dict[str, str]]] = None) -> str:
     if not cal:
         return ""
     start = _when(str(cal.get("start") or ""))
     if not start:
         return ""
+    why = _sane_start(start, text)
+    if why:
+        _count("imessage_calendar_implausible_dropped")
+        log.info("imessage_watch: left a calendar hold off (%s)", why)
+        return ""
+    title = str(cal.get("title") or "Meeting")[:200]
+    if _duplicate_calendar(chat, title, start, filed if filed is not None else _filed_calendar()):
+        _count("imessage_calendar_duplicate_skipped")
+        log.info("imessage_watch: that appointment is already filed; not filed again")
+        return "duplicate"
     end = _when(str(cal.get("end") or ""))
     if not end:
         end = (datetime.fromisoformat(start) + timedelta(hours=1)).isoformat()
-    title = str(cal.get("title") or "Meeting")[:200]
     body = {
         "summary": title,
         "description": f"From Spencer's texts, chat: {chat}"[:2000],
@@ -265,6 +461,10 @@ def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]]) -> str:
     )
     if status == 200 or content.get("error") == "approval_required":
         log.info("imessage_watch: calendar invite for a text is %s", "on the calendar" if status == 200 else "waiting in Approvals")
+        conn = _ledger()
+        conn.execute("INSERT INTO filed_events (guid, chat, title, start, created_at) VALUES (?,?,?,?,?)",
+                     (guid, chat, title, start, datetime.now(timezone.utc).isoformat()))
+        conn.commit()
         return "calendar"
     log.error("imessage_watch: calendar was not filed (%s)", content.get("error") or status)
     return ""
@@ -281,34 +481,42 @@ def _handle(row: sqlite3.Row) -> None:
     if not text or _TAPBACK.match(text):
         _mark(guid, "skipped", note="not a commitment")
         return
+    from . import text_followup
     from_me = bool(row["is_from_me"])
-    if not from_me:
-        from . import text_followup
-        if text_followup.is_automated(str(row["sender"] or ""), text, str(row["chat"] or "")):
-            _mark(guid, "skipped", note="automated text")
-            return
-    if not from_me and not _TIME_HINT.search(text):
+    if text_followup.is_code(text) or (
+            not from_me and text_followup.is_automated(str(row["sender"] or ""), text, str(row["chat"] or ""))):
+        _mark(guid, "skipped", note="automated text")
+        return
+    if _ONLY_LINK.match(text) or not re.sub(r"[\uFFFC\s]", "", text):
+        _mark(guid, "skipped", note="not a commitment")
+        return
+    if not from_me and not (_ASK.search(text) or _CLOCK.search(text)):
         _mark(guid, "skipped", note="not from Spencer")
         return
     chat = str(row["chat"] or "")
     sent_at = str(row["sent_at"] or "")
     prior = _prior(chat, sent_at)
+    recent = _recent_task_titles()
+    filed = _filed_calendar()
     try:
-        plan = _extract(chat, text, _context(chat, sent_at), from_me, sent_at)
+        plan = _extract(chat, text, _context(chat, sent_at), from_me, sent_at, _already(chat, recent, filed))
     except Exception as exc:
         log.error("imessage_watch: could not read what the text committed to (%s)", type(exc).__name__)
         _mark(guid, "failed", note="could not read the commitment")
         return
     plan = _complete_plan(plan, text, sent_at, prior)
-    task_ids = _add_tasks(guid, chat, plan["tasks"]) if from_me else []
-    cal = _calendar(guid, chat, plan["calendar"])
+    cal = _calendar(guid, chat, plan["calendar"], text, filed)
+    kept = _keep_tasks(plan["tasks"], text, from_me, plan["calendar"])
+    task_ids = _add_tasks(guid, chat, kept, recent)
     note = []
     if task_ids:
         note.append(f"{len(task_ids)} task(s)")
-    if cal:
+    if cal == "calendar":
         note.append("calendar")
+    elif cal == "duplicate":
+        note.append("calendar already filed")
     _mark(guid, "handled", task_ids=",".join(task_ids), note=", ".join(note) or "nothing to file")
-    if task_ids or cal:
+    if task_ids or cal == "calendar":
         log.info("imessage_watch: filed %s from a text in %s", ", ".join(note), chat[:80] or "a chat")
 
 
