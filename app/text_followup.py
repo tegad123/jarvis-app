@@ -102,7 +102,8 @@ def label(dt: datetime) -> str:
 _HARD_AUTO = re.compile(
     r"(verification code|security code|one[- ]time (code|pin|passcode)|"
     r"your (pin|code) is|code is\s*:?\s*\d{4,}|do not share this|"
-    r"payment code|provide this pin|pick-?up w/?code)",
+    r"payment code|provide this pin|pick-?up w/?code|use code\s*\d{4,}|sign[- ]in code|"
+    r"\b\d{4,8} is your\b|\bOTP\b)",
     re.I,
 )
 # Machine copy that is safe to drop from a number or a place-named contact
@@ -232,6 +233,11 @@ def _is_pitch(text: str) -> bool:
     if _WEAK_PITCH.search(text or "") and not _PERSONAL_MATTER.search(text or ""):
         return True
     return False
+
+
+def is_code(text: str) -> bool:
+    """A verification code or bank warning, even one Spencer forwarded himself."""
+    return bool(_HARD_AUTO.search(text or ""))
 
 
 def is_automated(sender: str, text: str, chat: str = "") -> bool:
