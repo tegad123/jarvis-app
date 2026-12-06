@@ -5,6 +5,8 @@ whose newest message is from someone else, older than `older_than_hours` and
 newer than `lookback_days`. At each of `times_local` (the tenant's timezone)
 the person gets one email from their own Gmail to themselves: that list, or
 "you're all caught up". broker.send_to_self is the only way it sends.
+Machine notices and cold sales pitches are left off. A real person's text
+stays, including a short "Ok" / "Thanks" / "Got it" and a photo with no caption.
 
 app.text_followup in tenant config: {enabled, times_local, older_than_hours,
 lookback_days}. Off unless enabled.
@@ -95,49 +97,231 @@ def label(dt: datetime) -> str:
 
 # ── what is waiting ──────────────────────────────────────────────────────────
 
-# A machine text. Hard patterns are codes and bank warnings, whoever the sender
-# claims to be. Soft patterns are delivery, ratings, and blasts, and those only
-# count when the sender is a number or a short code rather than a person.
+# Codes and bank warnings, whoever the sender claims to be. A saved person
+# still gets these left off: they are the bank, not a reply.
 _HARD_AUTO = re.compile(
     r"(verification code|security code|one[- ]time (code|pin|passcode)|"
     r"your (pin|code) is|code is\s*:?\s*\d{4,}|do not share this|"
-    r"payment code|provide this pin|pick-?up w/?code)",
+    r"payment code|provide this pin|pick-?up w/?code|use code\s*\d{4,}|sign[- ]in code|"
+    r"\b\d{4,8} is your\b|\bOTP\b)",
     re.I,
 )
-_SOFT_AUTO = re.compile(
-    r"(package ready|gopuff|luxer|driver is almost|your order|"
-    r"how would you rate|rate our|%\s*off|black friday|reply stop|unsubscribe|"
-    r"no code needed|election day|ballot box|bit\.ly/)",
+# Machine copy that is safe to drop from a number or a place-named contact
+# ("CAR- Hanover BLVD", OpenTable) and unsafe to drop from a saved person
+# ("your car will be ready" from Mike is a person; the same line from the
+# valet booth is not).
+_MACHINE_TEXT = re.compile(
+    r"^\s*booked\s*:|your (?:car|vehicle) will be ready",
     re.I,
 )
+# Cold pitches and blasts. Only an unsaved number is judged by these.
+# A saved person can talk about ARV or say "hop on a call" and stay listed.
+_STRONG_PITCH = re.compile(
+    r"off-?market[\s\S]{0,200}?(?:\bARV\b|want pics|asking \$)"
+    r"|\bARV\b|wholesal(?:e|er|ing)|we buy (?:houses|homes)"
+    r"|gutters?\s+(?:service|services|cleaning|installation|installs?|repair|guards?)"
+    r"|reply\s+stop\b|reply\s+yes\s+for\b|opt-?\s?out|\bunsubscribe\b|open enrollment"
+    r"|package ready|gopuff|luxer|driver is almost|your order"
+    r"|how would you rate|rate our|%\s*off|black friday"
+    r"|no code needed|election day|ballot box|bit\.ly/",
+    re.I,
+)
+# "Hop on a call" is how cold outreach opens, and also how a real inspector
+# or neighbor writes. The personal words keep the second kind.
+_WEAK_PITCH = re.compile(
+    r"\b(?:hop on a (?:quick )?call|jump on a (?:quick )?call)\b",
+    re.I,
+)
+_PERSONAL_MATTER = re.compile(
+    r"\b(?:inspections?|inspector|garage|birthday|rotary|neighbors?|neighbours?"
+    r"|lockbox|showing|closing|amendment|driveway)\b",
+    re.I,
+)
+# A whole message that is only a human acknowledgement, or only the
+# attachment placeholder iMessage inserts (U+FFFC).
+_ACK = re.compile(
+    r"(?i)(?:thank you|thanks|thx|ty|got it|gotcha|okay|ok+(?:[\s,]+thanks?)?)[.!~?,]*"
+)
+_GUID_CHAT = re.compile(r"^[0-9a-fA-F]{32}$")
+_STREET = re.compile(r"\b(?:BLVD|AVE|AVENUE|STREET|ROAD|DRIVE|LANE|PKWY|HWY|WAY)\b", re.I)
+_BOT_NAME = re.compile(r"\b(?:opentable|open table)\b", re.I)
+
+
+def _digit_len(value: str) -> int:
+    compact = re.sub(r"[\s()+.-]", "", value or "")
+    return len(compact) if compact.isdigit() else 0
 
 
 def _is_short_code(value: str) -> bool:
-    raw = re.sub(r"[\s()+-]", "", value or "")
-    return raw.isdigit() and 3 <= len(raw) <= 6
+    """3–6 digits: a carrier short code, not a person. 7–8 digits are not
+    included; an account notice from one of those is matched by its text."""
+    return 3 <= _digit_len(value) <= 6
 
 
-def _looks_like_person(value: str) -> bool:
+def _is_guid(value: str) -> bool:
+    return bool(_GUID_CHAT.fullmatch((value or "").strip()))
+
+
+def _is_human_keep(text: str) -> bool:
+    body = (text or "").strip()
+    if not body:
+        return False
+    if "\uFFFC" in body and re.sub("[\uFFFC\\s]", "", body) == "":
+        return True
+    return bool(_ACK.fullmatch(body))
+
+
+def _short_name(sender: str) -> str:
+    """'Henry (+15555550141)' is Henry. A bare number stays a number."""
+    sender = (sender or "").strip()
+    m = re.fullmatch(r"(.+?)\s*\(([^()]*)\)", sender)
+    if not m:
+        return sender
+    name, handle = m.group(1).strip(), m.group(2).strip()
+    if name and ("@" in handle or _digit_len(handle) >= 7):
+        return name
+    return sender
+
+
+def _saved_name(value: str) -> bool:
+    """A Contacts label, not a phone number, a short code, or a group id."""
     value = (value or "").strip()
-    if not value or _is_short_code(value):
+    if not value or _is_guid(value) or _is_short_code(value) or _digit_len(value) >= 7:
         return False
     if re.fullmatch(r"[+\d\s().-]+", value):
         return False
     return len(re.sub(r"[^A-Za-z]", "", value)) >= 2
 
 
+def _business_label(value: str) -> bool:
+    """A place or a bot saved in Contacts: 'CAR- Hanover BLVD', 'OpenTable'.
+    '11 Tiel Way' and 'Cartier' are not this. The name is not enough to drop
+    a text; it only stops the saved-person exemption."""
+    name = _short_name(value)
+    if re.match(r"(?i)^(?:car|valet|parking)\b", name):
+        return True
+    if _BOT_NAME.search(name):
+        return True
+    if _STREET.search(name):
+        letters = re.sub(r"[^A-Za-z]", "", name)
+        if len(letters) >= 4 and letters.isupper():
+            return True
+    return False
+
+
+def _person(value: str) -> bool:
+    return _saved_name(value) and not _business_label(value)
+
+
+def _account_sender(value: str) -> bool:
+    """7–8 digit sender. Long enough to be a person in some countries, so the
+    text has to read as a carrier notice before it is dropped. An 'Ok' from
+    one of these stays."""
+    return _digit_len(value) in (7, 8)
+
+
+def _account_notice(text: str) -> bool:
+    return bool(re.search(
+        r"(?:service|account|wireless).{0,60}(?:suspend|suspended|suspension|disconnected)"
+        r"|(?:payment|bill).{0,40}past due|will be suspended",
+        text or "", re.I | re.S))
+
+
+def _is_pitch(text: str) -> bool:
+    if _STRONG_PITCH.search(text or ""):
+        return True
+    if _WEAK_PITCH.search(text or "") and not _PERSONAL_MATTER.search(text or ""):
+        return True
+    return False
+
+
+def is_code(text: str) -> bool:
+    """A verification code or bank warning, even one Spencer forwarded himself."""
+    return bool(_HARD_AUTO.search(text or ""))
+
+
 def is_automated(sender: str, text: str, chat: str = "") -> bool:
-    """True for codes, delivery notices, and blasts. A named person stays."""
+    """True when this text is a machine notice or a cold pitch.
+
+    A saved person stays, unless the text is a code or a bank warning.
+    A place saved in Contacts ('CAR- Hanover BLVD') stays too, except the
+    valet and reservation lines those booths send. An unknown 10-digit
+    number is not spam by itself: an inspector, a neighbor, and a birthday
+    note stay. Short replies and attachment-only notes stay, including from
+    a number that is not a saved contact. A 3–6 digit short code does not.
+    """
     body = text or ""
+    who = sender or ""
+    where = chat or ""
+    short = _is_short_code(who) or _is_short_code(where)
+    if _is_human_keep(body) and not short:
+        return False
     if _HARD_AUTO.search(body):
         return True
-    who = sender or ""
-    named = _looks_like_person(who) or _looks_like_person(chat)
-    if named:
+    if _person(who) or (not who.strip() and _person(where)):
         return False
-    if _is_short_code(who) or _is_short_code(chat):
+    if _business_label(who) or (not who.strip() and _business_label(where)):
+        return bool(_MACHINE_TEXT.search(body))
+    if short:
         return True
-    return bool(_SOFT_AUTO.search(body))
+    if (_account_sender(who) or _account_sender(where)) and _account_notice(body):
+        return True
+    return bool(_MACHINE_TEXT.search(body) or _is_pitch(body))
+
+
+def _format_participants(names: List[str]) -> str:
+    if not names:
+        return "Group chat"
+    shown = names[:4]
+    title = ", ".join(shown)
+    extra = len(names) - len(shown)
+    if extra:
+        title += f" +{extra}"
+    return title
+
+
+def _participant_titles(person: str, guids: List[str]) -> Dict[str, str]:
+    """Names of people who have texted in each unnamed group, newest first."""
+    marks = ",".join("?" * len(guids))
+    rows = imessage._db().execute(
+        f"SELECT chat, sender, MAX(sent_at) AS last_at FROM imessages "
+        f"WHERE person_key = ? AND chat IN ({marks}) AND is_from_me = 0 "
+        f"AND sender IS NOT NULL AND sender != '' GROUP BY chat, sender",
+        (person, *guids)).fetchall()
+    by: Dict[str, List[Tuple[str, str]]] = {}
+    for r in rows:
+        by.setdefault(r["chat"], []).append((r["last_at"] or "", r["sender"] or ""))
+    out = {}
+    for chat, pairs in by.items():
+        pairs.sort(reverse=True)
+        names, seen = [], set()
+        for _, sender in pairs:
+            name = _short_name(sender)
+            key = name.casefold()
+            if not name or key in seen:
+                continue
+            seen.add(key)
+            names.append(name)
+        out[chat] = _format_participants(names)
+    return out
+
+
+def _relabel_groups(person: str, items: List[Dict[str, Any]]) -> None:
+    """An unnamed group is stored under its 32-character id. Show the
+    participants instead. The id stays the stored key; only the email changes."""
+    guids = [it["chat"] for it in items if _is_guid(it.get("chat") or "")]
+    if not guids:
+        return
+    try:
+        titles = _participant_titles(person, guids)
+    except Exception:
+        threads_mod.bump_counter("text_followup_group_title_failed")
+        log.warning("text_followup: group chat titles left as stored ids")
+        return
+    for it in items:
+        raw = it.get("chat") or ""
+        if _is_guid(raw):
+            it["chat"] = titles.get(raw) or "Group chat"
 
 
 def waiting(person: str, now: Optional[datetime] = None, cfg: Optional[dict] = None) -> List[Dict[str, Any]]:
@@ -171,6 +355,7 @@ def waiting(person: str, now: Optional[datetime] = None, cfg: Optional[dict] = N
         if len(first) > LINE_CHARS:
             first = first[:LINE_CHARS - 1].rstrip() + "…"
         out.append({"chat": r["chat"] or r["sender"], "sender": r["sender"], "sent_at": r["sent_at"], "line": first})
+    _relabel_groups(person, out)
     if skipped:
         threads_mod.bump_counter("text_followup_spam_skipped", skipped)
         log.info("text_followup: left %d automated texts off the reply list", skipped)
