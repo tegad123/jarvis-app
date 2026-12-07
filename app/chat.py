@@ -746,7 +746,7 @@ def public_message(m: Dict[str, Any], people: Dict[str, Dict[str, Any]]) -> Dict
 
 async def stream_channel_post(
     thread: Dict[str, Any], message: str, attachment_ids: List[str],
-    person_key: str, role: str, can_ask: bool,
+    person_key: str, role: str, can_ask: bool, refusal: str = "",
 ) -> AsyncIterator[bytes]:
     """A message in a team channel. Saved FIRST, so the others see it while
     Jarvis works (or when Jarvis is not asked at all); then Jarvis answers only
@@ -778,8 +778,9 @@ async def stream_channel_post(
     if not can_ask:
         # Said, not swallowed: they asked for Jarvis and an admin switched it off.
         _bump("channel_jarvis_refused_feature_off")
-        yield _ndjson({"type": "notice", "message": "Jarvis didn't answer: Ask Jarvis is switched off for you. "
-                                                    "An admin can turn it on in Settings → Team."})
+        yield _ndjson({"type": "notice", "message": refusal or (
+            "Jarvis didn't answer: Ask Jarvis is switched off for you. "
+            "An admin can turn it on in Settings → Team.")})
         return
     _bump("channel_jarvis_called" if how == "mention" else "channel_jarvis_every")
     async for line in stream_chat(

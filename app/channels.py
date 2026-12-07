@@ -110,6 +110,47 @@ def settings() -> Dict[str, Any]:
             "updated_at": row["updated_at"] if row else None}
 
 
+# ------------------------------------------------------------- who may call it
+
+
+def ask_with_owner_on() -> bool:
+    """`app.channel_ask_with_owner.enabled`: someone whose Ask is switched off
+    may still call the assistant in a channel the owner is in. Off unless the
+    tenant turned it on."""
+    try:
+        raw = _tc().get("app.channel_ask_with_owner", {}, announce=False) or {}
+    except Exception as exc:
+        log.error("channels: channel_ask_with_owner unreadable (%s); Ask-off means no assistant",
+                  type(exc).__name__)
+        _bump("channel_ask_with_owner_unreadable")
+        return False
+    return isinstance(raw, dict) and raw.get("enabled") is True
+
+
+def _owners() -> List[str]:
+    from . import accounts  # noqa: PLC0415
+    return [r["person_key"] for r in accounts._ensure().execute(
+        "SELECT person_key FROM accounts WHERE role = 'owner' AND disabled = 0")]
+
+
+def may_call(thread_id: str, person_key: Optional[str]) -> Tuple[bool, str]:
+    """Whether this person's call in this channel gets an answer, and the
+    sentence to show when it does not."""
+    from . import accounts  # noqa: PLC0415
+    if not person_key or accounts.feature_on(person_key, "ask"):
+        return True, ""
+    off = "Yamin didn't answer: Ask Yamin is switched off for you. An admin can turn it on in Settings → Team."
+    if not ask_with_owner_on():
+        return False, off
+    owners = [k for k in _owners() if threads_mod.is_member(thread_id, k)]
+    if owners:
+        _bump("channel_ask_with_owner_allowed")
+        return True, ""
+    _bump("channel_ask_with_owner_refused")
+    who = " or ".join((name_of(k) or "the owner").split()[0] for k in _owners()) or "the owner"
+    return False, f"Yamin only answers you in group chats {who} is in. Ask there, or add {who} to this one."
+
+
 # ------------------------------------------------------------------ names
 
 

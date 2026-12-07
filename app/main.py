@@ -798,9 +798,10 @@ def post_chat(body: ChatRequest, sess: dict = Depends(auth.current_session)):
         # A team channel: people talk here, and Jarvis answers when called
         # (app/channels.py). Posting needs a person — it is their message.
         auth.require_person(sess)
+        can_ask, refusal = channels_mod.may_call(body.thread_id, auth.person_of(sess))
         stream = chat_mod.stream_channel_post(
             thread, body.message, body.attachments, auth.person_of(sess), auth.role_of(sess),
-            can_ask=accounts_mod.feature_on(auth.person_of(sess), "ask"))
+            can_ask=can_ask, refusal=refusal)
     return StreamingResponse(
         stream,
         media_type="application/x-ndjson",
