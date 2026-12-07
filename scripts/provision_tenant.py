@@ -469,6 +469,21 @@ def calendar_auto_add(manifest: dict) -> dict:
     return {"enabled": v.get("enabled") is True}
 
 
+def channel_ask_with_owner(manifest: dict) -> dict:
+    """`channel_ask_with_owner: {enabled}`: a person whose Ask is switched off
+    in Settings → Team may still call the assistant in a group chat the owner
+    is in, and nowhere else. Off unless enabled: true."""
+    v = manifest.get("channel_ask_with_owner") or {}
+    if not isinstance(v, dict):
+        die("channel_ask_with_owner must be a mapping")
+    unknown = set(v) - {"enabled"}
+    if unknown:
+        die(f"channel_ask_with_owner has unknown keys: {sorted(unknown)}")
+    if "enabled" in v and not isinstance(v["enabled"], bool):
+        die("channel_ask_with_owner.enabled must be true or false")
+    return {"enabled": v.get("enabled") is True}
+
+
 def lead_followup(manifest: dict) -> dict:
     """`lead_followup: {enabled, time_local, suggest}`: each agent with leads
     due gets one morning email from their own Gmail to themselves, with a
@@ -1098,6 +1113,7 @@ def build_client_config(manifest: dict, paths: dict, shipped: List[str], loadout
             "channels": {"categories": channel_categories(manifest)},
             "text_followup": text_followup(manifest),
             "calendar_auto_add": calendar_auto_add(manifest),
+            "channel_ask_with_owner": channel_ask_with_owner(manifest),
             "lead_followup": lead_followup(manifest),
             "lead_cadence": lead_cadence(manifest),
             "browser": {"mode": browser_mode(manifest)},
