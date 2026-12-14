@@ -175,7 +175,11 @@ def _calendar(gmail_id: str, subject: str, sender: str, cal: Optional[Dict[str, 
         found = _EMAIL.findall(str(bit))
         attendees.extend(a.lower() for a in found)
     attendees = list(dict.fromkeys(attendees))[:20]
-    title = str(cal.get("title") or subject or "Invite")[:200]
+    from .imessage_watch import generic_title  # noqa: PLC0415
+    title = str(cal.get("title") or "")
+    if generic_title(title):
+        title = subject or title or "Invite"
+    title = title[:200]
     body = {
         "summary": title,
         "description": f"Asked for in an email to Jarvis from {sender}.\n{subject}"[:2000],

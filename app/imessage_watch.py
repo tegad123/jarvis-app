@@ -83,6 +83,8 @@ _PROMPT = (
     "a meeting, call, showing, inspection, closing, walk-through, or similar. The new message must "
     "set, confirm, or accept that time; a time that only appears in older messages is not a new "
     "appointment. calendar is an object with title, start, end, and attendees. "
+    "The calendar title says what it is, where, and with whom when the messages say so "
+    "(Showing at 934 Dorothy St with Jena); never just Appointment or Meeting. "
     "Resolve today, tonight, tomorrow, tomorrow night, a weekday, or 'next <weekday>' "
     "against the timestamp of the message that says them (shown with each message). "
     "A clock time in the new message combines with a day stated in a recent message. "
@@ -216,6 +218,45 @@ def _prior(chat: str, sent_at: str) -> List[tuple]:
     return out
 
 
+_GENERIC_TITLE = re.compile(
+    r"^\s*(appointment|appt|meeting|meet|event|call|invite|invitation|calendar( event| hold)?|hold|"
+    r"reminder|plans?|busy|tbd)?\s*[.!]?\s*$", re.I)
+_KIND = re.compile(
+    r"\b(showing|inspection|closing|walk-?through|appraisal|open house|listing appointment|signing|"
+    r"photos?|photo shoot|meeting|call|dinner|lunch|breakfast|coffee|drinks|massage|haircut|"
+    r"doctor|dentist|tour|site visit|property visit|consultation|interview)\b", re.I)
+_NOT_STREET = (r"(?!(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|Today|Tomorrow|Tonight|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|"
+               r"Sep|Oct|Nov|Dec|Am|Pm|Min|Hour|Day|Week|People|Guests|With|At|For|And|Or|To)[a-z]*\b)")
+_ADDRESS = re.compile(
+    r"(?<![:\d/.$])\b\d{2,6}\s+(?:[NSEW]\.?\s+)?" + _NOT_STREET +
+    r"(?:[A-Z][a-z]+|\d+(?:st|nd|rd|th))(?:\s+" + _NOT_STREET + r"[A-Z][a-z]+){0,2}\.?\b")
+_WITH = re.compile(r"\bwith\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)")
+_NOT_NAMES = frozenset("I You Me Us Them Him Her The A An My Your Our Their Spencer".split())
+
+
+def generic_title(title: str) -> bool:
+    return bool(_GENERIC_TITLE.match(title or ""))
+
+
+def meaningful_title(title: str, task_titles: List[str], text: str) -> str:
+    """The model's title when it names something; otherwise a task title from
+    the same text, otherwise what, where and with whom the text itself says.
+    "Appointment" only when the text names none of those."""
+    if not generic_title(title):
+        return title.strip()
+    for t in task_titles:
+        if t and not generic_title(t):
+            return t.strip()
+    kind = _KIND.search(text or "")
+    where = _ADDRESS.search(text or "")
+    who = next((m.group(1) for m in _WITH.finditer(text or "")
+                if m.group(1).split()[0] not in _NOT_NAMES), "")
+    if not (kind or where or who):
+        return (title or "").strip() or "Appointment"
+    head = kind.group(1).capitalize() if kind else ((title or "").strip().capitalize() or "Appointment")
+    return head + (f" at {where.group(0).rstrip('.')}" if where else "") + (f" with {who}" if who else "")
+
+
 def _tokens(title: str) -> set:
     return {w for w in re.findall(r"[a-z0-9']+", (title or "").lower()) if w not in _STOP}
 
@@ -269,7 +310,10 @@ def _complete_plan(plan: Dict[str, Any], text: str, sent_at: str, prior: List[tu
     start_iso = _when(str(existing.get("start") or ""))
     if start_iso and not _when(str(existing.get("end") or "")):
         existing["end"] = (datetime.fromisoformat(start_iso) + timedelta(hours=1)).isoformat()
-    existing["title"] = str(existing.get("title") or "Appointment")[:200]
+    named = meaningful_title(str(existing.get("title") or ""), titles, text)
+    if generic_title(str(existing.get("title") or "")):
+        _count("imessage_calendar_title_filled" if not generic_title(named) else "imessage_calendar_title_generic")
+    existing["title"] = named[:200]
     if start_iso:
         day = as_chicago(datetime.fromisoformat(start_iso)).date().isoformat()
         for task in plan.get("tasks") or []:
@@ -510,7 +554,7 @@ def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]], text: str = "
         _count("imessage_calendar_implausible_dropped")
         log.info("imessage_watch: left a calendar hold off (%s)", why)
         return ""
-    title = str(cal.get("title") or "Meeting")[:200]
+    title = meaningful_title(str(cal.get("title") or ""), [], text)[:200]
     if _duplicate_calendar(chat, title, start, filed if filed is not None else _filed_calendar()):
         _count("imessage_calendar_duplicate_skipped")
         log.info("imessage_watch: that appointment is already filed; not filed again")
