@@ -474,6 +474,8 @@ public struct ApprovalItem: Equatable, Identifiable {
     public var forPerson: String?
     public var decidedBy: String?
     public var decidedAt: String?
+    /// The server's words for a decided request, e.g. "Expired (time passed)".
+    public var statusLabel: String?
     /// What will happen, in readable fields, in the server's order.
     public var display: JSONObject?
     public var payload: JSONObject?
@@ -521,6 +523,7 @@ public struct ApprovalItem: Equatable, Identifiable {
         forPerson = object["for_person"]?.stringValue
         decidedBy = object["decided_by"]?.stringValue
         decidedAt = object["decided_at"]?.stringValue
+        statusLabel = object["status_label"]?.stringValue
         display = object["display"]?.objectValue
         payload = object["payload"]?.objectValue
     }
@@ -529,7 +532,7 @@ public struct ApprovalItem: Equatable, Identifiable {
         a.id == b.id && a.summary == b.summary && a.status == b.status && a.skill == b.skill
             && a.kind == b.kind && a.ts == b.ts && a.canApprove == b.canApprove && a.canReject == b.canReject
             && a.forPerson == b.forPerson && a.decidedBy == b.decidedBy && a.decidedAt == b.decidedAt
-            && a.display == b.display && a.payload == b.payload
+            && a.statusLabel == b.statusLabel && a.display == b.display && a.payload == b.payload
     }
 }
 

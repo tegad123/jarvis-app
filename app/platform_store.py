@@ -14,7 +14,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import platform_db
 from . import sentinel
 
-APPROVAL_TTL = timedelta(hours=24)
 ACTION_COLUMNS = ("connector", "method", "action_class", "destinations", "skill", "user_id", "run_id",
                   "session_id", "task_id", "tainted", "verdict", "policy_mode", "sentinel_mode", "reason",
                   "grant_id", "approval_id", "source_kind", "source_id", "status_code")
@@ -167,6 +166,30 @@ def new_approval_id() -> str:
     return "apr_" + uuid.uuid4().hex[:12]
 
 
+def _request_key(kind: str, summary: str, action: Dict[str, Any]) -> Tuple[Any, ...]:
+    """What makes two requests the same one: the same action and title, and for
+    an event the same start; any other action must match in full."""
+    from . import approval_expiry  # noqa: PLC0415
+    title, start, _end = approval_expiry.event(action)
+    if start is not None:
+        return (kind, summary, action.get("type"), action.get("api"), action.get("method"),
+                action.get("action"), action.get("person"), title.strip().lower(), start)
+    return (kind, summary, json.dumps(action, sort_keys=True, default=str))
+
+
+def pending_duplicate(user_id: str, kind: str, summary: str, action: Dict[str, Any]) -> Optional[str]:
+    """The id of a pending request identical to this one, if there is one."""
+    key = _request_key(kind, summary, action)
+    with platform_db.connect() as c:
+        rows = c.execute("SELECT id, kind, summary, action_json FROM approvals WHERE status='pending' "
+                         "AND user_id=%s AND kind=%s AND summary=%s ORDER BY created_at",
+                         (user_id, kind, summary)).fetchall()
+    for r in rows:
+        if _request_key(r["kind"], r["summary"], r["action_json"] or {}) == key:
+            return r["id"]
+    return None
+
+
 def create_approval(*, origin: str, user_id: str, kind: str, skill: str, summary: str,
                     action: Dict[str, Any], action_class: Optional[str] = None, reason: str = "",
                     source_kind: Optional[str] = None, source_id: Optional[str] = None,
@@ -175,8 +198,23 @@ def create_approval(*, origin: str, user_id: str, kind: str, skill: str, summary
                     created_at: Optional[datetime] = None, status: str = "pending",
                     decided_at: Optional[datetime] = None, decided_by: Optional[str] = None,
                     decision: Optional[dict] = None) -> str:
+    """File a request. A pending request identical to one already waiting
+    (same action, title and time) is not filed again: the waiting one's id
+    comes back and the repeat is a `deduped` row in the audit log."""
+    from . import approval_expiry  # noqa: PLC0415
+    if status == "pending" and origin not in ("seed", "import"):
+        same = pending_duplicate(user_id, kind, summary, action)
+        if same:
+            record_action("approval", "deduped",
+                          {"approval_id": same, "skill": skill, "action_class": action_class, "user_id": user_id,
+                           "run_id": run_id, "session_id": session_id, "task_id": task_id,
+                           "source_kind": source_kind, "source_id": source_id, "reason": reason},
+                          {"origin": origin, "kind": kind})
+            approval_expiry._bump("approval_duplicate_skipped")
+            return same
     aid = approval_id or new_approval_id()
     now = created_at or sentinel.utcnow()
+    expires = approval_expiry.stored(approval_expiry.due(action, now, approval_expiry.on()))
     with platform_db.connect() as c:
         c.execute("INSERT INTO approvals (id, origin, user_id, kind, skill, summary, action_class, action_json, "
                   "reason, source_kind, source_id, run_id, session_id, task_id, requires_role, status, "
@@ -184,7 +222,7 @@ def create_approval(*, origin: str, user_id: str, kind: str, skill: str, summary
                   "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                   (aid, origin, user_id, kind, skill, summary, action_class, json.dumps(action), reason,
                    source_kind, source_id, run_id, session_id, task_id, requires_role, status, now,
-                   now + APPROVAL_TTL, decided_at, decided_by,
+                   expires, decided_at, decided_by,
                    json.dumps(decision) if decision is not None else None))
     record_action("approval", "requested" if status == "pending" else f"imported_{status}",
                   {"approval_id": aid, "skill": skill, "action_class": action_class, "user_id": user_id,
@@ -198,12 +236,41 @@ def create_approval(*, origin: str, user_id: str, kind: str, skill: str, summary
 
 
 def expire_due(now: datetime) -> int:
+    """Expire what is due. Under approval_expiry_by_event each pending row is
+    judged by what it is, not by the expires_at it was filed with, so rows
+    filed under the 24-hour rule are judged the same way; their expires_at is
+    brought in line."""
+    from . import approval_expiry  # noqa: PLC0415
+    if not approval_expiry.on():
+        with platform_db.connect() as c:
+            rows = c.execute("UPDATE approvals SET status='expired', decided_at=%s, decided_by='sentinel' "
+                             "WHERE status='pending' AND expires_at <= %s RETURNING id, skill",
+                             (now, now)).fetchall()
+        for r in rows:
+            record_action("approval", "expired", {"approval_id": r["id"], "skill": r["skill"]})
+        return len(rows)
+    expired = []
     with platform_db.connect() as c:
-        rows = c.execute("UPDATE approvals SET status='expired', decided_at=%s, decided_by='sentinel' "
-                         "WHERE status='pending' AND expires_at <= %s RETURNING id, skill", (now, now)).fetchall()
-    for r in rows:
-        record_action("approval", "expired", {"approval_id": r["id"], "skill": r["skill"]})
-    return len(rows)
+        pending = c.execute("SELECT id, skill, created_at, expires_at, action_json FROM approvals "
+                            "WHERE status='pending'").fetchall()
+        for r in pending:
+            when = approval_expiry.due(r["action_json"] or {}, r["created_at"], True)
+            if when is not None and when <= now:
+                done = c.execute(
+                    "UPDATE approvals SET status='expired', decided_at=%s, decided_by='sentinel', "
+                    "decision_json=%s, expires_at=%s WHERE id=%s AND status='pending' RETURNING id",
+                    (now, json.dumps({"expiry": approval_expiry.TIME_PASSED, "event_ends": when.isoformat()}),
+                     when, r["id"])).fetchone()
+                if done:
+                    expired.append(r)
+            elif r["expires_at"] != approval_expiry.stored(when):
+                c.execute("UPDATE approvals SET expires_at=%s WHERE id=%s AND status='pending'",
+                          (approval_expiry.stored(when), r["id"]))
+    for r in expired:
+        record_action("approval", "expired", {"approval_id": r["id"], "skill": r["skill"]},
+                      {"expiry": approval_expiry.TIME_PASSED})
+        approval_expiry._bump("approval_expired_time_passed")
+    return len(expired)
 
 
 def recent_skill_approvals(skills: List[str], since: datetime) -> List[Dict[str, Any]]:

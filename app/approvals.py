@@ -23,6 +23,7 @@ import sys
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from . import approval_expiry
 from . import config
 from . import platform_store as store
 from . import sentinel
@@ -117,7 +118,7 @@ def _view(row: Dict[str, Any], person: Optional[str], role: str = "owner") -> Di
         "source": ({"kind": row["source_kind"], "id": row["source_id"]} if row.get("source_kind") else None),
         "requires_role": row.get("requires_role"), "status": row["status"],
         "for_person": row.get("user_id") if personal(row) else None,
-        "expires_at": _iso(row["expires_at"]),
+        "expires_at": _iso(approval_expiry.shown(row["expires_at"])),
     }
     if row["origin"] == "broker":
         from . import broker  # noqa: PLC0415
@@ -125,14 +126,15 @@ def _view(row: Dict[str, Any], person: Optional[str], role: str = "owner") -> Di
         if shown:
             item["display"] = shown
     if row["status"] != PENDING:
-        item.update({"decided_by": row.get("decided_by"), "decided_at": _iso(row.get("decided_at"))})
+        item.update({"decided_by": row.get("decided_by"), "decided_at": _iso(row.get("decided_at")),
+                     "status_label": approval_expiry.label(row["status"], decision)})
         for k in ("effect", "send", "execution", "scope", "via"):
             if decision.get(k) is not None:
                 item[k] = decision[k]
     elif person is not None:
         item["can_approve"] = may_decide(row, APPROVED, person, role)
         item["can_reject"] = may_decide(row, REJECTED, person, role)
-        exp = row["expires_at"]
+        exp = approval_expiry.callback_expiry(row["expires_at"], sentinel.utcnow())
         sign = lambda ans, scope: sentinel.sign_callback(  # noqa: E731
             _secret(), approval_id=row["id"], user=person, answer=ans, scope=scope, expires_at=exp)
         item["callbacks"] = {"reject": sign("reject", sentinel.SCOPE_ONCE) if may_decide(row, REJECTED, person, role)

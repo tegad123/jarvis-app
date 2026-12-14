@@ -379,7 +379,7 @@ export interface ChatHistoryResponse {
 
 /* --------------------------------------------------------------- approvals */
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected'
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired'
 
 /** v1.1. Absent on every pre-2026-08-18 row, which is why it is optional and
  *  why the UI treats an unknown value as 'action' rather than erroring. */
@@ -418,6 +418,8 @@ export interface Approval {
   callbacks?: { reject: string | null; approve: Record<string, string> }
   decided_by?: string
   decided_at?: string
+  /** Decided requests: what to show, e.g. "Expired (time passed)". */
+  status_label?: string
 }
 
 export interface BrowserStatus {

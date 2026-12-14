@@ -13,7 +13,9 @@ export interface ApprovalCardProps {
   summary: string
   skill?: string
   time?: string
-  status?: 'pending' | 'approved' | 'rejected'
+  status?: 'pending' | 'approved' | 'rejected' | 'expired'
+  /** The server's words for a decided request; an expired one has no decider. */
+  statusLabel?: string
   /** The approval's display (or payload) fields. */
   fields?: Record<string, unknown> | [string, unknown][]
   /** Config change: rendered as a diff. */
@@ -125,8 +127,8 @@ export function ApprovalCard(p: ApprovalCardProps) {
         <p className="m-0 flex items-center gap-jm-2 text-jm-caption text-jm-fg-secondary">
           {status === 'approved' ? <Tick size={14} /> : <Icon name="close" size={14} />}
           <span>
-            {status === 'approved' ? 'Approved' : 'Rejected'}
-            {p.decidedBy ? ` by ${p.decidedBy}` : ''}
+            {p.statusLabel || (status === 'approved' ? 'Approved' : status === 'expired' ? 'Expired' : 'Rejected')}
+            {p.decidedBy && status !== 'expired' ? ` by ${p.decidedBy}` : ''}
             {p.decidedAt ? ` · ${p.decidedAt}` : ''}
           </span>
         </p>
