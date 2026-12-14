@@ -40,6 +40,7 @@ function Card({
         skill={a.skill}
         time={relativeTime(a.ts)}
         status={a.status}
+        statusLabel={a.status_label}
         fields={changes ? undefined : (a.display ?? a.payload)}
         changes={changes}
         canApprove={a.can_approve !== false}

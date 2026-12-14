@@ -321,6 +321,24 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(ApprovalWording.decided(approvals[2], now: Date(timeIntervalSince1970: 1_577_836_860)), "Approved by Dana · 1m")
     }
 
+    func testExpiredApprovalSaysWhyAndNotWho() async throws {
+        let fake = RecordingTransport()
+        fake.handler = { _ in (200, """
+            {"approvals":[
+             {"id":"e1","summary":"Add 'Showing' to the calendar","status":"expired","decided_by":"sentinel",
+              "decided_at":"2020-01-01T00:00:00+00:00","status_label":"Expired (time passed)"},
+             {"id":"e2","summary":"Old","status":"expired","decided_by":"sentinel","decided_at":"2020-01-01T00:00:00+00:00"},
+             {"id":"r1","summary":"No","status":"rejected","decided_by":"Dana","decided_at":"2020-01-01T00:00:00+00:00",
+              "status_label":"Rejected"}
+            ]}
+            """) }
+        let approvals = try await client(fake).approvals()
+        let now = Date(timeIntervalSince1970: 1_577_836_860)
+        XCTAssertEqual(ApprovalWording.decided(approvals[0], now: now), "Expired (time passed) · 1m")
+        XCTAssertEqual(ApprovalWording.decided(approvals[1], now: now), "Expired · 1m")
+        XCTAssertEqual(ApprovalWording.decided(approvals[2], now: now), "Rejected by Dana · 1m")
+    }
+
     func testChatEventsParseEveryLineKind() {
         var parser = NDJSONParser()
         let text = """

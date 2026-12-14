@@ -484,6 +484,21 @@ def channel_ask_with_owner(manifest: dict) -> dict:
     return {"enabled": v.get("enabled") is True}
 
 
+def approval_expiry_by_event(manifest: dict) -> dict:
+    """`approval_expiry_by_event: {enabled}`: a pending approval for an event at
+    a set time expires once that event has ended; every other approval waits
+    until the owner decides it. Off (24 hours for everything) unless enabled: true."""
+    v = manifest.get("approval_expiry_by_event") or {}
+    if not isinstance(v, dict):
+        die("approval_expiry_by_event must be a mapping")
+    unknown = set(v) - {"enabled"}
+    if unknown:
+        die(f"approval_expiry_by_event has unknown keys: {sorted(unknown)}")
+    if "enabled" in v and not isinstance(v["enabled"], bool):
+        die("approval_expiry_by_event.enabled must be true or false")
+    return {"enabled": v.get("enabled") is True}
+
+
 def lead_followup(manifest: dict) -> dict:
     """`lead_followup: {enabled, time_local, suggest}`: each agent with leads
     due gets one morning email from their own Gmail to themselves, with a
@@ -1114,6 +1129,7 @@ def build_client_config(manifest: dict, paths: dict, shipped: List[str], loadout
             "text_followup": text_followup(manifest),
             "calendar_auto_add": calendar_auto_add(manifest),
             "channel_ask_with_owner": channel_ask_with_owner(manifest),
+            "approval_expiry_by_event": approval_expiry_by_event(manifest),
             "lead_followup": lead_followup(manifest),
             "lead_cadence": lead_cadence(manifest),
             "browser": {"mode": browser_mode(manifest)},

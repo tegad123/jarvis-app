@@ -652,8 +652,10 @@ public enum ApprovalWording {
     }
 
     public static func decided(_ approval: ApprovalItem, now: Date = Date()) -> String {
-        var text = approval.status == "approved" ? "Approved" : "Rejected"
-        if let by = approval.decidedBy, !by.isEmpty { text += " by \(by)" }
+        let expired = approval.status == "expired"
+        var text = approval.statusLabel.flatMap { $0.isEmpty ? nil : $0 }
+            ?? (approval.status == "approved" ? "Approved" : expired ? "Expired" : "Rejected")
+        if !expired, let by = approval.decidedBy, !by.isEmpty { text += " by \(by)" }
         let when = JarvisTime.relative(approval.decidedAt, now: now)
         if !when.isEmpty { text += " · \(when)" }
         return text
