@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""The task digest sent by the app, and the mailbox it must not break.
+
+Runs app/digest.py, the broker and the real platform_store SQL against a
+throwaway Postgres cluster (the real alembic migration), inside the tasks box
+(docs/tasks/env.py) with HERMES_HOME moved into the box. The only stand-ins are
+Google itself (broker._execute records the call and answers the shapes Gmail
+answers: messages.send -> {id, threadId, labelIds}; messages.get metadata ->
+payload.headers) and the connection row's status (connected / needs_reauth).
+
+Proves:
+- off unless app.digest.enabled: a passed slot sends nothing;
+- on: one tick sends exactly one Gmail message, from the team mailbox to the
+  owner, through gate_google (the ledger has the allowed + executed rows under
+  skill task-manager, source digest:*), and records its positions keyed on the
+  real Message-ID; the state file records the slot as sent by the app;
+- a second tick in the same slot sends nothing (presence twin: a later slot sends);
+- a slot the old timer already recorded in the shared state file is skipped;
+- what is listed: the owner's open team tasks; a private (texts) task, someone
+  else's task and a finished task are left off;
+- mailbox not connected: nothing sent, the slot is NOT used up, one feed alert
+  per slot however many ticks fail, a counter per tick; once connected the
+  same slot goes out;
+- a missing OAuth client file leaves the connection's status as it was;
+- inbox watcher: not connected is counted per tick with one feed alert per
+  change; mail read more than a day late gets its tasks filed and no receipt,
+  fresh mail still gets one;
+- the provisioner's digest block: off by default, in_app maps to app.digest,
+  bad values refused.
+
+--canary-shared-state: the app ignores the timer's record; the shared-state
+check must FAIL.
+--canary-reauth: the old _oauth_client marking; the OAuth check must FAIL.
+
+No network, no tenant, never :8700/:8710.
+"""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parent))
+import env  # noqa: E402
+
+env.apply()
+env.reset()
+os.environ["HERMES_HOME"] = str(env.BOX)
+(env.BOX / "state").mkdir(parents=True, exist_ok=True)
+for leftover in ("digest_last_run.json", "jarvis_inbox_log.db"):
+    (env.BOX / "state" / leftover).unlink(missing_ok=True)
+os.environ.update({"JARVIS_ACCOUNTS_DB": str(env.BOX / "accounts.db"), "JARVIS_SENTINEL_MODE": "enforce",
+                   "JARVIS_SWITCH_SENTINEL": "on", "JARVIS_SWITCH_BROKER": "on", "JARVIS_ALLOW_WRITES": "1",
+                   "APP_SESSION_SECRET": "verify-app-digest-not-a-secret"})
+(env.BOX / "accounts.db").unlink(missing_ok=True)
+RUNTIME = Path(os.environ["JARVIS_RUNTIME_CONFIG"])
+if not str(RUNTIME).startswith(str(env.BOX)):
+    sys.exit(f"REFUSING: runtime.json resolved outside the box: {RUNTIME}")
+BASE_RUNTIME = json.loads(RUNTIME.read_text())
+
+PG_BIN = Path("/usr/lib/postgresql/16/bin")
+PG_DIR = Path(tempfile.mkdtemp(prefix="app-digest-pg-"))
+shutil.chown(PG_DIR, "postgres", "postgres")
+os.chmod(PG_DIR, 0o700)
+
+
+def as_postgres(*cmd):
+    subprocess.run(["runuser", "-u", "postgres", "--", *map(str, cmd)], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+as_postgres(PG_BIN / "initdb", "-D", PG_DIR / "data", "-A", "trust", "-U", "postgres")
+as_postgres(PG_BIN / "pg_ctl", "-D", PG_DIR / "data", "-w", "-l", PG_DIR / "log",
+            "-o", f"-k {PG_DIR} -c listen_addresses=''", "start")
+
+
+def stop_pg():
+    try:
+        as_postgres(PG_BIN / "pg_ctl", "-D", PG_DIR / "data", "-m", "immediate", "stop")
+    finally:
+        shutil.rmtree(PG_DIR, ignore_errors=True)
+
+
+try:
+    from alembic import command
+    from alembic.config import Config
+    cfg = Config()
+    cfg.set_main_option("script_location", str(env.APP / "app" / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", f"postgresql+psycopg://postgres@/postgres?host={PG_DIR}")
+    command.upgrade(cfg, "head")
+    os.environ["JARVIS_PG_DSN"] = f"host={PG_DIR} dbname=postgres user=postgres"
+
+    from app import accounts, broker, digest, google_connection, inbox, inbox_watch, platform_db  # noqa: E402
+    from app import tasks_store, threads  # noqa: E402
+    import notify  # noqa: E402
+    import tenant_config  # noqa: E402
+    env.assert_isolated()
+    if not str(platform_db.dsn()).startswith(f"host={PG_DIR}"):
+        sys.exit("REFUSING: the platform database resolved outside the scratch cluster")
+    if not str(digest.state_path()).startswith(str(env.BOX)):
+        sys.exit(f"REFUSING: digest state resolved outside the box: {digest.state_path()}")
+
+    ok = []
+
+    def ck(name, cond, extra=""):
+        ok.append(bool(cond))
+        print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f" ({extra})" if extra and not cond else ""))
+
+    def ctr(name):
+        return threads.bump_counter(name, 0)
+
+    def setting(value):
+        c = json.loads(json.dumps(BASE_RUNTIME))
+        c.setdefault("app", {}).pop("digest", None)
+        if value is not None:
+            c["app"]["digest"] = value
+        c.setdefault("client", {})["timezone"] = "America/Chicago"
+        c.setdefault("skills", {}).setdefault("task-manager", {})["digest_times_local"] = ["05:00", "15:00"]
+        RUNTIME.write_text(json.dumps(c))
+        tenant_config.reset_cache()
+
+    def sql(q, args=()):
+        with platform_db.connect() as c:
+            return c.execute(q, args).fetchall()
+
+    def feed(kind):
+        p = Path(notify.feed_path())
+        if not p.exists():
+            return 0
+        return sum(1 for line in p.read_text().splitlines() if line.strip() and json.loads(line).get("kind") == kind)
+
+    MAILBOX = "assistant@testco.example.com"
+    OWNER = "dana@testco.example.com"
+    status = {"status": google_connection.STATUS_CONNECTED, "google_email": MAILBOX}
+    google_connection.status_public = lambda: dict(status, connected_at=None, refreshed_at=None)
+    calls = []
+
+    def fake_execute(api, version, method, params, klass, person=None):
+        calls.append((api, method, params, person))
+        if method == "users.messages.send":
+            n = len([c for c in calls if c[1] == method])
+            return {"result": {"id": f"gm{n}", "threadId": f"th{n}", "labelIds": ["SENT"]}}
+        if method == "users.messages.get":
+            return {"result": {"id": params["id"], "payload": {"headers": [
+                {"name": "Message-ID", "value": f"<{params['id']}@mail.gmail.com>"}]}}}
+        if method == "users.messages.modify":
+            return {"result": {"id": params["id"], "labelIds": []}}
+        raise AssertionError(f"unexpected Google call {api}.{method}")
+
+    broker._execute = fake_execute
+    sends = lambda: [c for c in calls if c[1] == "users.messages.send"]
+
+    import identity  # noqa: E402
+    _roster = identity.roster
+    identity.roster = lambda: {**_roster(), "owner": {}}
+    for key in ("dana", "omar"):
+        accounts.add(key)
+        accounts.set_email(key, f"{key}@testco.example.com")
+    mine = [tasks_store.create(t, "jarvis", assignee="dana", priority=p) for t, p in
+            (("Call the title company", "high"), ("Order the yard sign", "medium"), ("Book the photographer", "low"))]
+    texts = tasks_store.create("Meet with Tony", "jarvis", source="chat", assignee="dana",
+                               detail="From Dana's texts, chat: Tony", external_ref="imessage:g1:0",
+                               private=True, source_owner="dana")
+    theirs = tasks_store.create("Omar's showing prep", "jarvis", assignee="omar")
+    finished = tasks_store.create("Already done", "jarvis", assignee="dana")
+    tasks_store.set_status(finished["task_id"], "done", "dana")
+
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("America/Chicago")
+    today = datetime.now(tz).date()
+    at = lambda h, m=0, d=0: datetime(today.year, today.month, today.day, h, m, tzinfo=tz) + timedelta(days=d)
+
+    print("off unless enabled")
+    setting(None)
+    out = digest.tick(at(5, 10).astimezone(timezone.utc))
+    ck("a passed slot with the digest off sends nothing", out["result"] == "off" and not sends(), out)
+
+    print("on: one slot, one email")
+    setting({"enabled": True})
+    if "--canary-shared-state" in sys.argv:
+        digest.load_state = lambda: {}
+    out = digest.tick(at(5, 10).astimezone(timezone.utc))
+    ck("the 5AM slot sends", out["result"] == "sent", out)
+    ck("exactly one Gmail send", len(sends()) == 1, len(sends()))
+    from email import message_from_bytes
+    import base64
+    raw = sends()[0][2]["body"]["raw"] if sends() else ""
+    msg = message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))) if raw else {}
+    ck("from the team mailbox to the owner, from the org connection",
+       msg.get("From") == MAILBOX and msg.get("To") == OWNER and sends()[0][3] is None,
+       f"{msg.get('From')} -> {msg.get('To')}")
+    from email.header import decode_header, make_header
+    subject = str(make_header(decode_header(str(msg.get("Subject") or ""))))
+    ck("subject is the digest's", subject.startswith("[JARVIS] 3 Open Tasks \u2014 5AM"), subject)
+    led = sql("SELECT outcome, reason FROM actions WHERE skill='task-manager' AND source_kind='digest' ORDER BY id")
+    ck("ledger: allowed then executed, through gate_google's rules",
+       [r["outcome"] for r in led] == ["allowed", "executed"]
+       and all(r["reason"] in ("scheduled task digest to the owner", "internal_send is auto") for r in led),
+       [dict(r) for r in led])
+    conn = tasks_store._ensure()
+    rows = conn.execute("SELECT position, task_id, rfc_message_id FROM digest_map ORDER BY position").fetchall()
+    ck("positions recorded for the three listed tasks, high first",
+       [r["task_id"] for r in rows] == [t["task_id"] for t in mine], [tuple(r) for r in rows])
+    ck("keyed on the real Message-ID", rows and rows[0]["rfc_message_id"] == "<gm1@mail.gmail.com>")
+    body = msg.get_payload()[0].get_payload(decode=True).decode() if raw else ""
+    ck("listed: the owner's open team tasks", all(t["title"] in body for t in mine))
+    ck("left off: texts task, someone else's, finished",
+       not any(t["title"] in body for t in (texts, theirs, finished)))
+    ck("reply commands kept", "done 9" in body and "priority 7 high" in body)
+    st = digest.load_state()
+    ck("state: slot recorded as sent by the app", st.get("last_slot", "").endswith("T05:00") and st.get("by") == "app", st)
+
+    print("same slot again; next slot")
+    out = digest.tick(at(5, 20).astimezone(timezone.utc))
+    ck("a second tick in the slot sends nothing", out["result"] == "already_sent" and len(sends()) == 1, out)
+    out = digest.tick(at(15, 5).astimezone(timezone.utc))
+    ck("presence twin: the 3PM slot sends", out["result"] == "sent" and len(sends()) == 2, out)
+
+    print("the old timer's record is honoured")
+    s = json.loads(digest.state_path().read_text())
+    s.update({"last_slot": at(5, d=1).strftime("%Y-%m-%dT%H:%M"), "by": None, "result": "sent"})
+    digest.state_path().write_text(json.dumps(s))
+    out = digest.tick(at(5, 30, d=1).astimezone(timezone.utc))
+    ck("a slot digest_tick.py already sent is skipped", out["result"] == "already_sent" and len(sends()) == 2, out)
+
+    print("mailbox not connected")
+    status["status"] = google_connection.STATUS_NEEDS_REAUTH
+    a0, c0 = feed("digest.failed"), ctr("digest_not_connected")
+    for minute in (5, 10, 15):
+        out = digest.tick(at(15, minute, d=1).astimezone(timezone.utc))
+    ck("nothing sent", out["result"] == "not_connected" and len(sends()) == 2, out)
+    ck("the slot is not used up", digest.load_state()["last_slot"] != at(15, d=1).strftime("%Y-%m-%dT%H:%M"),
+       digest.load_state())
+    ck("one feed alert for the slot, a counter per tick",
+       feed("digest.failed") == a0 + 1 and ctr("digest_not_connected") == c0 + 3,
+       f"alerts {feed('digest.failed') - a0}, counter {ctr('digest_not_connected') - c0}")
+    status["status"] = google_connection.STATUS_CONNECTED
+    out = digest.tick(at(15, 20, d=1).astimezone(timezone.utc))
+    ck("connected again: the same slot goes out", out["result"] == "sent" and len(sends()) == 3, out)
+
+    print("a missing OAuth client leaves the connection alone")
+    probe = env.BOX / "oauth-probe.py"
+    probe.write_text(f"""
+import json, os, sys
+sys.path.insert(0, {str(env.APP)!r})
+os.environ.pop('YAMIN_OAUTH_CLIENT', None); os.environ.pop('GOOGLE_OAUTH_CLIENT', None)
+from app import accounts, google_connection as g
+c = accounts._ensure()
+c.execute("INSERT OR REPLACE INTO google_connection (id, google_email, token_cipher, status, connected_at) "
+          "VALUES (1, 'x@testco.example.com', 'cipher', 'connected', '2026-12-01')")
+c.commit()
+if {('--canary-reauth' in sys.argv)!r}:
+    g._mark_last_error('oauth_client_missing')
+try:
+    g._oauth_client()
+except g.OAuthClientMissing:
+    pass
+g.mark_needs_reauth('OAuthClientMissing')
+r = c.execute("SELECT status, last_error FROM google_connection WHERE id=1").fetchone()
+print(json.dumps([r['status'], r['last_error']]))
+""")
+    pr = subprocess.run([sys.executable, str(probe)], capture_output=True, text=True,
+                        env={**os.environ, "JARVIS_ACCOUNTS_DB": str(env.BOX / "probe-accounts.db")})
+    (env.BOX / "probe-accounts.db").unlink(missing_ok=True)
+    got = json.loads(pr.stdout.strip().splitlines()[-1]) if pr.stdout.strip() else pr.stderr[-300:]
+    ck("status stays connected, no last_error", got == ["connected", None], got)
+
+    print("inbox watcher")
+    status["status"] = google_connection.STATUS_NEEDS_REAUTH
+    a0, c0 = feed("inbox.not_watching"), ctr("inbox_watch_not_connected")
+    for _ in range(3):
+        inbox_watch.tick()
+    ck("not connected: counted per tick, one alert",
+       ctr("inbox_watch_not_connected") == c0 + 3 and feed("inbox.not_watching") == a0 + 1,
+       f"counter {ctr('inbox_watch_not_connected') - c0}, alerts {feed('inbox.not_watching') - a0}")
+    status["status"] = google_connection.STATUS_CONNECTED
+    receipts = []
+    inbox_watch._extract = lambda s, sub, b: {"tasks": [{"title": f"Task from {sub}", "deadline": ""}], "calendar": None}
+    inbox_watch._receipt = lambda *a, **k: receipts.append(a[1]) or "sent"
+    now_ms = int(time.time() * 1000)
+
+    def mail(gid, age_hours, subject):
+        return {"id": gid, "threadId": f"t-{gid}", "internalDate": str(now_ms - int(age_hours * 3600_000)),
+                "payload": {"mimeType": "text/plain", "headers": [
+                    {"name": "From", "value": "Omar <omar@testco.example.com>"},
+                    {"name": "Subject", "value": subject}, {"name": "Message-ID", "value": f"<{gid}@x>"}],
+                    "body": {"data": base64.urlsafe_b64encode(b"please do it").decode()}}}
+
+    late0 = ctr("inbox_receipt_skipped_late")
+    inbox_watch._handle(None, mail("old1", 72, "TASKS TO ADD"), MAILBOX)
+    inbox_watch._handle(None, mail("new1", 1, "Fresh ask"), MAILBOX)
+    titles = [r["title"] for r in tasks_store._ensure().execute("SELECT title FROM tasks").fetchall()]
+    ck("mail read three days late: its task is filed", "Task from TASKS TO ADD" in titles)
+    ck("... and no receipt goes, counted",
+       "TASKS TO ADD" not in " ".join(receipts) and ctr("inbox_receipt_skipped_late") == late0 + 1, receipts)
+    ck("presence twin: fresh mail gets its receipt", any("Fresh ask" in r for r in receipts), receipts)
+
+    print("provisioner")
+    spec = importlib.util.spec_from_file_location("prov", env.APP / "scripts" / "provision_tenant.py")
+    prov = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(prov)
+    ck("off by default", prov.app_digest({})["enabled"] is False)
+    got = prov.app_digest({"digest": {"in_app": True, "times_local": ["05:00", "15:00"], "to": "S@X.com"}})
+    ck("in_app maps to app.digest", got == {"enabled": True, "times_local": ["05:00", "15:00"], "to": "s@x.com"}, got)
+    for bad in ({"digest": {"in_app": "yes"}}, {"digest": {"to": "nobody"}}, {"digest": {"bogus": 1}}):
+        try:
+            prov.app_digest(bad)
+            ck(f"refuses {bad}", False)
+        except SystemExit:
+            ck(f"refuses {bad}", True)
+
+    print(f"\n{sum(ok)}/{len(ok)} passed")
+    rc = 0 if all(ok) else 1
+finally:
+    stop_pg()
+    RUNTIME.write_text(json.dumps(BASE_RUNTIME))
+sys.exit(rc)

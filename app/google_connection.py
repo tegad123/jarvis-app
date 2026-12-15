@@ -155,7 +155,14 @@ def status_public() -> Dict[str, Any]:
 
 
 def mark_needs_reauth(kind: str) -> None:
-    """Public door for google_creds refresh failure. Kind is a class, not a body."""
+    """Public door for google_creds refresh failure. Kind is a class, not a body.
+    A missing OAuth client is this process's setup, not the grant: counted, and
+    the stored status is left alone."""
+    if kind in ("OAuthClientMissing", "oauth_client_missing"):
+        _bump_counter(COUNTER_OAUTH_CLIENT_MISSING)
+        log.error("google_connection: refresh refused for want of an OAuth client in this process; "
+                  "the connection's status is unchanged")
+        return
     _mark_last_error(kind)
 
 
@@ -205,7 +212,12 @@ def _oauth_client() -> Dict[str, str]:
     """client_id, client_secret and token_uri from YAMIN_OAUTH_CLIENT.
 
     Google refuses a refresh without the client pair, so a missing or unreadable
-    file is a loud OAuthClientMissing, never a credential that fails later."""
+    file is a loud OAuthClientMissing, never a credential that fails later.
+
+    IT DOES NOT TOUCH THE STORED STATUS. The file is set per process (the app's
+    unit has it, a side job may not), so its absence says nothing about the
+    grant. Marking needs_reauth here let one misconfigured job switch off the
+    tenant's mailbox for every process (dev34, 2026-12-06)."""
     path = config.oauth_client_path()
     cfg: Dict[str, Any] = {}
     if path is not None:
@@ -216,7 +228,6 @@ def _oauth_client() -> Dict[str, str]:
             log.error("google_connection: OAuth client file unreadable (%s)", type(exc).__name__)
     if not cfg.get("client_id") or not cfg.get("client_secret"):
         _bump_counter(COUNTER_OAUTH_CLIENT_MISSING)
-        _mark_last_error("oauth_client_missing")
         log.error("google_connection: no usable OAuth client (YAMIN_OAUTH_CLIENT); refresh is impossible")
         raise OAuthClientMissing("OAuth client not configured (YAMIN_OAUTH_CLIENT)")
     return {"client_id": cfg["client_id"], "client_secret": cfg["client_secret"],

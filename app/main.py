@@ -189,6 +189,38 @@ def _start_text_followup() -> None:
 
 
 @app.on_event("startup")
+def _start_digest() -> None:
+    from app import digest  # noqa: PLC0415
+    digest.start()
+
+
+@app.get("/api/digest")
+def get_digest(sess: dict = Depends(auth.current_session)):
+    """The owner's view of the scheduled digest: on or off, when, to whom, and
+    what the last slot did."""
+    auth.require_owner(sess)
+    from app import digest  # noqa: PLC0415
+    cfg = digest.settings()
+    state = digest.load_state()
+    return {"enabled": cfg["enabled"], "times_local": cfg["times_local"], "to": digest.recipient(cfg),
+            "last_slot": state.get("last_slot"), "last_result": state.get("result"), "sent_by": state.get("by"),
+            "last_attempt": state.get("last_attempt")}
+
+
+@app.post("/api/digest/send-now")
+def post_digest_send_now(sess: dict = Depends(auth.current_session)):
+    """One digest now, to the configured address. Does not use up a scheduled
+    slot: this morning's real digest still goes."""
+    auth.require_owner(sess)
+    from app import digest  # noqa: PLC0415
+    out = digest.send("NOW")
+    status = 200 if out["result"] == "sent" else 409
+    if status != 200:
+        raise HTTPException(status_code=status, detail=f"The digest was not sent ({out['result']}).")
+    return {"ok": True, **{k: out[k] for k in ("digest_id", "subject", "counts") if k in out}}
+
+
+@app.on_event("startup")
 def _start_inbox_watch() -> None:
     from app import inbox_watch  # noqa: PLC0415
     inbox_watch.start()
