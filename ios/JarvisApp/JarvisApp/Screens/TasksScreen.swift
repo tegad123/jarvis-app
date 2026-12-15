@@ -40,7 +40,7 @@ struct TasksScreen: View {
 
     private var store: Bool { data?.source == "store" }
     private var canWrite: Bool { store && model.personKey != nil }
-    private var canManage: Bool { canWrite && model.isManager }
+    private var canManage: Bool { canWrite && (model.isManager || data?.board?.teamEdits == true) }
 
     private var roster: [SelectOption] {
         people.map { SelectOption(value: $0.personKey, label: $0.name.isEmpty ? $0.personKey : $0.name) }
@@ -199,6 +199,13 @@ struct TasksScreen: View {
                             },
                             onArchive: {
                                 Task { await mutate { try await model.client.archiveTask(id: task.taskId) } }
+                            },
+                            calendarEnabled: data?.board?.calendar == true,
+                            onPriority: { next in
+                                Task { await mutate { try await model.client.setTaskPriority(id: task.taskId, priority: next) } }
+                            },
+                            onCalendar: { on in
+                                Task { await mutate { try await model.client.setTaskCalendar(id: task.taskId, on: on) } }
                             })
                             .padding(.leading, 6)
                             .padding(.trailing, 16)
@@ -366,8 +373,19 @@ struct TaskRow: View {
     var onStatus: (String) -> Void
     var onAssign: (String?) -> Void
     var onArchive: () -> Void
+    var calendarEnabled: Bool = false
+    var onPriority: (String) -> Void = { _ in }
+    var onCalendar: (Bool) -> Void = { _ in }
+
+    private static let priorities = [
+        SelectOption(value: "high", label: "High"),
+        SelectOption(value: "medium", label: "Medium"),
+        SelectOption(value: "low", label: "Low"),
+    ]
 
     private var status: String { task.status ?? "open" }
+    private var onCalendarNow: Bool { (task.calendarOn ?? 0) == 1 }
+    private var showCalendar: Bool { calendarEnabled && canStatus && !settled }
     private var settled: Bool { status == "done" || status == "archived" }
 
     private var dueColor: Color {
@@ -430,13 +448,27 @@ struct TaskRow: View {
                         .foregroundStyle(Color.cfF2)
                         .lineLimit(2)
                 }
-                if canManage {
+                if canManage || showCalendar {
                     HStack(spacing: JM.Space.s1) {
-                        JMSelect(
-                            label: "Assignee", value: task.assignee ?? "",
-                            options: [SelectOption(value: "", label: "Unassigned")] + people,
-                            onChange: { onAssign($0.isEmpty ? nil : $0) })
-                        JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
+                        if showCalendar {
+                            JMButton(onCalendarNow ? "On calendar" : "Add to calendar", kind: .ghost, size: .sm) {
+                                onCalendar(!onCalendarNow)
+                            }
+                            .accessibilityValue(onCalendarNow ? "On" : "Off")
+                        }
+                        if canManage {
+                            if status != "archived" {
+                                JMSelect(
+                                    label: "Priority", value: task.priority ?? "medium",
+                                    options: Self.priorities,
+                                    onChange: { onPriority($0) })
+                            }
+                            JMSelect(
+                                label: "Assignee", value: task.assignee ?? "",
+                                options: [SelectOption(value: "", label: "Unassigned")] + people,
+                                onChange: { onAssign($0.isEmpty ? nil : $0) })
+                            JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
+                        }
                     }
                     .disabled(busy)
                 }

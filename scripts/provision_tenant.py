@@ -489,6 +489,28 @@ def approval_rules(manifest: dict) -> dict:
     return {"enabled": v.get("enabled") is True, "invite_guests": invite}
 
 
+def task_board(manifest: dict) -> dict:
+    """`task_board: {team_edits, calendar, roll_at}` (app/task_board.py):
+    team_edits lets anyone on the team tick a task done, set its priority,
+    reassign, archive and calendar it; calendar puts new tasks on their
+    person's own calendar as an all-day event that moves to today each
+    morning at roll_at (HH:MM, default 05:00) until it is done. Both off
+    unless true."""
+    v = manifest.get("task_board") or {}
+    if not isinstance(v, dict):
+        die("task_board must be a mapping")
+    unknown = set(v) - {"team_edits", "calendar", "roll_at"}
+    if unknown:
+        die(f"task_board has unknown keys: {sorted(unknown)}")
+    for k in ("team_edits", "calendar"):
+        if k in v and not isinstance(v[k], bool):
+            die(f"task_board.{k} must be true or false")
+    roll_at = str(v.get("roll_at", "05:00"))
+    if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", roll_at):
+        die("task_board.roll_at must be HH:MM")
+    return {"team_edits": v.get("team_edits") is True, "calendar": v.get("calendar") is True, "roll_at": roll_at}
+
+
 def channel_ask_with_owner(manifest: dict) -> dict:
     """`channel_ask_with_owner: {enabled}`: a person whose Ask is switched off
     in Settings → Team may still call the assistant in a group chat the owner
@@ -1174,6 +1196,7 @@ def build_client_config(manifest: dict, paths: dict, shipped: List[str], loadout
             "approval_expiry_by_event": approval_expiry_by_event(manifest),
             "digest": app_digest(manifest),
             "approval_rules": approval_rules(manifest),
+            "task_board": task_board(manifest),
             "lead_followup": lead_followup(manifest),
             "lead_cadence": lead_cadence(manifest),
             "browser": {"mode": browser_mode(manifest)},

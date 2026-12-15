@@ -619,6 +619,10 @@ public struct TaskItem: Decodable, Equatable, Identifiable {
     public var isOverdue: Bool?
     public var daysOpen: Int?
     public var dueLabel: String?
+    /// 1 when the task has its all-day event on its person's calendar (task_board.calendar).
+    public var calendarOn: Int?
+    /// The day that event is on now (YYYY-MM-DD).
+    public var calendarDay: String?
     public var id: String { taskId }
 
     enum CodingKeys: String, CodingKey {
@@ -629,6 +633,19 @@ public struct TaskItem: Decodable, Equatable, Identifiable {
         case isOverdue = "is_overdue"
         case daysOpen = "days_open"
         case dueLabel = "due_label"
+        case calendarOn = "calendar_on"
+        case calendarDay = "calendar_day"
+    }
+}
+
+/// The tenant's task_board settings. The server enforces both.
+public struct TaskBoard: Decodable, Equatable {
+    public var teamEdits: Bool
+    public var calendar: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case calendar
+        case teamEdits = "team_edits"
     }
 }
 
@@ -669,9 +686,10 @@ public struct TasksResponse: Decodable, Equatable {
     public var assignees: [TaskPerson]?
     /// How many tasks match, across every page.
     public var count: Int?
+    public var board: TaskBoard?
 
     enum CodingKeys: String, CodingKey {
-        case tasks, counts, source, notice, assignees, count
+        case tasks, counts, source, notice, assignees, count, board
         case bodiesVisible = "bodies_visible"
         case nextCursor = "next_cursor"
     }

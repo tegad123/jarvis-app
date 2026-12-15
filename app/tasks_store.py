@@ -197,6 +197,15 @@ def init() -> None:
         # REVIEW_NOT_REQUIRED, so adding it changes no existing row's meaning.
         if "reviewed_at" not in cols:
             conn.execute(f"ALTER TABLE tasks ADD COLUMN reviewed_at TEXT DEFAULT '{REVIEW_NOT_REQUIRED}'")
+        # The task's all-day event on its person's own calendar (app/task_calendar.py).
+        # Existing rows start off; only tasks created with task_board.calendar on
+        # start on.
+        if "calendar_on" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN calendar_on INTEGER NOT NULL DEFAULT 0")
+        if "calendar_event_id" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN calendar_event_id TEXT")
+        if "calendar_day" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN calendar_day TEXT")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tasks_private ON tasks(private, source_owner)")
         marked = _backfill_private(conn)
@@ -460,17 +469,19 @@ def create(title: str, created_by: str, **fields: Any) -> Dict[str, Any]:
         source_owner = assignee
 
     needs_review = bool(fields.get("needs_review"))
+    from . import task_board  # noqa: PLC0415
+    calendar_on = 1 if task_board.calendar() else 0
     now = _now()
     task_id = _new_id()
     conn = _ensure()
     conn.execute(
         "INSERT INTO tasks (task_id, title, detail, assignee, created_by, source, source_ref, "
         "priority, deadline, status, stale, created_at, updated_at, external_ref, "
-        "private, source_owner, reviewed_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?, ?, ?)",
+        "private, source_owner, reviewed_at, calendar_on) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?, ?, ?, ?)",
         (task_id, title, detail, assignee, created_by, source, fields.get("source_ref"),
          priority, deadline, now, now, external_ref, private, source_owner,
-         None if needs_review else REVIEW_NOT_REQUIRED),
+         None if needs_review else REVIEW_NOT_REQUIRED, calendar_on),
     )
     conn.commit()
     _bump(f"tasks_created.{source}")
@@ -589,6 +600,7 @@ def set_status(task_id: str, status: str, by: str) -> Dict[str, Any]:
             try:
                 from . import task_calendar
                 task_calendar.drop(task_id)
+                task_calendar.take_off(get(task_id))
             except Exception:
                 _bump("task_calendar_drop_failed")
     else:
@@ -606,6 +618,14 @@ def assign(task_id: str, assignee: Optional[str], by: str) -> Dict[str, Any]:
     if current is None:
         raise TaskNotFound(task_id)
     assignee = _check_assignee(assignee)
+    if assignee != current.get("assignee") and current.get("calendar_event_id"):
+        # The event is on the old person's calendar; the morning job (or the
+        # next toggle) puts it on the new person's.
+        try:
+            from . import task_calendar
+            task_calendar.take_off(current)
+        except Exception:
+            _bump("task_calendar_move_failed")
     conn = _ensure()
     conn.execute("UPDATE tasks SET assignee = ?, updated_at = ? WHERE task_id = ?",
                  (assignee, _now(), task_id))
@@ -629,11 +649,53 @@ def set_archived(task_id: str, archived: bool = True, by: Optional[str] = None) 
     if archived:
         conn.execute("UPDATE tasks SET status = 'archived', updated_at = ? WHERE task_id = ?",
                      (_now(), task_id))
+        conn.commit()
+        if current.get("calendar_event_id"):
+            try:
+                from . import task_calendar
+                task_calendar.take_off(get(task_id))
+            except Exception:
+                _bump("task_calendar_drop_failed")
     else:
         conn.execute("UPDATE tasks SET status = 'open', updated_at = ? WHERE task_id = ?",
                      (_now(), task_id))
     conn.commit()
     return get(task_id)
+
+
+def set_calendar(task_id: str, on: bool) -> Dict[str, Any]:
+    """The task's calendar switch. The event itself is task_calendar's."""
+    if get(task_id) is None:
+        raise TaskNotFound(task_id)
+    conn = _ensure()
+    conn.execute("UPDATE tasks SET calendar_on = ?, updated_at = ? WHERE task_id = ?",
+                 (1 if on else 0, _now(), task_id))
+    conn.commit()
+    _bump("tasks_calendar_on" if on else "tasks_calendar_off")
+    return get(task_id)
+
+
+def set_calendar_event(task_id: str, event_id: Optional[str], day: Optional[str]) -> None:
+    """Where the task's event is now; (None, None) once it is off the calendar.
+    Not updated_at: the event moving is not the task changing."""
+    conn = _ensure()
+    conn.execute("UPDATE tasks SET calendar_event_id = ?, calendar_day = ? WHERE task_id = ?",
+                 (event_id, day, task_id))
+    conn.commit()
+
+
+def calendar_due() -> List[Dict[str, Any]]:
+    """Tasks the morning job looks at: unfinished, reviewed and switched on, or
+    holding an event they should no longer have."""
+    rows = _ensure().execute(
+        "SELECT * FROM tasks WHERE (calendar_on = 1 AND status IN ('open','in_progress') AND " + _REVIEWED +
+        ") OR calendar_event_id IS NOT NULL ORDER BY created_at").fetchall()
+    return [_row(r) for r in rows]
+
+
+def by_calendar_event(event_id: str) -> Optional[Dict[str, Any]]:
+    r = _ensure().execute("SELECT * FROM tasks WHERE calendar_event_id = ?", (event_id,)).fetchone()
+    return _row(r) if r else None
 
 
 def set_stale(task_id: str, stale: bool = True, by: str = "jarvis") -> Dict[str, Any]:

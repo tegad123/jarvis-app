@@ -775,6 +775,15 @@ public final class JarvisClient {
             body: try Self.json(["assignee": assignee ?? NSNull()]))
     }
 
+    public func setTaskPriority(id: String, priority: String) async throws {
+        _ = try await send(method: "PATCH", path: "/api/tasks/\(Self.seg(id))", body: try Self.json(["priority": priority]))
+    }
+
+    /// The task's all-day event on its person's own calendar.
+    public func setTaskCalendar(id: String, on: Bool) async throws {
+        _ = try await send(method: "POST", path: "/api/tasks/\(Self.seg(id))/calendar", body: try Self.json(["on": on]))
+    }
+
     public func archiveTask(id: String) async throws {
         _ = try await send(method: "POST", path: "/api/tasks/\(Self.seg(id))/archive")
     }

@@ -604,6 +604,10 @@ export interface Task {
   created_at: string
   updated_at: string
   completed_at: string | null
+  /** 1 when the task has its all-day event on its person's calendar (task_board.calendar). */
+  calendar_on?: number
+  /** The day that event is on now (YYYY-MM-DD), or null. */
+  calendar_day?: string | null
 }
 
 export interface TasksResponse {
@@ -625,6 +629,8 @@ export interface TasksResponse {
   bodies_visible: boolean
   timezone?: string
   notice?: string
+  /** The tenant's task_board settings; the server enforces both. */
+  board?: { team_edits: boolean; calendar: boolean }
 }
 
 export interface LeadsResponse {

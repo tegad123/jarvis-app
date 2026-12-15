@@ -48,6 +48,19 @@ final class ListPerformanceTests: XCTestCase {
         XCTAssertTrue(page.tasks.isEmpty)
     }
 
+    func testTaskBoardAndCalendarFieldsDecode() throws {
+        let json = """
+        {"tasks":[{"task_id":"t1","title":"Call the bank","calendar_on":1,"calendar_day":"2026-12-16"}],
+         "source":"store","board":{"team_edits":true,"calendar":true}}
+        """.data(using: .utf8)!
+        let page = try JSONDecoder().decode(TasksResponse.self, from: json)
+        XCTAssertEqual(page.board, TaskBoard(teamEdits: true, calendar: true))
+        XCTAssertEqual(page.tasks[0].calendarOn, 1)
+        XCTAssertEqual(page.tasks[0].calendarDay, "2026-12-16")
+        let old = try JSONDecoder().decode(TasksResponse.self, from: #"{"tasks":[]}"#.data(using: .utf8)!)
+        XCTAssertNil(old.board)
+    }
+
     func testLeadPageAndChatHistoryDecodeThePageFields() throws {
         let leads = """
         {"leads":[],"count":300,"next_offset":80,"counts":{"all":300,"due":12,"needs_touch":4,"hot":1,"new":2},"source":"store"}
