@@ -485,6 +485,19 @@ export function archiveTask(id: string): Promise<{ ok: boolean; task: Task }> {
   return requestOk('/api/tasks/' + encodeURIComponent(id) + '/archive', { method: 'POST' })
 }
 
+/** Tasks read from this person's texts, waiting for Keep or Dismiss. */
+export function getTasksToReview(): Promise<{ tasks: Task[] }> {
+  return requestOk('/api/tasks/review')
+}
+
+/** Keep puts it on the list; Dismiss archives it. 409 means it was already reviewed. */
+export function reviewTask(id: string, decision: 'keep' | 'dismiss'): Promise<{ ok: boolean; task: Task }> {
+  return requestOk('/api/tasks/' + encodeURIComponent(id) + '/review', {
+    method: 'POST',
+    body: JSON.stringify({ decision }),
+  })
+}
+
 export async function getHealth(): Promise<HealthResponse> {
   const { body, status } = await request<HealthResponse>('/api/health')
   if (!body) throw new ApiError('Health check unavailable.', status)

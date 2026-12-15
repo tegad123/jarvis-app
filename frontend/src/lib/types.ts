@@ -512,6 +512,8 @@ export interface ApprovalsResponse {
   count: number
   counts: Record<ApprovalStatus, number>
   requests_path: string
+  /** Tasks from this person's texts waiting for Keep or Dismiss; null when it couldn't be counted. */
+  tasks_to_review?: number | null
 }
 
 /* ------------------------------------------------------------------- leads */

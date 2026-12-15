@@ -1100,7 +1100,15 @@ def get_approvals(
     # READ the tenant's world but must never approve on their behalf.
     auth.require_person(sess)
     _approvals_on()
-    return approvals_mod.query(status=status, person=auth.person_of(sess), role=auth.role_of(sess))
+    out = approvals_mod.query(status=status, person=auth.person_of(sess), role=auth.role_of(sess))
+    try:
+        out["tasks_to_review"] = len(tasks_store.review_queue(auth.person_of(sess)))
+    except Exception as exc:
+        threads_mod.bump_counter("tasks_review_count_failed")
+        logging.getLogger("app").error("approvals: tasks waiting for review could not be counted (%s)",
+                                       type(exc).__name__)
+        out["tasks_to_review"] = None
+    return out
 
 
 @app.post("/api/approvals/{request_id}")
@@ -1557,6 +1565,34 @@ def set_task_status(task_id: str, body: TaskStatus,
         raise HTTPException(status_code=404, detail="No such task.")
     except tasks_store.TaskError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+class TaskReview(BaseModel):
+    decision: str = Field(..., pattern=r"^(keep|dismiss)$")
+
+
+@app.get("/api/tasks/review")
+def get_tasks_review(sess: dict = Depends(_needs("tasks"))):
+    """Tasks read from this person's texts, waiting for them to keep or
+    dismiss. Only the person whose texts they came from sees them."""
+    auth.require_person(sess)
+    return {"tasks": tasks_store.review_queue(auth.person_of(sess))}
+
+
+@app.post("/api/tasks/{task_id}/review")
+def post_task_review(task_id: str, body: TaskReview, sess: dict = Depends(_needs("tasks"))):
+    auth.require_person(sess)
+    _tasks_writable()
+    task = tasks_store.get(task_id)
+    if task is None or task.get("source_owner") != auth.person_of(sess):
+        raise HTTPException(status_code=404, detail="No such task.")
+    try:
+        return {"ok": True, "task": _present_task(
+            tasks_store.review(task_id, body.decision, by=auth.person_of(sess)), sess)}
+    except tasks_store.TaskNotFound:
+        raise HTTPException(status_code=404, detail="No such task.")
+    except tasks_store.TaskError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/api/tasks/{task_id}/archive")

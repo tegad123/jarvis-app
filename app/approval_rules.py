@@ -12,6 +12,9 @@
   a calendar event.
 - Every approval saves why it was held, in words, and an approval nobody
   reviewed in time is shown as "Expired".
+- A task read from a person's texts waits in their Approvals (tasks
+  reviewed_at NULL) until they keep it or dismiss it; it is on no list, in
+  no digest and in no sweep until kept.
 
 It takes over `app.calendar_auto_add` and `app.approval_expiry_by_event`:
 when it is on, both behave as on.

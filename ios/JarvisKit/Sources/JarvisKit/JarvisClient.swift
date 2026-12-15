@@ -778,6 +778,20 @@ public final class JarvisClient {
         _ = try await send(method: "POST", path: "/api/tasks/\(Self.seg(id))/archive")
     }
 
+    /// Tasks read from this person's texts, waiting for Keep or Dismiss.
+    public func tasksToReview() async throws -> [TaskItem] {
+        struct Page: Decodable { var tasks: [TaskItem] }
+        let data = try await send(method: "GET", path: "/api/tasks/review")
+        return try APIDecoding.decode(Page.self, from: data).tasks
+    }
+
+    /// Keep puts it on the list; dismiss archives it.
+    public func reviewTask(id: String, keep: Bool) async throws {
+        _ = try await send(
+            method: "POST", path: "/api/tasks/\(Self.seg(id))/review",
+            body: try Self.json(["decision": keep ? "keep" : "dismiss"]))
+    }
+
     // MARK: Leads
 
     public func leads() async throws -> [LeadItem] {

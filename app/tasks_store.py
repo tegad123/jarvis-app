@@ -69,6 +69,9 @@ DB_PATH = Path(
 # exist so the API and the UI can validate and chip without a schema read.
 SOURCES = ("manual", "chat", "email", "meeting")
 PRIORITIES = ("high", "medium", "low")
+REVIEW_NOT_REQUIRED = "not_required"
+REVIEW_KEEP = "keep"
+REVIEW_DISMISS = "dismiss"
 STATUSES = ("open", "in_progress", "done", "archived")
 ACTIVE = ("open", "in_progress")
 PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
@@ -188,6 +191,12 @@ def init() -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
         if "source_owner" not in cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN source_owner TEXT")
+        # reviewed_at: NULL is a task from texts waiting for its person's
+        # review in Approvals (approval_rules); it is on no list until kept.
+        # Rows written before the column, or that need no review, carry
+        # REVIEW_NOT_REQUIRED, so adding it changes no existing row's meaning.
+        if "reviewed_at" not in cols:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN reviewed_at TEXT DEFAULT '{REVIEW_NOT_REQUIRED}'")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tasks_private ON tasks(private, source_owner)")
         marked = _backfill_private(conn)
@@ -450,19 +459,26 @@ def create(title: str, created_by: str, **fields: Any) -> Dict[str, Any]:
     elif private and not source_owner:
         source_owner = assignee
 
+    needs_review = bool(fields.get("needs_review"))
     now = _now()
     task_id = _new_id()
     conn = _ensure()
     conn.execute(
         "INSERT INTO tasks (task_id, title, detail, assignee, created_by, source, source_ref, "
         "priority, deadline, status, stale, created_at, updated_at, external_ref, "
-        "private, source_owner) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?, ?)",
+        "private, source_owner, reviewed_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?, ?, ?)",
         (task_id, title, detail, assignee, created_by, source, fields.get("source_ref"),
-         priority, deadline, now, now, external_ref, private, source_owner),
+         priority, deadline, now, now, external_ref, private, source_owner,
+         None if needs_review else REVIEW_NOT_REQUIRED),
     )
     conn.commit()
     _bump(f"tasks_created.{source}")
+    if needs_review:
+        # Waiting in its person's Approvals: no feed line, no assignment push
+        # until it is kept.
+        _bump("tasks_review_waiting")
+        return get(task_id)
 
     # "Created a task: Call the title company — for Omar Reyes". The id, the
     # source slug and the priority word are internal: they live in `detail`.
@@ -736,7 +752,8 @@ def query(status: Union[None, str, Sequence[str]] = None,
           stale: Optional[bool] = None, archived: bool = False) -> List[Dict[str, Any]]:
     """The team list. Filters are SQL. Newest open work is first and finished
     work sinks, so a task added today sits above one from last month."""
-    sql = ["SELECT * FROM tasks WHERE status " + ("= 'archived'" if archived else "!= 'archived'")]
+    sql = ["SELECT * FROM tasks WHERE status " + ("= 'archived'" if archived else "!= 'archived'"),
+           f"AND {_REVIEWED}"]
     args: List[Any] = []
     if status:
         wanted = [status] if isinstance(status, str) else list(status)
@@ -805,17 +822,64 @@ def _private_sql() -> str:
 
 
 def _scope_sql(person: Optional[str], role: Optional[str], unscoped: bool = False) -> Tuple[str, List[Any]]:
-    """The WHERE fragment for one viewer. unscoped is the internal full table."""
+    """The WHERE fragment for one viewer. unscoped is the internal full table.
+    A task waiting for review (reviewed_at NULL) is on no list."""
     if unscoped:
-        return "1 = 1", []
+        return _REVIEWED, []
     shape = _private_sql()
     if not person or role == "operator":
-        return f"NOT {shape}", []
+        return f"{_REVIEWED} AND NOT {shape}", []
     return (
-        f"(NOT {shape} OR source_owner = ? OR assignee = ? "
+        f"{_REVIEWED} AND (NOT {shape} OR source_owner = ? OR assignee = ? "
         f"OR (created_by = ? AND created_by != 'jarvis'))",
         [person, person, person],
     )
+
+
+_REVIEWED = "reviewed_at IS NOT NULL"
+
+
+def review_queue(person: Optional[str]) -> List[Dict[str, Any]]:
+    """Tasks from this person's texts waiting for them to keep or dismiss,
+    oldest first. Only the source owner reviews: the texts were theirs."""
+    if not person:
+        return []
+    rows = _ensure().execute(
+        "SELECT * FROM tasks WHERE reviewed_at IS NULL AND status IN ('open','in_progress') "
+        "AND source_owner = ? ORDER BY created_at ASC", (person,)).fetchall()
+    return [present(_row(r), person) for r in rows]
+
+
+def review(task_id: str, decision: str, by: str) -> Dict[str, Any]:
+    """Keep (it joins the list, with its feed line) or dismiss (archived).
+    TaskNotFound for an unknown id; TaskError when it is not waiting or the
+    decision is unknown. Recorded once: the update is conditional on NULL."""
+    decision = (decision or "").strip().lower()
+    if decision not in (REVIEW_KEEP, REVIEW_DISMISS):
+        raise TaskError("Decision must be keep or dismiss.")
+    current = get(task_id)
+    if current is None:
+        raise TaskNotFound(task_id)
+    now = _now()
+    conn = _ensure()
+    status_sql = ", status = 'archived'" if decision == REVIEW_DISMISS else ""
+    cur = conn.execute(f"UPDATE tasks SET reviewed_at = ?, updated_at = ?{status_sql} "
+                       "WHERE task_id = ? AND reviewed_at IS NULL", (now, now, task_id))
+    conn.commit()
+    if cur.rowcount != 1:
+        raise TaskError("That task is not waiting for review.")
+    _bump(f"tasks_review_{decision}")
+    if decision == REVIEW_KEEP:
+        assignee = current.get("assignee")
+        line = f"{task_id} · {SOURCE_DISPLAY.get(current['source'], current['source'])} · priority " \
+               f"{current['priority']} · kept from texts by {_display_name(by)}"
+        if current.get("deadline"):
+            line += f" · due {current['deadline']}"
+        headline = f"Created a task: {current['title']}"
+        if assignee:
+            headline += f" — for {_display_name(assignee)}"
+        _emit(headline, line, "task.created", task_id, assignee, assignee)
+    return get(task_id)
 
 
 def can_see(task: Dict[str, Any], person: Optional[str], role: Optional[str]) -> bool:
