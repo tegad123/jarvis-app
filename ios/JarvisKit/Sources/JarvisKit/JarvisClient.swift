@@ -861,6 +861,11 @@ public final class JarvisClient {
         put("property", draft.property)
         put("temperature", draft.temperature)
         put("notes", draft.notes)
+        put("price_point", draft.budget)
+        put("pre_approved", draft.preApproved)
+        put("timeline", draft.timeline)
+        put("rent_own", draft.rentOwn)
+        if draft.rentOwn == "rent" { put("lease_expiration", draft.leaseExpiration) }
         if includeOwner { put("owner_person", draft.owner) }
         _ = try await send(method: "POST", path: "/api/leads", body: try Self.json(payload))
     }

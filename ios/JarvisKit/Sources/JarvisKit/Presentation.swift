@@ -437,6 +437,29 @@ public enum LeadDates {
 
 public enum LeadWording {
     public static let temperatures = ["Hot", "Warm", "Cold"]
+    /// The lead form's closed answers (value, label). The API refuses anything else.
+    public static let preApproved = [("yes", "Pre-approved"), ("no", "Not pre-approved")]
+    public static let rentOwn = [("rent", "Rents"), ("own", "Owns")]
+
+    /// "Budget $450k · Pre-approved · Timeline 3-6 months · Rents, lease ends 2027-05-31"
+    public static func qualifiers(_ lead: LeadItem) -> [String] {
+        var out: [String] = []
+        if let b = lead.pricePoint, !b.isEmpty { out.append("Budget \(b)") }
+        switch lead.preApproved ?? "" {
+        case "yes": out.append("Pre-approved")
+        case "no": out.append("Not pre-approved")
+        default: break
+        }
+        if let t = lead.timeline, !t.isEmpty { out.append("Timeline \(t)") }
+        switch lead.rentOwn ?? "" {
+        case "rent":
+            let end = lead.leaseExpiration ?? ""
+            out.append(end.isEmpty ? "Rents" : "Rents, lease ends \(end)")
+        case "own": out.append("Owns")
+        default: break
+        }
+        return out
+    }
     public static let temperatureCycle = ["", "Cold", "Warm", "Hot"]
     public static let pipelineCycle = ["New", "Contacted", "Touring", "Offer Made", "Closed", "Lost"]
     public static let statusCycle = ["No Response", "Responded", "Scheduled", "Not Interested", "Closed", "Dead? (confirm)", "Dead", "Won", "Lost"]

@@ -48,6 +48,18 @@ final class ListPerformanceTests: XCTestCase {
         XCTAssertTrue(page.tasks.isEmpty)
     }
 
+    func testLeadDetailQualifiersDecodeAndRead() throws {
+        let json = """
+        {"lead_id":"l1","name":"Jena","notes":"Wants a yard","price_point":"$450k","pre_approved":"yes",
+         "timeline":"3-6 months","rent_own":"rent","lease_expiration":"2027-05-31"}
+        """.data(using: .utf8)!
+        let lead = try JSONDecoder().decode(LeadItem.self, from: json)
+        XCTAssertEqual(LeadWording.qualifiers(lead),
+                       ["Budget $450k", "Pre-approved", "Timeline 3-6 months", "Rents, lease ends 2027-05-31"])
+        let bare = try JSONDecoder().decode(LeadItem.self, from: #"{"lead_id":"l2","name":"Omar"}"#.data(using: .utf8)!)
+        XCTAssertEqual(LeadWording.qualifiers(bare), [])
+    }
+
     func testTaskBoardAndCalendarFieldsDecode() throws {
         let json = """
         {"tasks":[{"task_id":"t1","title":"Call the bank","calendar_on":1,"calendar_day":"2026-12-16"}],

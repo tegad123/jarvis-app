@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button, FilterChips } from '../jm'
 import { ErrorLine, Field, Sheet } from '../jm/shared/primitives'
-import { Unauthorized, getLead, logLeadTouch } from '../lib/api'
+import { Unauthorized, getLead, logLeadTouch, patchLead } from '../lib/api'
+import { PRE_APPROVED, RENT_OWN, qualifierLine } from '../lib/leadFields'
 import type { LeadDetailResponse, LeadTouch, LeadTouchKind } from '../lib/types'
 import { dueLabel } from '../lib/leadDates'
 
@@ -60,6 +61,14 @@ export default function LeadSheet({
   const [missed, setMissed] = useState(false)
   const [note, setNote] = useState('')
   const [next, setNext] = useState('')
+  const [details, setDetails] = useState<null | {
+    price_point: string
+    pre_approved: string
+    timeline: string
+    rent_own: string
+    lease_expiration: string
+    notes: string
+  }>(null)
 
   const load = useCallback(async () => {
     try {
@@ -97,7 +106,31 @@ export default function LeadSheet({
     }
   }
 
+  const saveDetails = async () => {
+    if (!details) return
+    setBusy(true)
+    try {
+      await patchLead(leadId, {
+        price_point: details.price_point.trim(),
+        pre_approved: details.pre_approved as '' | 'yes' | 'no',
+        timeline: details.timeline.trim(),
+        rent_own: details.rent_own as '' | 'rent' | 'own',
+        lease_expiration: details.rent_own === 'rent' ? details.lease_expiration : '',
+        notes: details.notes,
+      })
+      setDetails(null)
+      await load()
+      onChanged()
+    } catch (err) {
+      if (err instanceof Unauthorized) return onUnauthorized()
+      setError('Those details did not save.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const lead = data?.lead
+  const quals = lead ? qualifierLine(lead) : []
   const due = lead ? dueLabel(lead.next_follow_up, data?.today, lead.status) : null
 
   return (
@@ -121,8 +154,87 @@ export default function LeadSheet({
               {[lead.status || 'New', lead.temperature, lead.price, lead.source].filter(Boolean).join(' · ')}
             </span>
             {due && <span className={due.now ? 'font-medium text-jm-accent-text' : 'text-jm-fg-secondary'}>{due.text}</span>}
-            {lead.notes && <p className="m-0 whitespace-pre-wrap text-jm-fg">{lead.notes}</p>}
+            {quals.length > 0 && <span className="text-jm-fg-secondary">{quals.join(' · ')}</span>}
+            {lead.notes && (
+              <div className="grid gap-[2px]">
+                <span className="text-jm-caption text-jm-fg-secondary">Detailed notes</span>
+                <p className="m-0 whitespace-pre-wrap text-jm-fg">{lead.notes}</p>
+              </div>
+            )}
+            {canEdit && !details && (
+              <div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    setDetails({
+                      price_point: lead.price_point ?? '',
+                      pre_approved: lead.pre_approved ?? '',
+                      timeline: lead.timeline ?? '',
+                      rent_own: lead.rent_own ?? '',
+                      lease_expiration: lead.lease_expiration ?? '',
+                      notes: lead.notes ?? '',
+                    })
+                  }
+                >
+                  Edit details
+                </Button>
+              </div>
+            )}
           </div>
+
+          {canEdit && details && (
+            <form
+              data-testid="lead-details"
+              className="grid gap-jm-3 rounded-jm-lg border border-jm-border bg-jm-panel p-jm-4"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (!busy) void saveDetails()
+              }}
+            >
+              <span className="text-jm-label text-jm-fg">Details</span>
+              <div className="grid gap-jm-2 sm:grid-cols-2">
+                <Field value={details.price_point} onChange={(e) => setDetails({ ...details, price_point: e.target.value })} placeholder="Budget" aria-label="Budget" />
+                <Field value={details.timeline} onChange={(e) => setDetails({ ...details, timeline: e.target.value })} placeholder="Timeline (e.g. 3–6 months)" aria-label="Timeline" />
+              </div>
+              <FilterChips
+                label="Pre-approved"
+                options={PRE_APPROVED}
+                active={details.pre_approved || null}
+                allLabel="Not sure"
+                onChange={(v) => setDetails({ ...details, pre_approved: v ?? '' })}
+              />
+              <FilterChips
+                label="Rent or own"
+                options={RENT_OWN}
+                active={details.rent_own || null}
+                allLabel="Not sure"
+                onChange={(v) => setDetails({ ...details, rent_own: v ?? '' })}
+              />
+              {details.rent_own === 'rent' && (
+                <label className="flex flex-wrap items-center gap-jm-2 text-jm-body-sm text-jm-fg-secondary">
+                  Lease ends
+                  <Field className="w-full sm:w-auto" type="date" value={details.lease_expiration} onChange={(e) => setDetails({ ...details, lease_expiration: e.target.value })} aria-label="Lease expiration" />
+                </label>
+              )}
+              <textarea
+                value={details.notes}
+                onChange={(e) => setDetails({ ...details, notes: e.target.value })}
+                placeholder="Detailed notes"
+                aria-label="Detailed notes"
+                rows={4}
+                className="w-full resize-y rounded-jm-md border border-jm-border-strong bg-jm-bg px-jm-4 py-jm-2 font-jm text-jm-body-sm text-jm-fg focus-visible:shadow-jm-focus focus-visible:outline-none"
+              />
+              <div className="flex gap-jm-2">
+                <Button type="submit" variant="primary" disabled={busy}>
+                  Save details
+                </Button>
+                <Button variant="ghost" onClick={() => setDetails(null)}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
 
           {canEdit && (
             <form

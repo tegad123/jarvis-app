@@ -259,9 +259,33 @@
               "Cold"
             ]
           },
+          "pre_approved": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "description": "Only if they said whether they are pre-approved for a loan."
+          },
+          "timeline": {
+            "type": "string",
+            "description": "When they want to move, in their words, e.g. '3-6 months'."
+          },
+          "rent_own": {
+            "type": "string",
+            "enum": [
+              "rent",
+              "own"
+            ],
+            "description": "Whether they rent or own where they live now, if they said."
+          },
+          "lease_expiration": {
+            "type": "string",
+            "description": "YYYY-MM-DD, when their lease ends, if they rent and said."
+          },
           "notes": {
             "type": "string",
-            "description": "What they want, in a sentence, e.g. 'wants 3 bed, pre-approved'."
+            "description": "Detailed notes: what they want, in their words, e.g. 'wants 3 bed near Zilker, flexible on closing'."
           },
           "next_follow_up": {
             "type": "string",

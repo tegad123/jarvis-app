@@ -186,6 +186,11 @@ _LEAD_COLUMNS = (
     ("nudge_count", "INTEGER"),     # copied from the sheet; nothing here increments it
     ("last_nudge_at", "TEXT"),      # Last Nudge Date, as a calendar day
     ("archive_bucket", "TEXT"),     # old | purchased | sold | '' 
+    # The lead form's qualifying questions. Budget is price_point.
+    ("pre_approved", "TEXT"),       # yes | no | ''
+    ("timeline", "TEXT"),           # their words: "3-6 months", "after the school year"
+    ("rent_own", "TEXT"),           # rent | own | ''
+    ("lease_expiration", "TEXT"),   # YYYY-MM-DD, when they rent
 )
 _SEND_LOG_DDL = """
 CREATE TABLE IF NOT EXISTS lead_send_log (
@@ -244,7 +249,34 @@ def _row(r: sqlite3.Row) -> Dict[str, Any]:
 FIELDS = ("name", "email", "phone", "property", "price_point", "source", "notes",
           "status", "temperature", "follow_up", "pipeline", "owner_person", "thread_id",
           "last_activity_at", "next_touch_at", "external_ref", "capture_date",
-          "internal_email", "nudge_count", "last_nudge_at", "archive_bucket")
+          "internal_email", "nudge_count", "last_nudge_at", "archive_bucket",
+          "pre_approved", "timeline", "rent_own", "lease_expiration")
+QUALIFY_FIELDS = ("pre_approved", "timeline", "rent_own", "lease_expiration")
+PRE_APPROVED = ("yes", "no")
+RENT_OWN = ("rent", "own")
+
+
+def canonical_qualifiers(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """The lead form's answers, normalised: '' clears one. Anything outside
+    the closed lists is a LeadError, never a new value."""
+    out = dict(fields)
+    for key, allowed in (("pre_approved", PRE_APPROVED), ("rent_own", RENT_OWN)):
+        if key in out and out[key] is not None:
+            v = str(out[key]).strip().lower()
+            if v and v not in allowed:
+                raise LeadError(f"{key} must be {' or '.join(allowed)}.")
+            out[key] = v
+    if out.get("timeline") is not None and "timeline" in out:
+        out["timeline"] = str(out["timeline"]).strip()[:80]
+    if "lease_expiration" in out and out["lease_expiration"] is not None:
+        v = str(out["lease_expiration"]).strip()
+        if v:
+            try:
+                date.fromisoformat(v)
+            except ValueError:
+                raise LeadError("lease_expiration must be a date, YYYY-MM-DD.")
+        out["lease_expiration"] = v
+    return out
 
 
 def _emit(headline: str, detail: str, kind: str,
@@ -291,7 +323,7 @@ def create(name: str, created_by: str = "user", emit: bool = True, **fields: Any
     if created_by not in ("user", "jarvis"):
         raise LeadError("created_by must be 'user' or 'jarvis'.")
 
-    data = {k: fields.get(k) for k in FIELDS}
+    data = canonical_qualifiers({k: fields.get(k) for k in FIELDS})
     data["name"] = name
     # Blank response → No Response. Blank pipeline → New, unless the caller
     # passed "" (a freeform follow-up note is not a stage). These are the
@@ -348,7 +380,7 @@ def update(lead_id: str, **fields: Any) -> Dict[str, Any]:
     current = get(lead_id)
     if current is None:
         raise LeadNotFound(lead_id)
-    sets = {k: v for k, v in fields.items() if k in FIELDS}
+    sets = canonical_qualifiers({k: v for k, v in fields.items() if k in FIELDS})
     if not sets:
         return current
     conn = _ensure()

@@ -1256,6 +1256,10 @@ class LeadCreate(BaseModel):
     owner_person: Optional[str] = Field(None, max_length=64)
     thread_id: Optional[str] = Field(None, max_length=64)
     next_touch_at: Optional[str] = Field(None, max_length=40)
+    pre_approved: Optional[str] = Field(None, pattern=r"^(yes|no|)$")
+    timeline: Optional[str] = Field(None, max_length=80)
+    rent_own: Optional[str] = Field(None, pattern=r"^(rent|own|)$")
+    lease_expiration: Optional[str] = Field(None, pattern=r"^(\d{4}-\d{2}-\d{2}|)$")
 
 
 class LeadPatch(BaseModel):
@@ -1278,6 +1282,10 @@ class LeadPatch(BaseModel):
     owner_person: Optional[str] = Field(None, max_length=64)
     thread_id: Optional[str] = Field(None, max_length=64)
     next_touch_at: Optional[str] = Field(None, max_length=40)
+    pre_approved: Optional[str] = Field(None, pattern=r"^(yes|no|)$")
+    timeline: Optional[str] = Field(None, max_length=80)
+    rent_own: Optional[str] = Field(None, pattern=r"^(rent|own|)$")
+    lease_expiration: Optional[str] = Field(None, pattern=r"^(\d{4}-\d{2}-\d{2}|)$")
 
 
 class LeadTouch(BaseModel):
@@ -1340,7 +1348,10 @@ def _closed_lead_fields(fields: dict) -> dict:
             raise HTTPException(status_code=422, detail=str(exc))
     if "archive_bucket" in fields and fields["archive_bucket"] not in ("", *leads_store.ARCHIVE_BUCKETS):
         raise HTTPException(status_code=422, detail="archive_bucket must be old, purchased or sold.")
-    return fields
+    try:
+        return leads_store.canonical_qualifiers(fields)
+    except leads_store.LeadError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.post("/api/leads", status_code=201)
@@ -1378,7 +1389,9 @@ def get_lead(lead_id: str, sess: dict = Depends(_needs("leads"))):
     row.update({"email": (lead.get("email") or "") if bodies else "",
                 "phone": (lead.get("phone") or "") if bodies else "",
                 "source": lead.get("source") or "", "owner_person": lead.get("owner_person") or "",
-                "notes": (lead.get("notes") or "") if bodies else ""})
+                "notes": (lead.get("notes") or "") if bodies else "",
+                "price_point": (lead.get("price_point") or "") if bodies else "",
+                **{k: (lead.get(k) or "") if bodies else "" for k in leads_store.QUALIFY_FIELDS}})
     return {"lead": row, "timeline": timeline, "today": leads_store.today_local().isoformat()}
 
 

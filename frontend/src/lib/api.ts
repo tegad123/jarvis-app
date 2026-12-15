@@ -361,7 +361,13 @@ export interface LeadInput {
   property?: string
   price_point?: string
   source?: string
+  /** Detailed notes. */
   notes?: string
+  pre_approved?: '' | 'yes' | 'no'
+  timeline?: string
+  rent_own?: '' | 'rent' | 'own'
+  /** YYYY-MM-DD, or '' to clear. */
+  lease_expiration?: string
   status?: string
   temperature?: string
   follow_up?: string

@@ -719,12 +719,27 @@ public struct LeadItem: Decodable, Equatable, Identifiable {
     public var externalRef: String?
     public var phone: String?
     public var email: String?
+    /// Detailed notes.
     public var notes: String?
     public var source: String?
+    /// Budget, as typed. In the detail payload only.
+    public var pricePoint: String?
+    /// yes, no or "".
+    public var preApproved: String?
+    public var timeline: String?
+    /// rent, own or "".
+    public var rentOwn: String?
+    /// YYYY-MM-DD or "".
+    public var leaseExpiration: String?
     public var id: String { leadId }
 
     enum CodingKeys: String, CodingKey {
         case name, property, price, date, status, pipeline, temperature, agent, tab, phone, email, notes, source
+        case timeline
+        case pricePoint = "price_point"
+        case preApproved = "pre_approved"
+        case rentOwn = "rent_own"
+        case leaseExpiration = "lease_expiration"
         case leadId = "lead_id"
         case followUp = "follow_up"
         case nextFollowUp = "next_follow_up"
@@ -808,7 +823,14 @@ public struct LeadDraft: Equatable {
     public var email = ""
     public var property = ""
     public var temperature = ""
+    /// Detailed notes.
     public var notes = ""
+    public var budget = ""
+    public var preApproved = ""
+    public var timeline = ""
+    public var rentOwn = ""
+    /// YYYY-MM-DD; sent only when rentOwn is "rent".
+    public var leaseExpiration = ""
     /// Owner or admin only; the API refuses it from a member.
     public var owner = ""
 
