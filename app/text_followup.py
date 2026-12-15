@@ -3,13 +3,15 @@
 For each person with a Mac connected: every conversation (group chats too)
 whose newest message is from someone else, older than `older_than_hours` and
 newer than `lookback_days`. At each of `times_local` (the tenant's timezone)
-the person gets one email from their own Gmail to themselves: that list, or
-"you're all caught up". broker.send_to_self is the only way it sends.
+the person gets one email: that list, or "you're all caught up". It comes
+from their own Gmail to themselves (send_from: self, broker.send_to_self), or
+from Jarvis's mailbox to their address (send_from: assistant,
+broker.send_reminder_from_assistant) so it stays out of their Sent folder.
 Machine notices and cold sales pitches are left off. A real person's text
 stays, including a short "Ok" / "Thanks" / "Got it" and a photo with no caption.
 
 app.text_followup in tenant config: {enabled, times_local, older_than_hours,
-lookback_days}. Off unless enabled.
+lookback_days, send_from}. Off unless enabled; send_from defaults to self.
 
 ONE SLOT, NOT A BACKLOG: only the latest passed time is served, and not at
 all once it is more than GRACE old (the app was down). Which slot each person
@@ -32,7 +34,9 @@ from . import threads as threads_mod
 
 log = logging.getLogger("app.text_followup")
 
-DEFAULTS = {"enabled": False, "times_local": ["07:00", "17:00"], "older_than_hours": 2, "lookback_days": 7}
+DEFAULTS = {"enabled": False, "times_local": ["07:00", "17:00"], "older_than_hours": 2, "lookback_days": 7,
+            "send_from": "self"}
+SEND_FROM = ("self", "assistant")
 GRACE = timedelta(hours=2)
 TICK_SECONDS = 300
 FIRST_TICK_SECONDS = 60
@@ -58,6 +62,11 @@ def settings() -> Dict[str, Any]:
         return {**out, "enabled": False}
     if isinstance(raw, dict):
         out.update({k: raw[k] for k in DEFAULTS if k in raw})
+    if out["send_from"] not in SEND_FROM:
+        threads_mod.bump_counter("text_followup_send_from_invalid")
+        log.error("text_followup: send_from=%r is not self or assistant; sending from the person's own Gmail",
+                  out["send_from"])
+        out["send_from"] = "self"
     return out
 
 
@@ -466,7 +475,10 @@ def send_now(person: str, now: Optional[datetime] = None, kind: str = "now",
     now = now or datetime.now(timezone.utc)
     items = waiting(person, now)
     subject, body, page = compose(items, label((slot or now).astimezone(tz)), now, tz)
-    status, content = broker.send_to_self(person, subject, body, kind, html=page)
+    if settings()["send_from"] == "assistant":
+        status, content = broker.send_reminder_from_assistant(person, subject, body, kind, html=page)
+    else:
+        status, content = broker.send_to_self(person, subject, body, kind, html=page)
     result = "sent" if status == 200 else (content.get("error") or f"http_{status}")
     threads_mod.bump_counter("text_followup_sent" if status == 200 else f"text_followup_{result}")
     if status != 200:
@@ -533,7 +545,7 @@ def tick(now: Optional[datetime] = None) -> Dict[str, str]:
             else:
                 done[person] = send_now(person, now, kind=key, slot=due)["result"]
                 if done[person] not in ("sent", "not_connected", "feature_off", "shadowed", "writes_disabled",
-                                        "sentinel_denied", "recipient_refused", "not_self"):
+                                        "sentinel_denied", "recipient_refused", "not_self", "no_address"):
                     continue
             state[person] = {"slot": key, "result": done[person], "at": now.isoformat()}
         _save_state(state)

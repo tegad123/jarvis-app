@@ -917,11 +917,15 @@ public struct ReplyReminder: Decodable, Equatable {
     public var timesLocal: [String]?
     public var to: String?
     public var sendOn: Bool?
+    /// "self" (their own Gmail) or "assistant" (Yamin's mailbox).
+    public var sendFrom: String?
+    public var from: String?
 
     enum CodingKeys: String, CodingKey {
-        case enabled, to
+        case enabled, to, from
         case timesLocal = "times_local"
         case sendOn = "send_on"
+        case sendFrom = "send_from"
     }
 }
 

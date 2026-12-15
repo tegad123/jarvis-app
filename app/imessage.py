@@ -294,11 +294,20 @@ def _reminder(who: str) -> Dict[str, Any]:
     from . import accounts, google_connection, text_followup  # noqa: PLC0415
     cfg = text_followup.settings()
     g = google_connection.person_status(who)
-    return {"enabled": bool(cfg.get("enabled")), "times_local": list(cfg.get("times_local") or []),
-            "older_than_hours": cfg.get("older_than_hours"), "lookback_days": cfg.get("lookback_days"),
-            "to": g.get("google_email") if g.get("status") == google_connection.STATUS_CONNECTED else None,
-            "google_status": g.get("status"), "send_on": accounts.feature_on(who, "send"),
-            "last": text_followup.last(who)}
+    own = g.get("google_email") if g.get("status") == google_connection.STATUS_CONNECTED else None
+    out = {"enabled": bool(cfg.get("enabled")), "times_local": list(cfg.get("times_local") or []),
+           "older_than_hours": cfg.get("older_than_hours"), "lookback_days": cfg.get("lookback_days"),
+           "send_from": cfg.get("send_from"), "to": own, "from": own,
+           "google_status": g.get("status"), "send_on": accounts.feature_on(who, "send"),
+           "last": text_followup.last(who)}
+    if cfg.get("send_from") == "assistant":
+        # From Jarvis's mailbox to their address: their own Google and their
+        # own send switch play no part.
+        box = google_connection.status_public()
+        mailbox = box.get("google_email") if box.get("status") == google_connection.STATUS_CONNECTED else None
+        addr = accounts.normalize_email((accounts.get(who) or {}).get("email") or "") or own
+        out.update({"to": addr if mailbox else None, "from": mailbox, "send_on": True})
+    return out
 
 
 @settings_router.post("/reminder/email")
@@ -306,13 +315,19 @@ def post_reminder_email(sess: dict = Depends(auth.current_session)):
     """Email me the texts waiting for my reply, now. Doesn't touch the schedule."""
     who = _person(sess)
     auth.require_feature(sess, "imessage")
-    auth.require_feature(sess, "send")
     from . import text_followup  # noqa: PLC0415
+    assistant = text_followup.settings().get("send_from") == "assistant"
+    if not assistant:
+        auth.require_feature(sess, "send")
     if not text_followup.settings().get("enabled"):
         raise HTTPException(status_code=409, detail="Reply reminders are off for this account.")
     out = text_followup.send_now(who)
     if out["result"] == "not_connected":
-        raise HTTPException(status_code=409, detail="Connect your Google first, so Jarvis can email you.")
+        raise HTTPException(status_code=409, detail=(
+            "Jarvis's mailbox isn't connected, so the reminder can't go out." if assistant
+            else "Connect your Google first, so Jarvis can email you."))
+    if out["result"] == "no_address":
+        raise HTTPException(status_code=409, detail="There's no email address on your account to send it to.")
     if out["result"] != "sent":
         raise HTTPException(status_code=502 if out["status"] >= 500 else 409,
                             detail=f"The reminder wasn't sent ({out['result']}).")
