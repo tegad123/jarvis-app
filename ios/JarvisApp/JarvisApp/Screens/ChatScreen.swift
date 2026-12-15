@@ -21,6 +21,9 @@ struct ChatScreen: View {
     var onConsumeOpening: () -> Void = {}
     var onApprovals: () -> Void = {}
     var onNewChat: () -> Void = {}
+    /// Just created: open on "add people", with Done.
+    var startAdding = false
+    var onAddingDone: () -> Void = {}
 
     private struct Turn: Equatable {
         var question: String
@@ -210,6 +213,7 @@ struct ChatScreen: View {
             }
         }
         .background(Color.cfBg.ignoresSafeArea())
+        .onAppear { if startAdding { membersOpen = true } }
         .jmSheet(isPresented: membersOpen, onClose: closeMembers) {
             MembersSheet(
                 channelName: thread.name,
@@ -219,6 +223,8 @@ struct ChatScreen: View {
                 canManage: canManageMembers,
                 busy: membersBusy,
                 error: membersError,
+                startAdding: startAdding,
+                onDone: startAdding ? { closeMembers(); onAddingDone() } : nil,
                 onAdd: { key in
                     Task {
                         await changeMembers("Could not add them.") {
@@ -255,7 +261,7 @@ struct ChatScreen: View {
                 onConsumeOpening()
             }
             await load()
-            if let queue = try? await model.client.approvals() {
+            if model.isManager, let queue = try? await model.client.approvals() {
                 guard !Task.isCancelled else { return }
                 approvals = queue
             }
@@ -1569,6 +1575,10 @@ struct MembersSheet: View {
     var onAdd: (String) -> Void
     var onRemove: (String) -> Void
     var onClose: () -> Void
+    /// Opens with the people to add already showing.
+    var startAdding = false
+    /// Right after creating a channel: a Done button that closes the step.
+    var onDone: (() -> Void)?
 
     @State private var adding = false
 
@@ -1658,7 +1668,12 @@ struct MembersSheet: View {
             if let error, !error.isEmpty {
                 ErrorLine(error)
             }
+            if let onDone {
+                JMButton("Done", kind: .primary, wide: true, tall: true, action: onDone)
+                    .disabled(busy)
+            }
         }
+        .onAppear { if startAdding { adding = true } }
     }
 }
 

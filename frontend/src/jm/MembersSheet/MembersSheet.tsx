@@ -27,6 +27,8 @@ export interface MembersSheetProps {
   defaultAdding?: boolean
   readOnlyNote?: string
   inline?: boolean
+  /** Right after creating a channel: a Done button that closes the step. */
+  onDone?: () => void
 }
 
 export function MembersSheet(p: MembersSheetProps) {
@@ -101,6 +103,11 @@ export function MembersSheet(p: MembersSheetProps) {
         <p className="m-0 text-jm-caption text-jm-fg-secondary">{p.readOnlyNote ?? 'Only an owner or admin can change who is in this channel.'}</p>
       )}
       {p.error && <ErrorLine>{p.error}</ErrorLine>}
+      {p.onDone && (
+        <Button variant="primary" className="min-h-jm-touch w-full" disabled={p.busy} onClick={p.onDone}>
+          Done
+        </Button>
+      )}
     </Sheet>
   )
 }

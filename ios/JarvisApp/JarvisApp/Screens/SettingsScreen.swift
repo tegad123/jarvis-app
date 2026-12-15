@@ -121,7 +121,6 @@ struct SettingsScreen: View {
                     MacMessagesSection()
                 }
                 if manager {
-                    TeamSection()
                     ChannelsSection()
                 }
 
@@ -182,6 +181,28 @@ struct SettingsScreen: View {
             phase = .idle
             problem = model.problem(for: error, message: "Could not disconnect Google.")
         }
+    }
+}
+
+// MARK: - Members
+
+/// Members, at the top of the menu for owners and admins. The team list that
+/// used to sit in Settings; the API still decides who may change whom.
+struct MembersScreen: View {
+    @Environment(\.jmMenu) private var menu
+
+    var body: some View {
+        VStack(spacing: 0) {
+            CFBar(title: "Members", onLeading: { menu?() }) {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            }
+            ScrollView {
+                TeamSection()
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
+            }
+        }
+        .background(Color.cfBg.ignoresSafeArea())
     }
 }
 

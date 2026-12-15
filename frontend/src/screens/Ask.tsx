@@ -58,6 +58,9 @@ interface Props {
   jarvisReplies: JarvisReplies
   /** What an @ calls the assistant by, from the server. */
   callNames?: string[]
+  /** Just created: open on "add people", with Done. */
+  startAdding?: boolean
+  onAddingDone?: () => void
   /** This thread has been read up to its newest message. */
   onRead: (threadId: string) => void
   /** Membership changed: the sidebar's rows carry it. */
@@ -115,7 +118,7 @@ function AssistantMessage({
   )
 }
 
-export default function Ask({ thread, role, personKey, people, jarvisReplies, callNames, onRead, onThreadsChanged, onUnauthorized }: Props) {
+export default function Ask({ thread, role, personKey, people, jarvisReplies, callNames, startAdding, onAddingDone, onRead, onThreadsChanged, onUnauthorized }: Props) {
   // An operator reaches every channel's structure and none of its content.
   // app/auth.py:require_bodies is what actually enforces this; the flag here
   // exists so the screen shows an honest explanation instead of a 403.
@@ -149,7 +152,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, ca
   const [mlsRuns, setMlsRuns] = useState<number[]>([])
   const [emails, setEmails] = useState<string[]>([])
   const [members, setMembers] = useState<ThreadMember[] | null>(null)
-  const [membersOpen, setMembersOpen] = useState(false)
+  const [membersOpen, setMembersOpen] = useState(!!startAdding)
   const [membersBusy, setMembersBusy] = useState(false)
   const [membersError, setMembersError] = useState<string | null>(null)
   const [browserHidden, setBrowserHidden] = useState(false)
@@ -668,6 +671,16 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, ca
           people={people.map((p) => ({ id: p.person_key, name: p.name, title: p.title }))}
           personKey={personKey}
           canManage={canManageMembers}
+          defaultAdding={!!startAdding}
+          onDone={
+            startAdding
+              ? () => {
+                  setMembersOpen(false)
+                  setMembersError(null)
+                  onAddingDone?.()
+                }
+              : undefined
+          }
           busy={membersBusy}
           error={membersError}
           onAdd={(k) => void changeMembers(() => addThreadMember(thread.thread_id, k), 'Could not add them.')}

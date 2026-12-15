@@ -755,3 +755,9 @@ export type ChatStreamEvent =
   | { type: 'posted'; message: ChatHistoryResponse['messages'][number]; jarvis: boolean }
   /** Channels: the rows this turn wrote (Jarvis's reply and any receipt). */
   | { type: 'saved'; ids: number[] }
+
+/** GET /api/ui-prefs: how the app looks for the signed-in person. */
+export interface UiPrefs {
+  /** Sidebar section ids folded shut; "_channels" is the ungrouped list. */
+  'sidebar.collapsed': string[]
+}

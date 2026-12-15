@@ -60,6 +60,15 @@ final class ListPerformanceTests: XCTestCase {
         XCTAssertEqual(LeadWording.qualifiers(bare), [])
     }
 
+    func testUiPrefsAndCallNamesDecode() throws {
+        let prefs = try JSONDecoder().decode(UiPrefs.self, from: #"{"sidebar.collapsed":["c1","_channels"]}"#.data(using: .utf8)!)
+        XCTAssertEqual(prefs.sidebarCollapsed, ["c1", "_channels"])
+        XCTAssertEqual(try JSONDecoder().decode(UiPrefs.self, from: "{}".data(using: .utf8)!).sidebarCollapsed, [])
+        let threads = try JSONDecoder().decode(
+            ThreadsResponse.self, from: #"{"threads":[],"call_names":["yamin"]}"#.data(using: .utf8)!)
+        XCTAssertEqual(threads.callNames, ["yamin"])
+    }
+
     func testTaskBoardAndCalendarFieldsDecode() throws {
         let json = """
         {"tasks":[{"task_id":"t1","title":"Call the bank","calendar_on":1,"calendar_day":"2026-12-16"}],

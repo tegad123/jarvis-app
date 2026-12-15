@@ -6,7 +6,7 @@ import Feed from './screens/Feed'
 import Inbox from './screens/Inbox'
 import Leads from './screens/Leads'
 import Login from './screens/Login'
-import Settings from './screens/Settings'
+import Settings, { Team } from './screens/Settings'
 import Tasks from './screens/Tasks'
 import Page from './components/Page'
 import CategorySheet, { type CategorySheetMode } from './components/CategorySheet'
@@ -22,6 +22,8 @@ import {
   getInbox,
   getSession,
   getThreads,
+  getUiPrefs,
+  putUiPref,
   logout,
   renameThread,
   setThreadCategory,
@@ -45,12 +47,12 @@ type AuthState =
       features: Partial<Record<Feature, boolean>>
     }
 
-type NavId = 'feed' | 'approvals' | 'inbox' | 'tasks' | 'leads' | 'settings'
+type NavId = 'members' | 'feed' | 'approvals' | 'inbox' | 'tasks' | 'leads' | 'settings'
 type View = { kind: 'nav'; id: NavId } | { kind: 'thread'; id: string } | null
 
 type Sheet = { mode: 'create' } | { mode: 'rename'; thread: Thread } | null
 
-const NAV_IDS: NavId[] = ['feed', 'approvals', 'inbox', 'tasks', 'leads', 'settings']
+const NAV_IDS: NavId[] = ['members', 'feed', 'approvals', 'inbox', 'tasks', 'leads', 'settings']
 
 /** A channel with no message for this long reads "Quiet" in the sidebar. */
 const QUIET_AFTER_HOURS = 48
@@ -158,6 +160,8 @@ function Shell({
   const [sheet, setSheet] = useState<Sheet>(null)
   const [sheetBusy, setSheetBusy] = useState(false)
   const [sheetError, setSheetError] = useState<string | null>(null)
+  const [collapsed, setCollapsed] = useState<string[]>([])
+  const [justCreated, setJustCreated] = useState<string | null>(null)
   const onSignedOutRef = useRef(onSignedOut)
   onSignedOutRef.current = onSignedOut
   const unauthorized = useCallback(() => onSignedOutRef.current(), [])
@@ -169,6 +173,28 @@ function Shell({
   useEffect(() => {
     void getDirectory().then(setPeople).catch(() => setPeople([]))
   }, [])
+
+  // Folded sidebar sections are the person's own, kept on the server so the
+  // phone and the browser agree. Operator access has no person to keep them for.
+  useEffect(() => {
+    if (structureOnly) return
+    void getUiPrefs()
+      .then((p) => setCollapsed(p['sidebar.collapsed'] ?? []))
+      .catch(() => setCollapsed([]))
+  }, [structureOnly])
+
+  const toggleSection = useCallback(
+    (id: string) => {
+      setCollapsed((cur) => {
+        const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+        void putUiPref('sidebar.collapsed', next).catch((err) => {
+          if (err instanceof Unauthorized) unauthorized()
+        })
+        return next
+      })
+    },
+    [unauthorized],
+  )
 
   const loadThreads = useCallback(async () => {
     try {
@@ -202,17 +228,17 @@ function Shell({
     setThreads((cur) => cur && cur.map((t) => (t.thread_id === threadId ? { ...t, unread: false, unread_count: 0, mentions: 0 } : t)))
   }, [])
 
-  // The sidebar's Approvals count. The server decides what each person sees
-  // (approvals.may_see); the operator sees none, so it does not ask.
+  // The sidebar's Approvals count. Approvals is the owner's and admins' page
+  // (the server refuses everyone else); the operator sees none, so it does not ask.
   const loadPending = useCallback(async () => {
-    if (structureOnly) return
+    if (structureOnly || !manager) return
     try {
       const r = await getApprovals()
       setPending(r.approvals.filter((a) => a.status === 'pending').length + (r.tasks_to_review ?? 0))
     } catch (err) {
       if (err instanceof Unauthorized) unauthorized()
     }
-  }, [structureOnly, unauthorized])
+  }, [structureOnly, manager, unauthorized])
 
   useEffect(() => {
     void loadPending()
@@ -257,6 +283,7 @@ function Shell({
     if ((NAV_IDS as string[]).includes(id)) {
       if (id === 'settings' && !canSeeSettings(role)) return
       if (id === 'inbox' && role !== 'owner' && role !== 'admin') return
+      if ((id === 'members' || id === 'approvals') && !manager) return
       setView({ kind: 'nav', id: id as NavId })
     } else {
       setView({ kind: 'thread', id })
@@ -310,7 +337,9 @@ function Shell({
           const created = await createThread(name, category || null)
           setSheet(null)
           await loadThreads()
-          // Drop straight into the new channel — creating one is an intent to use it.
+          // Into the new channel, on "add people": a channel nobody else is in
+          // is one only its creator can read.
+          setJustCreated(created.thread_id)
           setView({ kind: 'thread', id: created.thread_id })
         } else {
           await renameThread(sheet.thread.thread_id, name)
@@ -343,9 +372,12 @@ function Shell({
     bodiesHidden: structureOnly,
   })
 
+  // Members and Approvals lead the list for owners and admins, and only for
+  // them: a member never has either, even when something of theirs waits.
+  const approvalsItem: SidebarNavItem = { id: 'approvals', label: 'Approvals', icon: 'approvals', count: pending, attention: pending > 0 }
   const nav: SidebarNavItem[] = [
+    ...(manager ? [{ id: 'members', label: 'Members', icon: 'members' as const }, approvalsItem] : []),
     { id: 'feed', label: 'Activity', icon: 'activity' },
-    { id: 'approvals', label: 'Approvals', icon: 'approvals', count: pending, attention: pending > 0 },
     ...(seesInbox ? [{ id: 'inbox', label: 'Inbox', icon: 'inbox' as const, count: inboxUnread, attention: inboxUnread > 0 }] : []),
     ...(on('tasks') ? [{ id: 'tasks', label: 'Tasks', icon: 'tasks' as const }] : []),
     ...(on('leads') ? [{ id: 'leads', label: 'Leads', icon: 'leads' as const }] : []),
@@ -407,6 +439,8 @@ function Shell({
         people={people}
         jarvisReplies={jarvisReplies}
         callNames={callNames}
+        startAdding={justCreated === openThread.thread_id && manager}
+        onAddingDone={() => setJustCreated(null)}
         onRead={onRead}
         onThreadsChanged={() => void loadThreads()}
         onUnauthorized={unauthorized}
@@ -414,6 +448,13 @@ function Shell({
     )
   } else if (shown?.kind === 'nav') {
     switch (shown.id) {
+      case 'members':
+        content = manager ? (
+          <Page title="Members">
+            <Team role={role} personKey={personKey} onUnauthorized={unauthorized} />
+          </Page>
+        ) : null
+        break
       case 'feed':
         content = <Feed role={role} onUnauthorized={unauthorized} />
         break
@@ -421,7 +462,7 @@ function Shell({
         content = seesInbox ? <Inbox onUnauthorized={unauthorized} /> : null
         break
       case 'approvals':
-        content =
+        content = !manager && role !== 'operator' ? null :
           role === 'operator' ? (
             <Page title="Approvals">
               <EmptyState icon="approvals">Approvals are the account’s people to make.</EmptyState>
@@ -470,6 +511,8 @@ function Shell({
         direct={direct ? { ...row(direct), direct: true } : undefined}
         sections={sections}
         channels={ungrouped.map(channelRow)}
+        collapsed={collapsed}
+        onToggleSection={structureOnly ? undefined : toggleSection}
         onNewSection={
           manager
             ? () => {

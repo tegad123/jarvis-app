@@ -711,6 +711,7 @@ public final class JarvisClient {
         return try APIDecoding.decode(FeedSummary.self, from: data)
     }
 
+    /// The Approvals queue: owner and admins only; the server refuses members.
     public func approvals() async throws -> [ApprovalItem] {
         let data = try await send(method: "GET", path: "/api/approvals")
         guard let rows = try JSONValue.parse(data)["approvals"]?.arrayValue else { throw JarvisError.badResponse }
@@ -976,6 +977,19 @@ public final class JarvisClient {
     public func channelSettings() async throws -> ChannelSettings {
         let data = try await send(method: "GET", path: "/api/channels/settings")
         return try APIDecoding.decode(ChannelSettings.self, from: data)
+    }
+
+    /// The signed-in person's own look of the app (app/ui_prefs.py).
+    public func uiPrefs() async throws -> UiPrefs {
+        let data = try await send(method: "GET", path: "/api/ui-prefs")
+        return try Self.boxed(UiPrefs.self, "prefs", from: data)
+    }
+
+    public func setSidebarCollapsed(_ ids: [String]) async throws -> UiPrefs {
+        let data = try await send(
+            method: "PUT", path: "/api/ui-prefs/sidebar.collapsed",
+            body: try Self.json(["value": ids]))
+        return try Self.boxed(UiPrefs.self, "prefs", from: data)
     }
 
     public func setChannelSettings(jarvisReplies: String) async throws -> ChannelSettings {

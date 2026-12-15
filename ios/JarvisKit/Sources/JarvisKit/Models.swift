@@ -245,6 +245,25 @@ public struct ThreadMember: Decodable, Equatable, Identifiable {
     }
 }
 
+/// GET /api/ui-prefs: how the app looks for the signed-in person.
+public struct UiPrefs: Decodable, Equatable {
+    /// Sidebar section ids folded shut; "_channels" is the ungrouped list.
+    public var sidebarCollapsed: [String]
+
+    public init(sidebarCollapsed: [String] = []) {
+        self.sidebarCollapsed = sidebarCollapsed
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sidebarCollapsed = "sidebar.collapsed"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sidebarCollapsed = try c.decodeIfPresent([String].self, forKey: .sidebarCollapsed) ?? []
+    }
+}
+
 public struct ChannelSettings: Decodable, Equatable {
     public var jarvisReplies: String
     public var updatedBy: String?
