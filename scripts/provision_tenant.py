@@ -499,6 +499,28 @@ def approval_expiry_by_event(manifest: dict) -> dict:
     return {"enabled": v.get("enabled") is True}
 
 
+DIGEST_KEYS = {"times_local", "lookback_days", "cutoff_hours", "transport", "default_assignee", "in_app", "to"}
+
+
+def app_digest(manifest: dict) -> dict:
+    """`digest: {in_app, to}`: the app builds and sends the task digest at
+    digest.times_local, through its own Gmail path, and the old
+    {slug}-task-digest timer is switched off on --upgrade. Off unless in_app: true."""
+    d = manifest.get("digest") or {}
+    if not isinstance(d, dict):
+        die("digest must be a mapping")
+    unknown = set(d) - DIGEST_KEYS
+    if unknown:
+        die(f"digest has unknown keys: {sorted(unknown)}")
+    if "in_app" in d and not isinstance(d["in_app"], bool):
+        die("digest.in_app must be true or false")
+    to = d.get("to") or ""
+    if not isinstance(to, str) or (to and "@" not in to):
+        die("digest.to must be an email address")
+    times = list(d.get("times_local") or ["05:00"])
+    return {"enabled": d.get("in_app") is True, "times_local": times, "to": to.strip().lower()}
+
+
 def lead_followup(manifest: dict) -> dict:
     """`lead_followup: {enabled, time_local, suggest}`: each agent with leads
     due gets one morning email from their own Gmail to themselves, with a
@@ -1130,6 +1152,7 @@ def build_client_config(manifest: dict, paths: dict, shipped: List[str], loadout
             "calendar_auto_add": calendar_auto_add(manifest),
             "channel_ask_with_owner": channel_ask_with_owner(manifest),
             "approval_expiry_by_event": approval_expiry_by_event(manifest),
+            "digest": app_digest(manifest),
             "lead_followup": lead_followup(manifest),
             "lead_cadence": lead_cadence(manifest),
             "browser": {"mode": browser_mode(manifest)},
@@ -2257,8 +2280,13 @@ def upgrade(manifest_path: Path, restart_approved: bool) -> None:
                 bad.append(f"{u} lacks JARVIS_ALLOW_WRITES although live_writes is approved")
         if bad:
             die(f"{slug} not healthy within {UPGRADE_TIMEOUT}s after upgrade: {bad}")
-        if enabled_timers:
-            run(["systemctl", "start", *enabled_timers])
+        digest_timer = f"{slug}-task-digest.timer"
+        if app_digest(manifest)["enabled"] and digest_timer in enabled_timers:
+            run(["systemctl", "disable", digest_timer])
+            log(f"digest.in_app: {digest_timer} disabled; the app sends the digest now")
+        restart = [t for t in enabled_timers if not (t == digest_timer and app_digest(manifest)["enabled"])]
+        if restart:
+            run(["systemctl", "start", *restart])
     except BaseException as exc:
         log(f"UPGRADE FAILED ({exc!r}); rolling back from {snap}")
         rollback_upgrade(slug, ports, snap, created_db, units, timers, enabled_timers, browser_old_enabled)

@@ -25,6 +25,9 @@ from . import broker, inbox, tasks_store
 log = logging.getLogger("app.inbox_watch")
 
 TICK_SECONDS = 45
+# Mail read long after it arrived (the mailbox was disconnected) still gets its
+# tasks filed, but a "Got it" days late reads as a glitch to the sender.
+RECEIPT_MAX_AGE_SECONDS = 24 * 3600
 FIRST_TICK_SECONDS = 20
 CHICAGO = ZoneInfo("America/Chicago")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
@@ -247,7 +250,14 @@ def _handle(gmail, msg: Dict[str, Any], assistant: str) -> None:
             lines.append(cal_line)
         if not lines:
             lines.append("Nothing in it needed a task or a calendar invite.")
-    receipt = _receipt(sender, subject, thread_id, headers.get("message-id") or "", gid, lines)
+    arrived = int(msg.get("internalDate") or 0) / 1000
+    if arrived and time.time() - arrived > RECEIPT_MAX_AGE_SECONDS:
+        from . import threads as threads_mod  # noqa: PLC0415
+        threads_mod.bump_counter("inbox_receipt_skipped_late")
+        log.info("inbox_watch: %s arrived over a day ago (read after an outage); filed, no receipt", gid)
+        receipt = "skipped: arrived over a day before it was read"
+    else:
+        receipt = _receipt(sender, subject, thread_id, headers.get("message-id") or "", gid, lines)
     note = " ".join(lines)
     if receipt == "sent":
         note = "Replied. " + note
@@ -298,8 +308,13 @@ def _new_ids(gmail) -> List[str]:
 def tick() -> None:
     from . import google_connection
     state = google_connection.status_public()
-    if state.get("status") != google_connection.STATUS_CONNECTED:
+    status = str(state.get("status") or "")
+    if status != google_connection.STATUS_CONNECTED:
+        _not_watching(status)
         return
+    if inbox.meta_get("not_watching"):
+        inbox.meta_set("not_watching", "")
+        log.info("inbox_watch: the mailbox is connected again; watching")
     gmail = _gmail()
     assistant = str(state.get("google_email") or "")
     # Mail already sitting in the inbox is recorded and left alone. Only a
@@ -331,6 +346,30 @@ def tick() -> None:
         except Exception as exc:
             log.error("inbox_watch: %s was not handled (%s)", gid, type(exc).__name__)
             inbox.remember(gid, status="failed", note="Seen, but handling failed. It will be retried only if this row is cleared.")
+
+
+def _not_watching(status: str) -> None:
+    """Every skipped tick is counted; the owner hears once per change of state.
+    Mail that arrives meanwhile is read when the mailbox is connected again."""
+    from . import threads as threads_mod  # noqa: PLC0415
+    threads_mod.bump_counter("inbox_watch_not_connected")
+    if inbox.meta_get("not_watching") == status:
+        return
+    inbox.meta_set("not_watching", status)
+    log.error("inbox_watch: not reading Jarvis's inbox; the mailbox is %s", status or "not connected")
+    try:
+        import sys  # noqa: PLC0415
+        from . import config  # noqa: PLC0415
+        if str(config.SHARED) not in sys.path:
+            sys.path.insert(0, str(config.SHARED))
+        import notify  # noqa: PLC0415
+        notify.notify("ops", kind="inbox.not_watching", skill="inbox",
+                      headline="Email to the team mailbox is not being read",
+                      detail=f"the mailbox is {status or 'not connected'} \u00b7 tasks and invites in new mail wait "
+                             "until it is reconnected")
+    except Exception as exc:
+        threads_mod.bump_counter("inbox_watch_feed_write_failed")
+        log.error("inbox_watch: feed alert not written (%s)", type(exc).__name__)
 
 
 def _loop() -> None:

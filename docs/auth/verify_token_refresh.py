@@ -15,7 +15,9 @@ Cases:
   1. refresh posts grant_type/client_id/client_secret/refresh_token once, the
      new access token comes back, the row is re-encrypted and needs_reauth clears
   2. no YAMIN_OAUTH_CLIENT: OAuthClientMissing, zero network calls, counter +1,
-     row says oauth_client_missing
+     and the row is left as seeded (needs_reauth / RefreshError), not
+     rewritten to oauth_client_missing: the missing file is this process's
+     setup, not the grant
   3. client file without client_secret: the same refusal
   4. CANARY: case 1 against the pre-fix google_connection.py (git ref, default
      2b20c5d) must fail the way production did
@@ -169,8 +171,8 @@ def main() -> int:
                "seed_error" not in out and len(TokenEndpoint.posts) == 0, str(len(TokenEndpoint.posts)))
             ck("counter google_connection_oauth_client_missing = 1",
                out.get("counters", {}).get("google_connection_oauth_client_missing") == 1, str(out.get("counters")))
-            ck("row says needs_reauth / oauth_client_missing",
-               (out.get("row") or [None, None])[:2] == ["needs_reauth", "oauth_client_missing"], str(out.get("row")))
+            ck("row left as seeded, not rewritten to oauth_client_missing",
+               (out.get("row") or [None, None])[:2] == ["needs_reauth", "RefreshError"], str(out.get("row")))
             ck("refusal is logged", "no usable OAuth client" in err)
 
         print(f"── 4. CANARY: case 1 against google_connection.py at {CANARY_REF}")
