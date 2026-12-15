@@ -671,8 +671,9 @@ function listLabel(items: string[]): string {
   return items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
 }
 
-/** The twice-daily "texts waiting for your reply" email. It goes from the
- *  person's own Gmail to that same address, so without one it can't go. */
+/** The twice-daily "texts waiting for your reply" email: from the person's
+ *  own Gmail to that same address, or from Jarvis's mailbox to their address
+ *  (send_from: assistant), whichever the account uses. */
 function ReplyReminderNote({ reminder, onUnauthorized }: { reminder: ReplyReminder; onUnauthorized: () => void }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string | null>(null)
@@ -694,7 +695,11 @@ function ReplyReminderNote({ reminder, onUnauthorized }: { reminder: ReplyRemind
 
   let text: string
   if (!reminder.send_on) text = `Reply reminders are paused: sending is switched off for you.`
+  else if (!reminder.to && reminder.send_from === 'assistant')
+    text = `Reply reminders are waiting on Jarvis's mailbox: once it is connected, Jarvis emails you at ${when}.`
   else if (!reminder.to) text = `Connect your Google account above and Jarvis will email you at ${when} with the texts still waiting for your reply.`
+  else if (reminder.send_from === 'assistant' && reminder.from)
+    text = `At ${when}, Jarvis emails ${reminder.to} from ${reminder.from} the texts still waiting for your reply.`
   else text = `At ${when}, Jarvis emails ${reminder.to} the texts still waiting for your reply.`
 
   return (

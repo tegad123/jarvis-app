@@ -505,8 +505,12 @@ export interface ReplyReminder {
   times_local: string[]
   older_than_hours: number
   lookback_days: number
-  /** Their own Gmail, when connected: the reminder goes from it, to it. */
+  /** 'self': from their own Gmail to it; 'assistant': from Jarvis's mailbox to their address. */
+  send_from?: 'self' | 'assistant'
+  /** Where the reminder goes; null when it can't go yet. */
   to: string | null
+  /** The mailbox it comes from. */
+  from?: string | null
   google_status: string
   send_on: boolean
   last: { slot: string; result: string; at: string } | null

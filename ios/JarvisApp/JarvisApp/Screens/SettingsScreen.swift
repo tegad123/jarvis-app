@@ -437,8 +437,9 @@ private struct MacMessagesSection: View {
     }
 }
 
-/// The twice-daily "texts waiting for your reply" email. It goes from the
-/// person's own Gmail to that same address, so without one it can't go.
+/// The twice-daily "texts waiting for your reply" email: from the person's
+/// own Gmail to that same address, or from Yamin's mailbox to their address
+/// (send_from: assistant), whichever the account uses.
 private struct ReplyReminderNote: View {
     @EnvironmentObject private var model: AppModel
 
@@ -450,8 +451,15 @@ private struct ReplyReminderNote: View {
     private var text: String {
         let when = SettingsWording.listLabel((reminder.timesLocal ?? []).map(SettingsWording.clockLabel))
         if reminder.sendOn != true { return "Reply reminders are paused: sending is switched off for you." }
+        let assistant = reminder.sendFrom == "assistant"
         guard let to = reminder.to, !to.isEmpty else {
+            if assistant {
+                return "Reply reminders are waiting on Yamin's mailbox: once it is connected, Yamin emails you at \(when)."
+            }
             return "Connect your Google account above and Yamin will email you at \(when) with the texts still waiting for your reply."
+        }
+        if assistant, let from = reminder.from, !from.isEmpty {
+            return "At \(when), Yamin emails \(to) from \(from) the texts still waiting for your reply."
         }
         return "At \(when), Yamin emails \(to) the texts still waiting for your reply."
     }
