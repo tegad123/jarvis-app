@@ -5,8 +5,11 @@ import JarvisKit
 /// holds search, Ask Yamin, the nav, and the channels. There is no tab bar.
 /// A screen still replaces home and can come back.
 enum NavID: String, Equatable {
-    case feed, approvals, inbox, tasks, leads, settings
+    case members, feed, approvals, inbox, tasks, leads, settings
 }
+
+/// The ungrouped channel list's id in the folded-sections preference.
+let ungroupedSectionID = "_channels"
 
 enum Route: Equatable {
     case nav(NavID)
@@ -53,6 +56,9 @@ struct ShellView: View {
     @State private var categorySheet: CategorySheetMode?
     @State private var sheetBusy = false
     @State private var sheetError: String?
+    @State private var collapsed: Set<String> = []
+    /// The channel just created: it opens on "add people", with Done.
+    @State private var justCreated: String?
     /// A preview of a long drawer scrolls the channel list to its last row.
     private let revealListEnd: Bool
 
@@ -127,6 +133,8 @@ struct ShellView: View {
                 direct: direct,
                 sections: sections,
                 ungrouped: ungrouped,
+                collapsed: collapsed,
+                onToggleSection: role == "operator" ? nil : { id in toggleSection(id) },
                 loaded: threads != nil,
                 error: threadsError,
                 manager: manager,
@@ -197,6 +205,10 @@ struct ShellView: View {
         }
         .task {
             people = (try? await model.client.directory()) ?? []
+        }
+        .task {
+            guard role != "operator" else { return }
+            if let prefs = try? await model.client.uiPrefs() { collapsed = Set(prefs.sidebarCollapsed) }
         }
         .task {
             await every(10) { await loadThreads() }
@@ -275,10 +287,17 @@ struct ShellView: View {
         }
     }
 
+    /// Members and Approvals lead the menu for owners and admins. A member's
+    /// Approvals holds only their own items, so it shows when one is waiting.
     private var nav: [NavItem] {
-        var items = [
-            NavItem(id: .approvals, label: "Approvals", icon: .approvals, count: pending, attention: pending > 0),
-        ]
+        let approvals = NavItem(id: .approvals, label: "Approvals", icon: .approvals, count: pending, attention: pending > 0)
+        var items: [NavItem] = []
+        if manager {
+            items.append(NavItem(id: .members, label: "Members", icon: .members))
+            items.append(approvals)
+        } else if pending > 0 {
+            items.append(approvals)
+        }
         if seesInbox {
             items.append(NavItem(id: .inbox, label: "Inbox", icon: .inbox, count: inboxUnread, attention: inboxUnread > 0))
         }
@@ -315,6 +334,7 @@ struct ShellView: View {
     private func select(_ id: NavID) {
         if id == .settings && !Roles.canSeeSettings(role) { return }
         if id == .inbox && !seesInbox { return }
+        if id == .members && !manager { return }
         route = .nav(id)
     }
 
@@ -334,7 +354,9 @@ struct ShellView: View {
                     onThreadsChanged: { Task { await loadThreads() } },
                     onConsumeOpening: { homeDraft = ""; sendHomeLine = false },
                     onApprovals: { open(.approvals) },
-                    onNewChat: { homeDraft = ""; sendHomeLine = false; self.route = nil })
+                    onNewChat: { homeDraft = ""; sendHomeLine = false; self.route = nil },
+                    startAdding: manager && justCreated == thread.threadId,
+                    onAddingDone: { justCreated = nil })
                 .id(thread.threadId)
             } else if threads == nil && threadsError == nil {
                 Color.jmBg
@@ -345,6 +367,8 @@ struct ShellView: View {
             }
         case .nav(let id):
             switch id {
+            case .members:
+                if manager { MembersScreen() }
             case .feed:
                 ActivityScreen()
             case .approvals:
@@ -428,6 +452,18 @@ struct ShellView: View {
         }
     }
 
+    private func toggleSection(_ id: String) {
+        if collapsed.contains(id) { collapsed.remove(id) } else { collapsed.insert(id) }
+        let next = Array(collapsed).sorted()
+        Task {
+            do {
+                _ = try await model.client.setSidebarCollapsed(next)
+            } catch {
+                _ = model.words(for: error, fallback: "")
+            }
+        }
+    }
+
     private func markRead(_ id: String) {
         guard let index = threads?.firstIndex(where: { $0.threadId == id }) else { return }
         threads?[index].unread = false
@@ -465,6 +501,7 @@ struct ShellView: View {
                 let created = try await model.client.createThread(name: name, categoryID: category.isEmpty ? nil : category)
                 channelSheet = nil
                 await loadThreads()
+                justCreated = created.threadId
                 route = .thread(created.threadId)
             case .rename(let thread):
                 try await model.client.renameThread(id: thread.threadId, name: name)
@@ -540,6 +577,10 @@ struct HomeView: View {
     var direct: ThreadItem?
     var sections: [HomeSection]
     var ungrouped: [ThreadItem]
+    /// Section ids folded shut; `ungroupedSectionID` is the loose channels.
+    var collapsed: Set<String> = []
+    /// Fold or open a section; nil where sections cannot fold.
+    var onToggleSection: ((String) -> Void)?
     var loaded: Bool
     var error: String?
     var manager: Bool
@@ -592,6 +633,7 @@ struct HomeView: View {
             if !query.isEmpty && shown.isEmpty && !matches(section.category.name) { continue }
             let key = section.category.categoryId
             lines.append(.heading(section.category.name, "cat-\(key)", section.category))
+            if query.isEmpty && isShut(key) { continue }
             if shown.isEmpty {
                 if query.isEmpty { lines.append(.note("empty-\(key)", "No channels yet.")) }
             } else {
@@ -604,6 +646,7 @@ struct HomeView: View {
         }
         if !loose.isEmpty || !anyChannel || manager {
             lines.append(.heading("Channels", "channels", nil))
+            if query.isEmpty && isShut(ungroupedSectionID) && !loose.isEmpty { return lines }
             if !loose.isEmpty {
                 loose.forEach { lines.append(.channel($0)) }
             } else if !anyChannel && query.isEmpty {
@@ -612,6 +655,16 @@ struct HomeView: View {
             }
         }
         return lines
+    }
+
+    private func isShut(_ id: String) -> Bool {
+        onToggleSection != nil && collapsed.contains(id)
+    }
+
+    /// Folded only: how many channels inside have something new.
+    private func newInside(_ id: String) -> Int {
+        let rows = id == ungroupedSectionID ? ungrouped : (sections.first { $0.id == id }?.channels ?? [])
+        return rows.filter { $0.unread == true || ($0.mentions ?? 0) > 0 }.count
     }
 
     /// The last row's id, so a preview can scroll there after the list loads.
@@ -740,7 +793,7 @@ struct HomeView: View {
             ConversationRow(thread: thread, onTap: { onOpen(thread) })
         case .heading(let label, _, let category):
             if let category {
-                sectionHeading(label, below: layout.headingGap) {
+                sectionHeading(label, id: category.categoryId, below: layout.headingGap) {
                     if manager {
                         JMButton(icon: .more, kind: .ghost, label: "Edit \(category.name)") {
                             onEditCategory(category)
@@ -748,7 +801,7 @@ struct HomeView: View {
                     }
                 }
             } else {
-                sectionHeading(label, below: layout.headingGap) {
+                sectionHeading(label, id: ungroupedSectionID, below: layout.headingGap) {
                     if manager {
                         JMButton(icon: .plus, kind: .ghost, label: "New category", action: onNewCategory)
                     }
@@ -763,6 +816,7 @@ struct HomeView: View {
 
     private func navIcon(_ id: NavID) -> CFIcon.Name {
         switch id {
+        case .members: return .members
         case .approvals: return .checkCircle
         case .inbox: return .inbox
         case .tasks: return .tasks
@@ -810,21 +864,42 @@ struct HomeView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// Tapping the heading folds the section (the web's chevron button).
     private func sectionHeading<Trailing: View>(
-        _ label: String, below: CGFloat, @ViewBuilder trailing: () -> Trailing
+        _ label: String, id: String, below: CGFloat, @ViewBuilder trailing: () -> Trailing
     ) -> some View {
-        HStack(spacing: JM.Space.s1) {
-            Text(label)
-                .jmText(.caption)
-                .foregroundStyle(Color.jmFgSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .layoutPriority(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+        let shut = isShut(id)
+        let fresh = shut ? newInside(id) : 0
+        return HStack(spacing: JM.Space.s1) {
+            Button {
+                onToggleSection?(id)
+            } label: {
+                HStack(spacing: JM.Space.s2) {
+                    if onToggleSection != nil {
+                        Icon(.chevron, size: 14)
+                            .foregroundStyle(Color.jmFgSecondary)
+                            .rotationEffect(.degrees(shut ? 0 : 90))
+                    }
+                    Text(label)
+                        .font(CFType.font(16, .semibold))
+                        .foregroundStyle(Color.jmFg)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if fresh > 0 {
+                        Text("\(fresh)").jmText(.caption).foregroundStyle(Color.jmFgSecondary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(JMPlainStyle())
+            .disabled(onToggleSection == nil)
+            .layoutPriority(1)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityValue(onToggleSection == nil ? "" : (shut ? "Collapsed" : "Expanded"))
             trailing()
         }
-        .frame(minHeight: JM.Size.controlSm)
+        .frame(minHeight: JM.Size.control)
         .padding(.leading, JM.Space.s3)
         .padding(.bottom, below)
     }

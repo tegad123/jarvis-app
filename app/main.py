@@ -23,7 +23,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -46,6 +46,7 @@ from app import google_oauth  # noqa: E402
 from app import inbox as inbox_mod  # noqa: E402
 from app import auth, chat as chat_mod, config, health, whoami  # noqa: E402
 from app import channels as channels_mod  # noqa: E402
+from app import ui_prefs as ui_prefs_mod  # noqa: E402
 from app import feed as feed_mod  # noqa: E402
 from app import leads as leads_mod  # noqa: E402
 from app import leads_source as leads_src  # noqa: E402
@@ -970,6 +971,28 @@ def post_thread(body: ThreadCreate, sess: dict = Depends(auth.current_session)):
             body.name, created_by="user", creator=auth.person_of(sess), category_id=body.category_id)}
     except threads_mod.CategoryNotFound:
         raise HTTPException(status_code=422, detail="No such category.")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+class UiPref(BaseModel):
+    value: Any
+
+
+@app.get("/api/ui-prefs")
+def get_ui_prefs(sess: dict = Depends(auth.current_session)):
+    """The signed-in person's own look of the app; nobody reads another's."""
+    auth.require_person(sess)
+    return {"prefs": ui_prefs_mod.get_all(auth.person_of(sess))}
+
+
+@app.put("/api/ui-prefs/{key}")
+def put_ui_pref(key: str, body: UiPref, sess: dict = Depends(auth.current_session)):
+    auth.require_person(sess)
+    if key not in ui_prefs_mod.KEYS:
+        raise HTTPException(status_code=404, detail="No such setting.")
+    try:
+        return {"ok": True, "prefs": ui_prefs_mod.put(auth.person_of(sess), key, body.value)}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

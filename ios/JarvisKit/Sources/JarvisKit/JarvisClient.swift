@@ -978,6 +978,19 @@ public final class JarvisClient {
         return try APIDecoding.decode(ChannelSettings.self, from: data)
     }
 
+    /// The signed-in person's own look of the app (app/ui_prefs.py).
+    public func uiPrefs() async throws -> UiPrefs {
+        let data = try await send(method: "GET", path: "/api/ui-prefs")
+        return try Self.boxed(UiPrefs.self, "prefs", from: data)
+    }
+
+    public func setSidebarCollapsed(_ ids: [String]) async throws -> UiPrefs {
+        let data = try await send(
+            method: "PUT", path: "/api/ui-prefs/sidebar.collapsed",
+            body: try Self.json(["value": ids]))
+        return try Self.boxed(UiPrefs.self, "prefs", from: data)
+    }
+
     public func setChannelSettings(jarvisReplies: String) async throws -> ChannelSettings {
         let data = try await send(
             method: "PUT", path: "/api/channels/settings",

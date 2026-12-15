@@ -28,6 +28,10 @@ export interface SidebarProps {
   sections?: SidebarSection[]
   /** Admins: add a section. */
   onNewSection?: () => void
+  /** Section ids folded shut; "_channels" is the ungrouped list. */
+  collapsed?: string[]
+  /** Fold or open a section. Without it sections cannot fold. */
+  onToggleSection?: (id: string) => void
   emptyLabel?: string
   person?: { name: string; role?: string }
   theme?: 'dark' | 'light'
@@ -45,10 +49,53 @@ export interface SidebarSection {
   onEdit?: () => void
 }
 
-function SectionHeading({ label, onEdit, onAdd, addLabel }: { label: string; onEdit?: () => void; onAdd?: () => void; addLabel?: string }) {
+export const UNGROUPED_SECTION = '_channels'
+
+function SectionHeading({
+  label,
+  onEdit,
+  onAdd,
+  addLabel,
+  collapsed,
+  onToggle,
+  unread,
+}: {
+  label: string
+  onEdit?: () => void
+  onAdd?: () => void
+  addLabel?: string
+  collapsed?: boolean
+  onToggle?: () => void
+  /** Folded only: how many channels inside have something new. */
+  unread?: number
+}) {
+  const text = cx('m-0 min-w-0 flex-1 text-jm-label font-semibold text-jm-fg', truncate)
   return (
-    <div className="mb-jm-1 flex min-h-jm-control-sm items-center gap-jm-1 pl-jm-3">
-      <h3 className={cx('m-0 min-w-0 flex-1 text-jm-caption font-normal text-jm-fg-secondary', truncate)}>{label}</h3>
+    <div className="mb-jm-1 flex min-h-jm-control items-center gap-jm-1 pl-jm-1">
+      {onToggle ? (
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          onClick={onToggle}
+          className={cx(
+            'flex min-h-jm-control min-w-0 flex-1 cursor-pointer appearance-none items-center gap-jm-2 rounded-jm-md border-0 bg-transparent px-jm-2 text-left font-jm',
+            'hover:bg-jm-panel',
+            press,
+            focus,
+          )}
+        >
+          <Icon name="chevron" size={14} className={cx('shrink-0 text-jm-fg-secondary transition-transform', !collapsed && 'rotate-90')} />
+          <h3 className={text}>{label}</h3>
+          {collapsed && unread ? (
+            <span className="text-jm-caption tabular-nums text-jm-fg-secondary">
+              {unread}
+              <span className={srOnly}> with something new</span>
+            </span>
+          ) : null}
+        </button>
+      ) : (
+        <h3 className={cx(text, 'pl-jm-2')}>{label}</h3>
+      )}
       {onEdit && <Button variant="ghost" icon="more" aria-label={`Edit ${label}`} onClick={onEdit} />}
       {onAdd && <Button variant="ghost" icon="plus" aria-label={addLabel ?? 'Add'} onClick={onAdd} />}
     </div>
@@ -61,6 +108,10 @@ export function Sidebar(p: SidebarProps) {
   const sections = p.sections ?? []
   const select = (id: string) => p.onSelect?.(id)
   const anyChannel = channels.length > 0 || sections.some((s) => s.channels.length > 0)
+  const folded = new Set(p.collapsed ?? [])
+  const toggle = (id: string) => (p.onToggleSection ? () => p.onToggleSection!(id) : undefined)
+  const isShut = (id: string) => !!p.onToggleSection && folded.has(id)
+  const unreadIn = (rows: (ConversationRowProps & { id: string })[]) => rows.filter((c) => c.unread || c.mentions).length
 
   return (
     <nav
@@ -116,8 +167,14 @@ export function Sidebar(p: SidebarProps) {
         )}
         {sections.map((s) => (
           <section key={s.id} aria-label={s.label} className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
-            <SectionHeading label={s.label} onEdit={s.onEdit} />
-            {s.channels.length ? (
+            <SectionHeading
+              label={s.label}
+              onEdit={s.onEdit}
+              collapsed={isShut(s.id)}
+              onToggle={toggle(s.id)}
+              unread={unreadIn(s.channels)}
+            />
+            {isShut(s.id) ? null : s.channels.length ? (
               s.channels.map((c) => <ConversationRow key={c.id} {...c} active={p.active === c.id} onClick={() => select(c.id)} />)
             ) : (
               <p className="m-0 px-jm-3 text-jm-body-sm text-jm-fg-secondary">No channels yet.</p>
@@ -130,8 +187,11 @@ export function Sidebar(p: SidebarProps) {
               label={p.channelsLabel ?? 'Channels'}
               onAdd={p.onNewSection}
               addLabel="New category"
+              collapsed={isShut(UNGROUPED_SECTION)}
+              onToggle={channels.length ? toggle(UNGROUPED_SECTION) : undefined}
+              unread={unreadIn(channels)}
             />
-            {channels.length ? (
+            {isShut(UNGROUPED_SECTION) && channels.length ? null : channels.length ? (
               channels.map((c) => <ConversationRow key={c.id} {...c} active={p.active === c.id} onClick={() => select(c.id)} />)
             ) : !anyChannel ? (
               <p className="m-0 px-jm-3 text-jm-body-sm text-jm-fg-secondary">{p.emptyLabel ?? 'When a new deal starts, Jarvis opens a channel for it.'}</p>

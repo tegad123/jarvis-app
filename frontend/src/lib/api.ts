@@ -16,6 +16,7 @@
  *    App can flip to the login screen from anywhere.
  */
 import type {
+  UiPrefs,
   ApprovalEmail,
   Approval,
   ApprovalsResponse,
@@ -809,6 +810,21 @@ export async function transcribeAudio(
 }
 
 /* --------------------------------------------------------------------------- chat */
+
+/* ---------------------------------------------------------------- ui prefs */
+
+export async function getUiPrefs(): Promise<UiPrefs> {
+  return (await requestOk<{ prefs: UiPrefs }>('/api/ui-prefs')).prefs
+}
+
+export async function putUiPref<K extends keyof UiPrefs>(key: K, value: UiPrefs[K]): Promise<UiPrefs> {
+  const { ok, status, body } = await request<{ prefs: UiPrefs }>(`/api/ui-prefs/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ value }),
+  })
+  if (ok && body?.prefs) return body.prefs
+  throw new ApiError(detailOf(body) ?? 'Could not save that.', status)
+}
 
 /* ---------------------------------------------------------------- members */
 

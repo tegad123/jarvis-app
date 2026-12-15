@@ -89,7 +89,7 @@ function statusCopy(conn: GoogleConnectionStatus | null, phase: Phase): { status
   return { status: { tone: 'neutral', label: 'Never connected' }, time: null, timeAbs: null }
 }
 
-export default function Settings({ role, personKey, features = {}, onUnauthorized }: Props) {
+export default function Settings({ role, features = {}, onUnauthorized }: Props) {
   const [conn, setConn] = useState<GoogleConnectionStatus | null>(null)
   const [error, setError] = useState<{ message: string; detail?: string } | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
@@ -208,7 +208,6 @@ export default function Settings({ role, personKey, features = {}, onUnauthorize
       {role !== 'operator' && features.browser !== false && <ConnectedSites onUnauthorized={onUnauthorized} />}
       {role !== 'operator' && features.browser !== false && <WebsiteLogins onUnauthorized={onUnauthorized} />}
       {role !== 'operator' && features.imessage !== false && <MacMessages onUnauthorized={onUnauthorized} />}
-      {canManageTeam(role) && <Team role={role} personKey={personKey ?? null} onUnauthorized={onUnauthorized} />}
       {canManageTeam(role) && <Channels onUnauthorized={onUnauthorized} />}
       {role === 'owner' && features.leads !== false && <LeadImport onUnauthorized={onUnauthorized} />}
     </Page>
@@ -217,7 +216,7 @@ export default function Settings({ role, personKey, features = {}, onUnauthorize
 
 /** Settings → Team. Who may change whom is the API's (app/team.py); this
  *  only hides controls the API would refuse. */
-function Team({ role, personKey, onUnauthorized }: { role: Role; personKey: string | null; onUnauthorized: () => void }) {
+export function Team({ role, personKey, onUnauthorized }: { role: Role; personKey: string | null; onUnauthorized: () => void }) {
   const [team, setTeam] = useState<TeamResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)

@@ -189,6 +189,16 @@ def init() -> None:
                 removed       TEXT NOT NULL,
                 still_exists  TEXT NOT NULL
             );
+
+            -- How the app looks for one person (which sidebar sections are
+            -- folded). Keys are a closed set (app/ui_prefs.py); value is JSON.
+            CREATE TABLE IF NOT EXISTS ui_prefs (
+                person_key  TEXT NOT NULL,
+                key         TEXT NOT NULL,
+                value       TEXT NOT NULL,
+                updated_at  TEXT NOT NULL,
+                PRIMARY KEY (person_key, key)
+            );
             """
         )
         conn.commit()
@@ -478,6 +488,7 @@ def erase_account(person_key: str) -> None:
         conn.execute("DELETE FROM team_people WHERE person_key=?", (person_key,))
         conn.execute("DELETE FROM deletion_requests WHERE person_key=?", (person_key,))
         conn.execute("DELETE FROM person_google WHERE person_key=?", (person_key,))
+        conn.execute("DELETE FROM ui_prefs WHERE person_key=?", (person_key,))
         removed = conn.execute("DELETE FROM accounts WHERE person_key=?", (person_key,)).rowcount
     if removed != 1:
         raise AccountError("The account row was not removed.")
