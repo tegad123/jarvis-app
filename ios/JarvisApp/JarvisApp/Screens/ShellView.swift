@@ -287,15 +287,13 @@ struct ShellView: View {
         }
     }
 
-    /// Members and Approvals lead the menu for owners and admins. A member's
-    /// Approvals holds only their own items, so it shows when one is waiting.
+    /// Members and Approvals lead the menu for owners and admins, and only for
+    /// them: a member never has either, even when something of theirs waits.
     private var nav: [NavItem] {
         let approvals = NavItem(id: .approvals, label: "Approvals", icon: .approvals, count: pending, attention: pending > 0)
         var items: [NavItem] = []
         if manager {
             items.append(NavItem(id: .members, label: "Members", icon: .members))
-            items.append(approvals)
-        } else if pending > 0 {
             items.append(approvals)
         }
         if seesInbox {
@@ -334,7 +332,7 @@ struct ShellView: View {
     private func select(_ id: NavID) {
         if id == .settings && !Roles.canSeeSettings(role) { return }
         if id == .inbox && !seesInbox { return }
-        if id == .members && !manager { return }
+        if (id == .members || id == .approvals) && !manager { return }
         route = .nav(id)
     }
 
@@ -349,7 +347,7 @@ struct ShellView: View {
                     thread: thread, people: people, jarvisReplies: jarvisReplies, callNames: callNames,
                     openingLine: homeDraft,
                     sendOpening: sendHomeLine,
-                    pendingApprovals: pending,
+                    pendingApprovals: manager ? pending : 0,
                     onRead: { markRead(id) },
                     onThreadsChanged: { Task { await loadThreads() } },
                     onConsumeOpening: { homeDraft = ""; sendHomeLine = false },
@@ -372,7 +370,9 @@ struct ShellView: View {
             case .feed:
                 ActivityScreen()
             case .approvals:
-                if role == "operator" {
+                if !manager && role != "operator" {
+                    EmptyView()
+                } else if role == "operator" {
                     Page(title: "Approvals") {
                         EmptyState(icon: .approvals, text: "Approvals are the account’s people to make.")
                     }
@@ -419,7 +419,7 @@ struct ShellView: View {
     }
 
     private func loadPending() async {
-        if role == "operator" { return }
+        if role == "operator" || !manager { return }
         do {
             let waiting = try await model.client.approvals().filter(\.isPending).count
             let toReview = (try? await model.client.tasksToReview().count) ?? 0

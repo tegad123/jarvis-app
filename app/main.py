@@ -1129,17 +1129,33 @@ def _approvals_on() -> None:
         raise HTTPException(status_code=503, detail="sentinel_off: approvals are unavailable while Sentinel is off.")
 
 
+def _approvals_manager(sess: dict) -> None:
+    """Approvals is the owner's and admins' page. A member never has it, even
+    when something of theirs is waiting."""
+    if auth.role_of(sess) not in ("owner", "admin"):
+        threads_mod.bump_counter("approvals_member_refused")
+        raise HTTPException(status_code=403, detail="Approvals are for the owner and admins.")
+
+
 @app.get("/api/approvals")
 def get_approvals(
     sess: dict = Depends(auth.current_session),
     status: Optional[str] = Query(None, pattern="^(pending|approved|rejected|expired)$"),
+    kind: Optional[str] = Query(None, pattern="^browser$"),
 ):
     # The tenant's queue is the owner's (spec W3): draft outbound mail and
-    # config changes. Anyone else sees only their own browser approvals
-    # (approvals.may_see). The break-glass operator sees none — support may
-    # READ the tenant's world but must never approve on their behalf.
+    # config changes; admins see only their own browser approvals
+    # (approvals.may_see). Members get no queue at all: kind=browser is the
+    # browser window asking for the person's own sign-in asks and nothing
+    # else. The break-glass operator sees none — support may READ the
+    # tenant's world but must never approve on their behalf.
     auth.require_person(sess)
     _approvals_on()
+    if kind == "browser":
+        out = approvals_mod.query(status=status, person=auth.person_of(sess), role=auth.role_of(sess))
+        out["approvals"] = [a for a in out["approvals"] if a.get("for_person") == auth.person_of(sess)]
+        return out
+    _approvals_manager(sess)
     out = approvals_mod.query(status=status, person=auth.person_of(sess), role=auth.role_of(sess))
     try:
         out["tasks_to_review"] = len(tasks_store.review_queue(auth.person_of(sess)))
@@ -1157,10 +1173,15 @@ def post_approval(
     body: DecisionRequest,
     sess: dict = Depends(auth.current_session),
 ):
-    # Who may decide what is approvals.may_decide, enforced in decide().
+    # Who may decide what is approvals.may_decide, enforced in decide(). A
+    # member decides only their own browser sign-in ask, from the browser window.
     auth.require_person(sess)
     _approvals_on()
     decided_by = auth.person_of(sess)
+    if auth.role_of(sess) not in ("owner", "admin"):
+        row = approvals_mod.store.get_approval(request_id)
+        if row is None or not approvals_mod.personal(row) or row["user_id"] != decided_by:
+            _approvals_manager(sess)
     decision = {"approve": "approved", "reject": "rejected"}.get((body.decision or "").lower(), body.decision)
     scope, via = approvals_mod.default_scope(request_id), "pwa_session"
     if body.callback:
@@ -1702,14 +1723,17 @@ class TaskReview(BaseModel):
 @app.get("/api/tasks/review")
 def get_tasks_review(sess: dict = Depends(_needs("tasks"))):
     """Tasks read from this person's texts, waiting for them to keep or
-    dismiss. Only the person whose texts they came from sees them."""
+    dismiss. Only the person whose texts they came from sees them, and it is
+    part of Approvals, so only the owner and admins."""
     auth.require_person(sess)
+    _approvals_manager(sess)
     return {"tasks": tasks_store.review_queue(auth.person_of(sess))}
 
 
 @app.post("/api/tasks/{task_id}/review")
 def post_task_review(task_id: str, body: TaskReview, sess: dict = Depends(_needs("tasks"))):
     auth.require_person(sess)
+    _approvals_manager(sess)
     _tasks_writable()
     task = tasks_store.get(task_id)
     if task is None or task.get("source_owner") != auth.person_of(sess):

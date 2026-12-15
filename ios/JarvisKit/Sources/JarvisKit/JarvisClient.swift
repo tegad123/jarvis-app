@@ -711,6 +711,7 @@ public final class JarvisClient {
         return try APIDecoding.decode(FeedSummary.self, from: data)
     }
 
+    /// The Approvals queue: owner and admins only; the server refuses members.
     public func approvals() async throws -> [ApprovalItem] {
         let data = try await send(method: "GET", path: "/api/approvals")
         guard let rows = try JSONValue.parse(data)["approvals"]?.arrayValue else { throw JarvisError.badResponse }

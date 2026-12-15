@@ -541,8 +541,10 @@ export async function getHealth(): Promise<HealthResponse> {
 
 /* ---------------------------------------------------------------- approvals */
 
-export function getApprovals(): Promise<ApprovalsResponse> {
-  return requestOk<ApprovalsResponse>('/api/approvals')
+/** The Approvals queue: owner and admins only. `browser` is the browser
+ *  window's view, anyone's own sign-in asks and nothing else. */
+export function getApprovals(kind?: 'browser'): Promise<ApprovalsResponse> {
+  return requestOk<ApprovalsResponse>(kind ? `/api/approvals?kind=${kind}` : '/api/approvals')
 }
 
 /** Jarvis's own inbox. Owner and admin only; the server refuses everyone else. */

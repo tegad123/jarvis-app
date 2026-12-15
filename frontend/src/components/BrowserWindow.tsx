@@ -67,7 +67,7 @@ export default function BrowserWindow({ busy, hidden, onHiddenChange, onAvailabl
       const st = await getBrowserStatus()
       setStatus(st)
       if (!st.enabled) return
-      const [sc, ap] = await Promise.all([getBrowserScreen(), getApprovals()])
+      const [sc, ap] = await Promise.all([getBrowserScreen(), getApprovals('browser')])
       setScreen(sc)
       const mine = ap.approvals.filter(isBrowserAsk)
       setAsks(mine)

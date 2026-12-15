@@ -261,7 +261,7 @@ struct ChatScreen: View {
                 onConsumeOpening()
             }
             await load()
-            if let queue = try? await model.client.approvals() {
+            if model.isManager, let queue = try? await model.client.approvals() {
                 guard !Task.isCancelled else { return }
                 approvals = queue
             }

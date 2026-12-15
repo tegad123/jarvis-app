@@ -228,17 +228,17 @@ function Shell({
     setThreads((cur) => cur && cur.map((t) => (t.thread_id === threadId ? { ...t, unread: false, unread_count: 0, mentions: 0 } : t)))
   }, [])
 
-  // The sidebar's Approvals count. The server decides what each person sees
-  // (approvals.may_see); the operator sees none, so it does not ask.
+  // The sidebar's Approvals count. Approvals is the owner's and admins' page
+  // (the server refuses everyone else); the operator sees none, so it does not ask.
   const loadPending = useCallback(async () => {
-    if (structureOnly) return
+    if (structureOnly || !manager) return
     try {
       const r = await getApprovals()
       setPending(r.approvals.filter((a) => a.status === 'pending').length + (r.tasks_to_review ?? 0))
     } catch (err) {
       if (err instanceof Unauthorized) unauthorized()
     }
-  }, [structureOnly, unauthorized])
+  }, [structureOnly, manager, unauthorized])
 
   useEffect(() => {
     void loadPending()
@@ -283,7 +283,7 @@ function Shell({
     if ((NAV_IDS as string[]).includes(id)) {
       if (id === 'settings' && !canSeeSettings(role)) return
       if (id === 'inbox' && role !== 'owner' && role !== 'admin') return
-      if (id === 'members' && !manager) return
+      if ((id === 'members' || id === 'approvals') && !manager) return
       setView({ kind: 'nav', id: id as NavId })
     } else {
       setView({ kind: 'thread', id })
@@ -372,14 +372,12 @@ function Shell({
     bodiesHidden: structureOnly,
   })
 
-  // Members and Approvals lead the list for owners and admins. A member's
-  // Approvals holds only their own items (their texts' tasks, their own
-  // sign-ins), so it shows for them only when something is waiting.
+  // Members and Approvals lead the list for owners and admins, and only for
+  // them: a member never has either, even when something of theirs waits.
   const approvalsItem: SidebarNavItem = { id: 'approvals', label: 'Approvals', icon: 'approvals', count: pending, attention: pending > 0 }
   const nav: SidebarNavItem[] = [
     ...(manager ? [{ id: 'members', label: 'Members', icon: 'members' as const }, approvalsItem] : []),
     { id: 'feed', label: 'Activity', icon: 'activity' },
-    ...(!manager && pending > 0 ? [approvalsItem] : []),
     ...(seesInbox ? [{ id: 'inbox', label: 'Inbox', icon: 'inbox' as const, count: inboxUnread, attention: inboxUnread > 0 }] : []),
     ...(on('tasks') ? [{ id: 'tasks', label: 'Tasks', icon: 'tasks' as const }] : []),
     ...(on('leads') ? [{ id: 'leads', label: 'Leads', icon: 'leads' as const }] : []),
@@ -464,7 +462,7 @@ function Shell({
         content = seesInbox ? <Inbox onUnauthorized={unauthorized} /> : null
         break
       case 'approvals':
-        content =
+        content = !manager && role !== 'operator' ? null :
           role === 'operator' ? (
             <Page title="Approvals">
               <EmptyState icon="approvals">Approvals are the account’s people to make.</EmptyState>

@@ -165,8 +165,8 @@ ck("not filed again", again == [] and len(OWNER.get("/api/tasks/review").json()[
 print("── someone else ──")
 other_q = OMAR.get("/api/tasks/review")
 other_post = OMAR.post(f"/api/tasks/{tid}/review", json={"decision": "keep"})
-ck("omar sees no queue and cannot review it (404); it still waits",
-   other_q.status_code == 200 and other_q.json()["tasks"] == [] and other_post.status_code == 404
+ck("omar (a member: no Approvals) gets 403 for the queue and the review; it still waits",
+   other_q.status_code == 403 and other_post.status_code == 403
    and tasks_store.get(tid)["reviewed_at"] is None, [other_q.text[:200], other_post.status_code])
 
 print("── keep ──")
