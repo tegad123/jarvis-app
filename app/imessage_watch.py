@@ -351,6 +351,29 @@ def _keep_tasks(tasks: List[Dict[str, str]], text: str, from_me: bool,
     return out
 
 
+def todo_to_task(plan: Dict[str, Any], counter_prefix: str) -> Dict[str, Any]:
+    """Under approval_rules a calendar item whose title is a to-do ("Call Steph
+    back") is a task due that day, its time in the title, not an event."""
+    from . import approval_expiry, approval_rules  # noqa: PLC0415
+    cal = plan.get("calendar") if isinstance(plan.get("calendar"), dict) else None
+    if not cal or not approval_expiry.is_todo(str(cal.get("title") or "")) or not approval_rules.on():
+        return plan
+    title = str(cal.get("title") or "").strip()
+    start = _when(str(cal.get("start") or ""))
+    deadline = ""
+    if start:
+        local = as_chicago(datetime.fromisoformat(start))
+        deadline = local.date().isoformat()
+        if not _CLOCK.search(title):
+            title = f"{title} at {local.strftime('%I:%M %p').lstrip('0')}"
+    tasks = [t for t in plan.get("tasks") or [] if similar(str(t.get("title") or ""), title) < 0.5]
+    plan["tasks"] = tasks + [{"title": title[:200], "deadline": deadline}]
+    plan["calendar"] = None
+    _count(f"{counter_prefix}_todo_with_time_to_task")
+    log.info("%s: a to-do with a time went on the task list instead of the calendar", counter_prefix)
+    return plan
+
+
 def _recent_task_titles(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     now = now or datetime.now(timezone.utc)
     since = (now - TASK_WINDOW).isoformat()
@@ -479,7 +502,11 @@ def _add_tasks(guid: str, chat: str, tasks: List[Dict[str, str]],
 
 def auto_add_on() -> bool:
     """`app.calendar_auto_add.enabled`: a hold that passes every check goes
-    straight onto Spencer's own calendar. Off unless the tenant turned it on."""
+    straight onto Spencer's own calendar. Off unless the tenant turned it on,
+    or turned on `app.approval_rules`, which takes it over."""
+    from . import approval_rules  # noqa: PLC0415
+    if approval_rules.on():
+        return True
     try:
         if str(config.SHARED) not in sys.path:
             sys.path.insert(0, str(config.SHARED))
@@ -499,6 +526,16 @@ def _event_start(ev: Dict[str, Any]) -> Optional[datetime]:
         return datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
     except ValueError:
         return None
+
+
+TENTATIVE_WHY = {
+    "someone else's text": "someone else set the time",
+    "the clock time is not in the new text": "the time came from earlier in the thread",
+    "tentative wording": "the message hedges on it",
+    "the time reads two ways": "the time reads two ways",
+    "calendar could not be checked": "the calendar could not be checked for clashes",
+    "something else is on the calendar then": "something else is on the calendar then",
+}
 
 
 def auto_verdict(title: str, start_iso: str, text: str, from_me: bool, sent_at: str = "",
@@ -559,6 +596,8 @@ def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]], text: str = "
         _count("imessage_calendar_duplicate_skipped")
         log.info("imessage_watch: that appointment is already filed; not filed again")
         return "duplicate"
+    from . import approval_rules  # noqa: PLC0415
+    rules = approval_rules.on()
     verdict, reason = ("hold", "")
     auto = auto_add_on()
     if auto:
@@ -577,11 +616,32 @@ def _calendar(guid: str, chat: str, cal: Optional[Dict[str, Any]], text: str = "
         "end": {"dateTime": end, "timeZone": "America/Chicago"},
     }
     params: Dict[str, Any] = {"calendarId": "primary", "body": body}
+    if rules and verdict == "hold":
+        approval_rules.mark_tentative(params, TENTATIVE_WHY.get(reason, reason))
     status, content = broker.gate_google(
         "calendar", "v3", "events.insert", params,
         {"run": "", "session": "", "task": "", "skill": "imessage", "source": f"imessage:{guid}"},
         person="owner",
     )
+    if rules:
+        if status == 200 or content.get("error") == "approval_required":
+            conn = _ledger()
+            conn.execute("INSERT INTO filed_events (guid, chat, title, start, created_at) VALUES (?,?,?,?,?)",
+                         (guid, chat, title, start, datetime.now(timezone.utc).isoformat()))
+            conn.commit()
+        if status == 200:
+            _count("imessage_calendar_rules_added")
+            log.info("imessage_watch: invite went onto Spencer's calendar%s",
+                     " as tentative" if verdict == "hold" else "")
+            return "calendar added"
+        if content.get("error") == "approval_required":
+            _count("imessage_calendar_rules_held_by_policy")
+            log.warning("imessage_watch: a calendar add waited in Approvals although approval_rules is on "
+                        "(a policy asks for it)")
+            return "calendar"
+        _count("imessage_calendar_rules_failed")
+        log.error("imessage_watch: calendar add failed (%s)", content.get("error") or status)
+        return ""
     if status == 200 or content.get("error") == "approval_required":
         log.info("imessage_watch: calendar invite for a text is %s", "on the calendar" if status == 200 else "waiting in Approvals")
         conn = _ledger()
@@ -649,6 +709,7 @@ def _handle(row: sqlite3.Row) -> None:
         _mark(guid, "failed", note="could not read the commitment")
         return
     plan = _complete_plan(plan, text, sent_at, prior)
+    plan = todo_to_task(plan, "imessage")
     cal = _calendar(guid, chat, plan["calendar"], text, filed, from_me, sent_at, prior)
     kept = _keep_tasks(plan["tasks"], text, from_me, plan["calendar"])
     task_ids = _add_tasks(guid, chat, kept, recent)

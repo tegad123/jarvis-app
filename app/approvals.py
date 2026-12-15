@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from . import approval_expiry
+from . import approval_rules
 from . import config
 from . import platform_store as store
 from . import sentinel
@@ -109,8 +110,11 @@ def may_decide(row: Dict[str, Any], decision: str, person: Optional[str], role: 
     return role == "owner"
 
 
-def _view(row: Dict[str, Any], person: Optional[str], role: str = "owner") -> Dict[str, Any]:
+def _view(row: Dict[str, Any], person: Optional[str], role: str = "owner",
+          rules_on: Optional[bool] = None) -> Dict[str, Any]:
     decision = row.get("decision_json") or {}
+    if rules_on is None:
+        rules_on = approval_rules.on()
     item = {
         "id": row["id"], "ts": _iso(row["created_at"]), "tenant": config.get("JARVIS_TENANT") or "",
         "origin": row["origin"], "kind": row["kind"], "skill": row["skill"], "summary": row["summary"],
@@ -119,6 +123,8 @@ def _view(row: Dict[str, Any], person: Optional[str], role: str = "owner") -> Di
         "requires_role": row.get("requires_role"), "status": row["status"],
         "for_person": row.get("user_id") if personal(row) else None,
         "expires_at": _iso(approval_expiry.shown(row["expires_at"])),
+        "held_reason": approval_rules.split_reason(row.get("reason"))
+        or approval_rules.held_reason(row["kind"], row["action_json"], row.get("action_class"), row.get("reason")),
     }
     if row["origin"] == "broker":
         from . import broker  # noqa: PLC0415
@@ -127,7 +133,7 @@ def _view(row: Dict[str, Any], person: Optional[str], role: str = "owner") -> Di
             item["display"] = shown
     if row["status"] != PENDING:
         item.update({"decided_by": row.get("decided_by"), "decided_at": _iso(row.get("decided_at")),
-                     "status_label": approval_expiry.label(row["status"], decision)})
+                     "status_label": approval_expiry.label(row["status"], decision, plain=rules_on)})
         for k in ("effect", "send", "execution", "scope", "via"):
             if decision.get(k) is not None:
                 item[k] = decision[k]
@@ -148,7 +154,8 @@ def query(status: Optional[str] = None, person: Optional[str] = None, role: str 
     """The queue this person may see: everything for the owner, only their own
     browser approvals for anyone else."""
     store.expire_due(sentinel.utcnow())
-    items = [_view(r, person, role) for r in store.list_approvals() if may_see(r, person, role)]
+    rules_on = approval_rules.on()
+    items = [_view(r, person, role, rules_on) for r in store.list_approvals() if may_see(r, person, role)]
     counts = {s: sum(1 for i in items if i["status"] == s) for s in (PENDING, APPROVED, REJECTED, EXPIRED)}
     if status:
         items = [i for i in items if i["status"] == status]

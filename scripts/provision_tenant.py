@@ -469,6 +469,26 @@ def calendar_auto_add(manifest: dict) -> dict:
     return {"enabled": v.get("enabled") is True}
 
 
+def approval_rules(manifest: dict) -> dict:
+    """`approval_rules: {enabled, invite_guests}` (app/approval_rules.py): a
+    calendar add never waits (tentative when hedged, clashing or ambiguous),
+    a to-do with a time is a task, every approval saves why it was held, and
+    an unreviewed one shows as Expired. Takes over calendar_auto_add and
+    approval_expiry_by_event. invite_guests: ask_only (default) | never."""
+    v = manifest.get("approval_rules") or {}
+    if not isinstance(v, dict):
+        die("approval_rules must be a mapping")
+    unknown = set(v) - {"enabled", "invite_guests"}
+    if unknown:
+        die(f"approval_rules has unknown keys: {sorted(unknown)}")
+    if "enabled" in v and not isinstance(v["enabled"], bool):
+        die("approval_rules.enabled must be true or false")
+    invite = v.get("invite_guests", "ask_only")
+    if invite not in ("ask_only", "never"):
+        die("approval_rules.invite_guests must be ask_only or never")
+    return {"enabled": v.get("enabled") is True, "invite_guests": invite}
+
+
 def channel_ask_with_owner(manifest: dict) -> dict:
     """`channel_ask_with_owner: {enabled}`: a person whose Ask is switched off
     in Settings → Team may still call the assistant in a group chat the owner
@@ -1153,6 +1173,7 @@ def build_client_config(manifest: dict, paths: dict, shipped: List[str], loadout
             "channel_ask_with_owner": channel_ask_with_owner(manifest),
             "approval_expiry_by_event": approval_expiry_by_event(manifest),
             "digest": app_digest(manifest),
+            "approval_rules": approval_rules(manifest),
             "lead_followup": lead_followup(manifest),
             "lead_cadence": lead_cadence(manifest),
             "browser": {"mode": browser_mode(manifest)},

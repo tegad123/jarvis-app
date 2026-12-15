@@ -420,6 +420,8 @@ export interface Approval {
   decided_at?: string
   /** Decided requests: what to show, e.g. "Expired (time passed)". */
   status_label?: string
+  /** Why it waits for a person, in words, e.g. "It goes to someone outside the team." */
+  held_reason?: string
 }
 
 export interface BrowserStatus {

@@ -164,6 +164,28 @@ def _add_tasks(gmail_id: str, subject: str, sender: str, tasks: List[Dict[str, s
     return ids
 
 
+def _clash(start_iso: str) -> str:
+    """Why an event from an email goes on as tentative, or "" when it doesn't."""
+    start = datetime.fromisoformat(start_iso)
+    try:
+        events = broker.person_calendar_events(
+            "owner", (start - timedelta(minutes=60)).isoformat(), (start + timedelta(minutes=60)).isoformat())
+    except Exception as exc:
+        from . import threads as threads_mod  # noqa: PLC0415
+        threads_mod.bump_counter("inbox_calendar_clash_check_failed")
+        log.warning("inbox_watch: the calendar could not be checked for clashes (%s)", type(exc).__name__)
+        return "the calendar could not be checked for clashes"
+    for ev in events:
+        raw = str(((ev or {}).get("start") or {}).get("dateTime") or "")
+        try:
+            when = datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+        except ValueError:
+            when = None
+        if when and abs(when - start) <= timedelta(minutes=5):
+            return "something else is on the calendar then"
+    return ""
+
+
 def _calendar(gmail_id: str, subject: str, sender: str, cal: Optional[Dict[str, Any]]) -> str:
     if not cal:
         return ""
@@ -193,13 +215,21 @@ def _calendar(gmail_id: str, subject: str, sender: str, cal: Optional[Dict[str, 
     if attendees:
         body["attendees"] = [{"email": a} for a in attendees]
         params["sendUpdates"] = "all"
+    from . import approval_rules  # noqa: PLC0415
+    rules = approval_rules.on()
+    tentative = _clash(start) if rules else ""
+    if tentative:
+        approval_rules.mark_tentative(params, tentative)
     status, content = broker.gate_google(
         "calendar", "v3", "events.insert", params,
         {"run": "", "session": "", "task": "", "skill": "inbox", "source": f"gmail:{gmail_id}"},
         person="owner",
     )
     if status == 200:
-        return f"Added to Spencer's calendar: {title}."
+        line = f"Added to Spencer's calendar{' as tentative' if tentative else ''}: {title}."
+        if rules and attendees:
+            line += " Nobody else was invited."
+        return line
     if content.get("error") == "approval_required":
         return f"A calendar invite for {title} is waiting in Approvals."
     log.error("inbox_watch: calendar was not filed (%s)", content.get("error") or status)
@@ -242,6 +272,8 @@ def _handle(gmail, msg: Dict[str, Any], assistant: str) -> None:
         plan = {"tasks": [], "calendar": None}
         lines.append("I couldn't pull tasks out of it just now. It's on the Inbox tab.")
     else:
+        from .imessage_watch import todo_to_task  # noqa: PLC0415
+        plan = todo_to_task(plan, "inbox")
         task_ids = _add_tasks(gid, subject, sender, plan["tasks"])
         if task_ids:
             lines.append(f"I added {len(task_ids)} item(s) to Spencer's list.")

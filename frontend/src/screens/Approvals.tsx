@@ -41,6 +41,7 @@ function Card({
         time={relativeTime(a.ts)}
         status={a.status}
         statusLabel={a.status_label}
+        heldReason={a.held_reason}
         fields={changes ? undefined : (a.display ?? a.payload)}
         changes={changes}
         canApprove={a.can_approve !== false}

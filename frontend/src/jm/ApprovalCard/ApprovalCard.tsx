@@ -16,6 +16,8 @@ export interface ApprovalCardProps {
   status?: 'pending' | 'approved' | 'rejected' | 'expired'
   /** The server's words for a decided request; an expired one has no decider. */
   statusLabel?: string
+  /** Why it waits for a person; shown on a pending card. */
+  heldReason?: string
   /** The approval's display (or payload) fields. */
   fields?: Record<string, unknown> | [string, unknown][]
   /** Config change: rendered as a diff. */
@@ -66,6 +68,9 @@ export function ApprovalCard(p: ApprovalCardProps) {
         {p.time && <span className="ml-auto shrink-0 text-jm-caption">{p.time}</span>}
       </div>
       <p className={cx('m-0 text-jm-heading text-jm-fg', !pending && 'font-medium')}>{p.summary}</p>
+      {pending && p.heldReason && (
+        <p className="m-0 text-jm-body-sm text-jm-fg-secondary">Held because: {p.heldReason}</p>
+      )}
 
       {fields.length > 0 && (
         <dl className="m-0 grid gap-jm-2">
@@ -125,7 +130,7 @@ export function ApprovalCard(p: ApprovalCardProps) {
         </>
       ) : (
         <p className="m-0 flex items-center gap-jm-2 text-jm-caption text-jm-fg-secondary">
-          {status === 'approved' ? <Tick size={14} /> : <Icon name="close" size={14} />}
+          {status === 'approved' ? <Tick size={14} /> : status === 'expired' ? <Icon name="alert" size={14} /> : <Icon name="close" size={14} />}
           <span>
             {p.statusLabel || (status === 'approved' ? 'Approved' : status === 'expired' ? 'Expired' : 'Rejected')}
             {p.decidedBy && status !== 'expired' ? ` by ${p.decidedBy}` : ''}
