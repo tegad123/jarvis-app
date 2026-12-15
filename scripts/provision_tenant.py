@@ -541,13 +541,16 @@ def approval_expiry_by_event(manifest: dict) -> dict:
     return {"enabled": v.get("enabled") is True}
 
 
-DIGEST_KEYS = {"times_local", "lookback_days", "cutoff_hours", "transport", "default_assignee", "in_app", "to"}
+DIGEST_KEYS = {"times_local", "lookback_days", "cutoff_hours", "transport", "default_assignee", "in_app", "to",
+               "format"}
 
 
 def app_digest(manifest: dict) -> dict:
-    """`digest: {in_app, to}`: the app builds and sends the task digest at
+    """`digest: {in_app, to, format}`: the app builds and sends the task digest at
     digest.times_local, through its own Gmail path, and the old
-    {slug}-task-digest timer is switched off on --upgrade. Off unless in_app: true."""
+    {slug}-task-digest timer is switched off on --upgrade. Off unless in_app: true.
+    format: full (default, every open task) or short (overdue, due today, high
+    priority, new since the last digest, then counts)."""
     d = manifest.get("digest") or {}
     if not isinstance(d, dict):
         die("digest must be a mapping")
@@ -559,8 +562,11 @@ def app_digest(manifest: dict) -> dict:
     to = d.get("to") or ""
     if not isinstance(to, str) or (to and "@" not in to):
         die("digest.to must be an email address")
+    fmt = d.get("format", "full")
+    if fmt not in ("full", "short"):
+        die("digest.format must be full or short")
     times = list(d.get("times_local") or ["05:00"])
-    return {"enabled": d.get("in_app") is True, "times_local": times, "to": to.strip().lower()}
+    return {"enabled": d.get("in_app") is True, "times_local": times, "to": to.strip().lower(), "format": fmt}
 
 
 def lead_followup(manifest: dict) -> dict:

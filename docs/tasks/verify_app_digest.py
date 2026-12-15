@@ -25,12 +25,19 @@ Proves:
 - inbox watcher: not connected is counted per tick with one feed alert per
   change; mail read more than a day late gets its tasks filed and no receipt,
   fresh mail still gets one;
+- short format: overdue, due today, high priority and new since the last
+  digest, each task once, numbered in the order the positions record; the
+  rest only as counts; a task the person kept from their texts is in it (and
+  in the full format), one still waiting for review and an unreviewed texts
+  task are not; the reply commands stay;
 - the provisioner's digest block: off by default, in_app maps to app.digest,
-  bad values refused.
+  format full|short, bad values refused.
 
 --canary-shared-state: the app ignores the timer's record; the shared-state
 check must FAIL.
 --canary-reauth: the old _oauth_client marking; the OAuth check must FAIL.
+--canary-no-new: the short digest forgets the last digest; the new-section
+check must FAIL.
 
 No network, no tenant, never :8700/:8710.
 """
@@ -53,7 +60,7 @@ env.apply()
 env.reset()
 os.environ["HERMES_HOME"] = str(env.BOX)
 (env.BOX / "state").mkdir(parents=True, exist_ok=True)
-for leftover in ("digest_last_run.json", "jarvis_inbox_log.db"):
+for leftover in ("digest_last_run.json", "digest_sent_by_recipient.json", "jarvis_inbox_log.db"):
     (env.BOX / "state" / leftover).unlink(missing_ok=True)
 os.environ.update({"JARVIS_ACCOUNTS_DB": str(env.BOX / "accounts.db"), "JARVIS_SENTINEL_MODE": "enforce",
                    "JARVIS_SWITCH_SENTINEL": "on", "JARVIS_SWITCH_BROKER": "on", "JARVIS_ALLOW_WRITES": "1",
@@ -301,14 +308,100 @@ print(json.dumps([r['status'], r['last_error']]))
        "TASKS TO ADD" not in " ".join(receipts) and ctr("inbox_receipt_skipped_late") == late0 + 1, receipts)
     ck("presence twin: fresh mail gets its receipt", any("Fresh ask" in r for r in receipts), receipts)
 
+    print("short format")
+    from app import digest as dg
+    yesterday = (today - timedelta(days=1)).isoformat()
+    old_at = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    short = {}
+    for label, title, fields in (
+            ("overdue", "Send the inspection report", {"deadline": yesterday, "priority": "high"}),
+            ("today", "Confirm the appraisal", {"deadline": today.isoformat(), "priority": "low"}),
+            ("high", "Call the lender back", {"priority": "high"}),
+            ("rest1", "Update the CMA", {"priority": "medium"}),
+            ("rest2", "File the old flyers", {"priority": "low"})):
+        short[label] = tasks_store.create(title, "jarvis", assignee="omar", **fields)
+    unreviewed = tasks_store.create("Meet Rita at the bank", "jarvis", source="chat", assignee="omar",
+                                    detail="From Omar's texts, chat: Rita", external_ref="imessage:g4:0",
+                                    private=True, source_owner="omar")
+    conn = tasks_store._ensure()
+    conn.execute("UPDATE tasks SET created_at = ? WHERE assignee = 'omar'", (old_at,))
+    conn.commit()
+    # Dana's sends today are at the real three-per-recipient limit; Omar gets
+    # a full digest first, so "new since the last digest" has a last digest.
+    OMAR = "omar@testco.example.com"
+    setting({"enabled": True, "to": OMAR})
+    first = dg.send("5AM", datetime.now(timezone.utc))
+    time.sleep(0.01)
+    short["new"] = tasks_store.create("Pick up the lockbox", "jarvis", assignee="omar", priority="medium")
+    kept = tasks_store.create("Text Jena the HOA docs", "jarvis", source="chat", assignee="omar",
+                              detail="From Omar's texts, chat: Jena", external_ref="imessage:g2:0",
+                              private=True, source_owner="omar", needs_review=True)
+    tasks_store.review(kept["task_id"], "keep", by="omar")
+    waiting = tasks_store.create("Ask Tony about the deposit", "jarvis", source="chat", assignee="omar",
+                                 detail="From Omar's texts, chat: Tony", external_ref="imessage:g3:0",
+                                 private=True, source_owner="omar", needs_review=True)
+    if "--canary-no-new" in sys.argv:
+        dg.last_sent = lambda to: None
+    setting({"enabled": True, "format": "short", "to": OMAR})
+    n0 = len(sends())
+    out = dg.send("5AM", datetime.now(timezone.utc))
+    raw = sends()[-1][2]["body"]["raw"] if len(sends()) == n0 + 1 else ""
+    sm = message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))) if raw else None
+    sbody = sm.get_payload()[0].get_payload(decode=True).decode() if sm else ""
+
+    def section(name):
+        lines, on = [], False
+        for line in sbody.splitlines():
+            if line.startswith("--- "):
+                on = line.startswith(f"--- {name.upper()}")
+                continue
+            if on and line.startswith("  #"):
+                lines.append(line)
+            elif on and not line.strip():
+                on = False
+        return " ".join(lines)
+
+    ck("a full digest to omar first, then the short one: sent, one email",
+       first["result"] == "sent" and out["result"] == "sent" and sm is not None,
+       [out, [dict(r) for r in sql("SELECT outcome, reason FROM actions ORDER BY id DESC LIMIT 2")]])
+    ck("overdue / due today / high priority sections hold their tasks",
+       "Send the inspection report" in section("Overdue") and "Confirm the appraisal" in section("Due today")
+       and "Call the lender back" in section("High priority"), sbody[:900])
+    ck("an overdue high-priority task is listed once",
+       sbody.count("Send the inspection report") == 1, sbody.count("Send the inspection report"))
+    ck("new since the last digest: the new task and the one kept from texts",
+       "Pick up the lockbox" in section("New since") and "Text Jena the HOA docs" in section("New since"),
+       section("New since"))
+    ck("the rest are counts only", "Update the CMA" not in sbody and "File the old flyers" not in sbody
+       and f"Plus {out['counts']['rest']} more open" in sbody and out["counts"]["rest"] >= 2, out.get("counts"))
+    ck("left off and uncounted: waiting for review; unreviewed texts task",
+       "Ask Tony about the deposit" not in sbody and "Meet Rita at the bank" not in sbody
+       and all(t["task_id"] not in (waiting["task_id"], unreviewed["task_id"])
+               for t in dg.tasks_for("omar", None)), sbody[:300])
+    mapped = conn.execute("SELECT position, task_id FROM digest_map WHERE digest_id = ? ORDER BY position",
+                          (out.get("digest_id"),)).fetchall()
+    order = [int(line.split("#")[1].split()[0]) for line in sbody.splitlines() if line.startswith("  #")]
+    titles_in_order = [line.split(" ", 3)[3].split(" | ")[0] for line in sbody.splitlines() if line.startswith("  #")]
+    ck("numbers are the positions recorded, in order",
+       order == list(range(1, len(order) + 1)) and [r["position"] for r in mapped] == order
+       and [tasks_store.get(r["task_id"])["title"] for r in mapped] == titles_in_order, [order, titles_in_order])
+    ck("reply commands kept", "done 9" in sbody and "priority 7 high" in sbody)
+    full = dg.build(dg.tasks_for("omar", None), "5AM", datetime.now(timezone.utc))
+    ck("full format: the kept texts task is listed too; the unreviewed ones are not",
+       "Text Jena the HOA docs" in full["plain"] and "Meet Rita at the bank" not in full["plain"]
+       and "Ask Tony about the deposit" not in full["plain"])
+
     print("provisioner")
     spec = importlib.util.spec_from_file_location("prov", env.APP / "scripts" / "provision_tenant.py")
     prov = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(prov)
     ck("off by default", prov.app_digest({})["enabled"] is False)
     got = prov.app_digest({"digest": {"in_app": True, "times_local": ["05:00", "15:00"], "to": "S@X.com"}})
-    ck("in_app maps to app.digest", got == {"enabled": True, "times_local": ["05:00", "15:00"], "to": "s@x.com"}, got)
-    for bad in ({"digest": {"in_app": "yes"}}, {"digest": {"to": "nobody"}}, {"digest": {"bogus": 1}}):
+    ck("in_app maps to app.digest", got == {"enabled": True, "times_local": ["05:00", "15:00"], "to": "s@x.com",
+                                            "format": "full"}, got)
+    ck("format short passes through", prov.app_digest({"digest": {"in_app": True, "format": "short"}})["format"] == "short")
+    for bad in ({"digest": {"in_app": "yes"}}, {"digest": {"to": "nobody"}}, {"digest": {"bogus": 1}},
+                {"digest": {"format": "tiny"}}):
         try:
             prov.app_digest(bad)
             ck(f"refuses {bad}", False)

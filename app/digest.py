@@ -7,9 +7,12 @@ whole tenant, which also stopped the inbox watcher. Here it goes through the
 broker like every other app send: the org mailbox, the owner-digest rule in
 gate_google, the same ledger and switches.
 
-app.digest in tenant config: {enabled, times_local, to}. Off unless enabled.
-times_local falls back to skills.task-manager.digest_times_local, to falls
-back to the owner's address.
+app.digest in tenant config: {enabled, times_local, to, format}. Off unless
+enabled. times_local falls back to skills.task-manager.digest_times_local, to
+falls back to the owner's address. format: full (every open task, by
+priority) or short (overdue, due today, high priority and new since the last
+digest, then counts of the rest). Both keep the reply commands; a number
+always means the task listed under it.
 
 THE SLOT STATE IS SHARED with digest_tick.py (hermes/state/digest_last_run.json):
 whichever of the two sends a slot first records it and the other skips it, so
@@ -44,6 +47,7 @@ SKILL = "task-manager"
 PRIORITIES = ("high", "medium", "low")
 # A result that ends the slot. Anything else is retried on the next tick.
 FINAL = ("sent", "shadowed", "writes_disabled", "sentinel_denied", "recipient_refused", "no_recipient")
+FORMATS = ("full", "short")
 
 
 def _tc():
@@ -68,10 +72,16 @@ def settings() -> Dict[str, Any]:
     except Exception as exc:
         threads_mod.bump_counter("digest_config_unreadable")
         log.error("digest: config unreadable (%s); the digest is off", type(exc).__name__)
-        return {"enabled": False, "times_local": DEFAULT_TIMES, "to": ""}
+        return {"enabled": False, "times_local": DEFAULT_TIMES, "to": "", "format": "full"}
     raw = raw if isinstance(raw, dict) else {}
     times = raw.get("times_local") or legacy or DEFAULT_TIMES
-    return {"enabled": raw.get("enabled") is True, "times_local": list(times), "to": str(raw.get("to") or "")}
+    fmt = raw.get("format") or "full"
+    if fmt not in FORMATS:
+        threads_mod.bump_counter("digest_format_unknown")
+        log.error("digest: format %r is not one of %s; sending the full digest", fmt, FORMATS)
+        fmt = "full"
+    return {"enabled": raw.get("enabled") is True, "times_local": list(times), "to": str(raw.get("to") or ""),
+            "format": fmt}
 
 
 def recipient(cfg: Optional[Dict[str, Any]] = None) -> str:
@@ -129,12 +139,19 @@ def person_for(address: str) -> Optional[Dict[str, Any]]:
     return {"person_key": acct["person_key"], "role": acct.get("role")}
 
 
+def reviewed_private(row: Dict[str, Any], person_key: str) -> bool:
+    """A task from this person's own texts that they kept in Approvals."""
+    return (row.get("source_owner") == person_key
+            and row.get("reviewed_at") not in (None, tasks_store.REVIEW_NOT_REQUIRED))
+
+
 def eligible(row: Dict[str, Any], person_key: str, assigners: set) -> bool:
-    """Open team work the owner (or Jarvis) gave this person, and nothing from
-    one person's phone or mailbox."""
+    """Open team work the owner (or Jarvis) gave this person. From one
+    person's phone or mailbox, only what that person kept in review."""
     return (row.get("assignee") == person_key
             and row.get("created_by") in assigners
-            and not tasks_store.looks_private(row.get("detail"), row.get("external_ref"), row.get("private")))
+            and (not tasks_store.looks_private(row.get("detail"), row.get("external_ref"), row.get("private"))
+                 or reviewed_private(row, person_key)))
 
 
 def tasks_for(person_key: str, role: Optional[str]) -> List[Dict[str, Any]]:
@@ -173,14 +190,149 @@ def build(rows: List[Dict[str, Any]], time_label: str, now: datetime) -> Dict[st
                         f" <small style='color:#999'>{r['task_id']}</small></li>")
             pos += 1
         page.append("</ol>")
-    plain += ["", "Reply to update tasks:", "  done 9              \u2192 mark #9 complete",
-              "  done 1, 2, 14       \u2192 mark multiple complete", "  priority 7 high     \u2192 change priority"]
-    page.append("<hr><p>Reply to update tasks: <code>done 9</code>, <code>done 1, 2, 14</code>, "
-                "<code>priority 7 high</code></p>")
+    plain += REPLY_PLAIN
+    page.append(REPLY_HTML)
     return {"subject": subject, "plain": "\n".join(plain) + "\n",
             "html": "<!DOCTYPE html><html><body style='font-family:Arial,sans-serif'>" + "".join(page) + "</body></html>",
             "positions": positions, "counts": {**{p: len(by[p]) for p in PRIORITIES}, "total": len(rows),
                                                 "stale": stale}}
+
+
+REPLY_PLAIN = ["", "Reply to update tasks:", "  done 9              \u2192 mark #9 complete",
+               "  done 1, 2, 14       \u2192 mark multiple complete", "  priority 7 high     \u2192 change priority"]
+REPLY_HTML = ("<hr><p>Reply to update tasks: <code>done 9</code>, <code>done 1, 2, 14</code>, "
+              "<code>priority 7 high</code></p>")
+SHORT_SECTIONS = (("overdue", "Overdue"), ("today", "Due today"), ("high", "High priority"),
+                  ("new", "New since the last digest"))
+
+
+def _local_today(now: datetime):
+    tz, _ = _zone()
+    return now.astimezone(tz).date()
+
+
+def _arrived(row: Dict[str, Any]) -> Optional[datetime]:
+    """When the task reached the list: made, or kept in review if later."""
+    out = None
+    for key in ("created_at", "reviewed_at"):
+        try:
+            t = datetime.fromisoformat(str(row.get(key) or ""))
+        except ValueError:
+            continue
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        out = t if out is None or t > out else out
+    return out
+
+
+def section_of(row: Dict[str, Any], today, since: Optional[datetime]) -> Optional[str]:
+    """The first short-digest section a task belongs in, or None (counted only)."""
+    if row.get("is_overdue"):
+        return "overdue"
+    if (row.get("deadline") or "")[:10] == today.isoformat():
+        return "today"
+    if row.get("priority") == "high":
+        return "high"
+    arrived = _arrived(row)
+    if since is not None and arrived is not None and arrived > since:
+        return "new"
+    return None
+
+
+def build_short(rows: List[Dict[str, Any]], time_label: str, now: datetime,
+                since: Optional[datetime]) -> Dict[str, Any]:
+    """The short digest: what needs doing now, numbered; the rest as counts."""
+    today = _local_today(now)
+    groups: Dict[str, List[Dict[str, Any]]] = {k: [] for k, _ in SHORT_SECTIONS}
+    rest: List[Dict[str, Any]] = []
+    for r in sorted(rows, key=lambda r: (PRIORITIES.index(r.get("priority") or "medium"), r.get("deadline") or "9999")):
+        sec = section_of(r, today, since)
+        (groups[sec] if sec else rest).append(r)
+    listed = sum(len(v) for v in groups.values())
+    stale = sum(1 for r in rows if r.get("stale"))
+    date_str = now.strftime("%B %d, %Y").replace(" 0", " ")
+    subject = f"[JARVIS] {len(rows)} Open Tasks \u2014 {time_label} {now.strftime('%m/%d/%Y')}"
+    head = (f"{len(groups['overdue'])} overdue - {len(groups['today'])} due today - "
+            f"{len(groups['high'])} high priority - {len(groups['new'])} new")
+    plain = [f"Daily Task Digest - {time_label}, {date_str}", head]
+    page = [f"<h1>Daily Task Digest &mdash; {html_mod.escape(time_label)}, {date_str}</h1>",
+            f"<p><strong>{html_mod.escape(head)}</strong></p>"]
+    positions: List[Tuple[int, str]] = []
+    pos = 1
+    for key, title in SHORT_SECTIONS:
+        if not groups[key]:
+            continue
+        plain.append(f"\n--- {title.upper()} ({len(groups[key])}) ---")
+        page.append(f"<h2>{html_mod.escape(title)} ({len(groups[key])})</h2><ol start='{pos}'>")
+        for r in groups[key]:
+            due = f" | due {r['deadline']}" if r.get("deadline") and key != "today" else ""
+            who = r.get("assignee_name") or "\u2014"
+            plain.append(f"  #{pos} {r['title']} | {who}{due}")
+            page.append(f"<li>{html_mod.escape(r['title'])} &mdash; {html_mod.escape(who)}{html_mod.escape(due)}</li>")
+            positions.append((pos, r["task_id"]))
+            pos += 1
+        page.append("</ol>")
+    if not listed:
+        plain.append("\nNothing overdue, due today, high priority or new.")
+        page.append("<p>Nothing overdue, due today, high priority or new.</p>")
+    by_rest = {p: sum(1 for r in rest if r.get("priority") == p) for p in PRIORITIES}
+    rest_line = (f"Plus {len(rest)} more open: {by_rest['medium']} medium, {by_rest['low']} low"
+                 f"{', ' + str(by_rest['high']) + ' high' if by_rest['high'] else ''}"
+                 f" - {stale} gone quiet overall. The full list is in the app.")
+    plain += ["", rest_line] + REPLY_PLAIN
+    page.append(f"<p>{html_mod.escape(rest_line)}</p>" + REPLY_HTML)
+    return {"subject": subject, "plain": "\n".join(plain) + "\n",
+            "html": "<!DOCTYPE html><html><body style='font-family:Arial,sans-serif'>" + "".join(page) + "</body></html>",
+            "positions": positions,
+            "counts": {**{p: sum(1 for r in rows if r.get("priority") == p) for p in PRIORITIES},
+                       "total": len(rows), "stale": stale, "listed": listed, "rest": len(rest),
+                       **{k: len(v) for k, v in groups.items()}}}
+
+
+def _sent_path():
+    return config.HERMES_HOME / "state" / "digest_sent_by_recipient.json"
+
+
+def _sent_log() -> Dict[str, str]:
+    try:
+        raw = json.loads(_sent_path().read_text())
+        return raw if isinstance(raw, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        threads_mod.bump_counter("digest_last_sent_unreadable")
+        log.error("digest: the last-sent file is unreadable; nothing counts as new until the next digest")
+        return {}
+
+
+def _note_sent(to: str, at: datetime) -> None:
+    data = _sent_log()
+    data[to] = at.astimezone(timezone.utc).isoformat()
+    p = _sent_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, p)
+
+
+def last_sent(to: str) -> Optional[datetime]:
+    """When this address was last sent a digest (any format), or the latest
+    digest_map row for it from before this was recorded. None before the first."""
+    best = None
+    try:
+        if _sent_log().get(to):
+            best = datetime.fromisoformat(_sent_log()[to])
+        else:
+            row = tasks_store._ensure().execute(
+                "SELECT MAX(sent_at) AS t FROM digest_map WHERE recipient = ?", (to,)).fetchone()
+            if row and row["t"]:
+                best = datetime.fromisoformat(row["t"])
+    except Exception as exc:
+        threads_mod.bump_counter("digest_last_sent_unreadable")
+        log.error("digest: last digest time unreadable (%s)", type(exc).__name__)
+    if best is not None and best.tzinfo is None:
+        best = best.replace(tzinfo=timezone.utc)
+    return best
 
 
 # ── sending ──────────────────────────────────────────────────────────────────
@@ -218,7 +370,15 @@ def send(time_label: str, now: Optional[datetime] = None, to: Optional[str] = No
         threads_mod.bump_counter("digest_not_connected")
         log.error("digest: the team mailbox is not connected (%s); nothing was sent", st.get("status"))
         return {"result": "not_connected"}
-    built = build(tasks_for(who["person_key"], who["role"]), time_label, now)
+    rows = tasks_for(who["person_key"], who["role"])
+    if settings().get("format") == "short":
+        since = last_sent(to)
+        if since is None:
+            threads_mod.bump_counter("digest_first_short")
+            log.info("digest: no earlier digest to %s; nothing counts as new this time", to)
+        built = build_short(rows, time_label, now, since)
+    else:
+        built = build(rows, time_label, now)
     digest_id = f"digest-{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     msg = EmailMessage()
     msg["To"], msg["From"], msg["Subject"] = to, mailbox, built["subject"]
@@ -239,9 +399,15 @@ def send(time_label: str, now: Optional[datetime] = None, to: Optional[str] = No
         threads_mod.bump_counter("digest_message_id_missing")
         log.error("digest: sent, but its Message-ID could not be read; replies key on the Gmail id instead")
     tasks_store.record_digest(digest_id, to, rfc or gmail_id or digest_id, gmail_id or None, built["positions"])
+    try:
+        _note_sent(to, datetime.now(timezone.utc))
+    except OSError as exc:
+        threads_mod.bump_counter("digest_last_sent_write_failed")
+        log.error("digest: could not record when %s was sent (%s)", digest_id, type(exc).__name__)
     threads_mod.bump_counter("digests_delivered")
     _announce(now, built, digest_id, to, who["person_key"])
-    log.info("digest: sent %s to %s (%d tasks)", digest_id, to, built["counts"]["total"])
+    log.info("digest: sent %s to %s (%d tasks, %s listed)", digest_id, to, built["counts"]["total"],
+             built["counts"].get("listed", built["counts"]["total"]))
     return {"result": "sent", "digest_id": digest_id, "gmail_id": gmail_id, "subject": built["subject"],
             "counts": built["counts"]}
 
