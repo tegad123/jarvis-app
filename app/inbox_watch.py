@@ -122,14 +122,14 @@ def parse_plan(raw: str) -> Dict[str, Any]:
     return {"tasks": tasks[:8], "calendar": cal}
 
 
-def _extract(sender: str, subject: str, body: str) -> Dict[str, Any]:
+def _extract(sender: str, subject: str, body: str, prompt: str = _PROMPT) -> Dict[str, Any]:
     key = os.environ.get("API_SERVER_KEY", "")
     if not key:
         raise RuntimeError("no model key")
     payload = {
         "model": "claude-sonnet-5-5",
         "max_tokens": 700,
-        "system": _PROMPT,
+        "system": prompt,
         "messages": [{"role": "user", "content": f"From: {sender}\nSubject: {subject}\n\n{body[:8000]}"}],
     }
     resp = httpx.post(
@@ -144,15 +144,17 @@ def _extract(sender: str, subject: str, body: str) -> Dict[str, Any]:
     return parse_plan("".join(parts))
 
 
-def _add_tasks(gmail_id: str, subject: str, sender: str, tasks: List[Dict[str, str]]) -> List[str]:
+def _add_tasks(gmail_id: str, subject: str, sender: str, tasks: List[Dict[str, str]],
+               ref: str = "", where: str = "") -> List[str]:
+    """Email tasks stay as they always were: the owner's, private."""
     ids = []
     for i, task in enumerate(tasks):
         deadline = task["deadline"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", task["deadline"]) else None
         try:
             row = tasks_store.create(
                 task["title"], "jarvis", source="email", assignee="owner",
-                detail=f"From {sender}, subject: {subject}"[:2000],
-                deadline=deadline, source_ref=gmail_id, external_ref=f"gmail:{gmail_id}:{i}",
+                detail=f"From {sender}, subject: {subject}{where}"[:2000],
+                deadline=deadline, source_ref=gmail_id, external_ref=f"{ref or 'gmail:' + gmail_id}:{i}",
                 private=True, source_owner="owner",
             )
         except Exception as exc:
@@ -274,7 +276,14 @@ def _handle(gmail, msg: Dict[str, Any], assistant: str) -> None:
     else:
         from .imessage_watch import todo_to_task  # noqa: PLC0415
         plan = todo_to_task(plan, "inbox")
-        task_ids = _add_tasks(gid, subject, sender, plan["tasks"])
+        holder = inbox.claim_mail(inbox.message_key(headers), "assistant", gid) if plan["tasks"] else "assistant"
+        if holder != "assistant":
+            from . import threads as threads_mod  # noqa: PLC0415
+            threads_mod.bump_counter("inbox_tasks_already_filed")
+            log.info("inbox_watch: %s already made tasks from the owner's own inbox; none filed again", gid)
+            lines.append("It's already on Spencer's list.")
+        else:
+            task_ids = _add_tasks(gid, subject, sender, plan["tasks"])
         if task_ids:
             lines.append(f"I added {len(task_ids)} item(s) to Spencer's list.")
         cal_line = _calendar(gid, subject, sender, plan["calendar"])

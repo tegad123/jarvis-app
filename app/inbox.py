@@ -86,6 +86,34 @@ def meta_set(key: str, value: str) -> None:
     conn.commit()
 
 
+# ── one message, one set of tasks, whichever inbox it reached ────────────────
+# The same email can land in Jarvis's mailbox and in the owner's own (CC'd,
+# BCC'd, forwarded). Whichever intake files tasks first claims the message;
+# the other files none. Keyed on the RFC Message-ID, which both copies share.
+
+def message_key(headers: Dict[str, str]) -> str:
+    """headers: lower-cased names (inbox_watch._headers)."""
+    import hashlib  # noqa: PLC0415
+    mid = (headers.get("message-id") or "").strip().strip("<>").strip().lower()
+    if mid:
+        return "mid:" + mid[:500]
+    basis = "|".join((headers.get(k) or "").strip().lower() for k in ("from", "date", "subject"))
+    return "hdr:" + hashlib.sha256(basis.encode("utf-8")).hexdigest()
+
+
+def claim_mail(key: str, source: str, gmail_id: str) -> str:
+    """Claim the message for `source`. Returns the source holding it: `source`
+    itself when this call won (or already held it), another one when not."""
+    conn = _ledger()
+    conn.execute("""CREATE TABLE IF NOT EXISTS mail_claims (
+        message_key TEXT PRIMARY KEY, source TEXT NOT NULL, gmail_id TEXT, claimed_at TEXT NOT NULL)""")
+    conn.execute("INSERT OR IGNORE INTO mail_claims (message_key, source, gmail_id, claimed_at) VALUES (?,?,?,?)",
+                 (key, source, gmail_id, datetime.now(timezone.utc).isoformat()))
+    conn.commit()
+    row = conn.execute("SELECT source FROM mail_claims WHERE message_key=?", (key,)).fetchone()
+    return str(row["source"])
+
+
 def handling_for(ids) -> Dict[str, str]:
     """Short line for the inbox tab, keyed by gmail id. Seeded mail has none."""
     want = [i for i in ids if i]

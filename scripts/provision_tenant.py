@@ -467,6 +467,23 @@ def text_followup(manifest: dict) -> dict:
             "older_than_hours": hours, "lookback_days": days, "send_from": send_from}
 
 
+def owner_inbox_watch(manifest: dict) -> dict:
+    """`owner_inbox_watch: {enabled, person}`: task emails in that person's own
+    inbox (default the owner), CC'd mail included, become tasks the same way
+    mail to Jarvis's mailbox does. Read-only on their existing Google grant.
+    Off unless enabled: true."""
+    v = manifest.get("owner_inbox_watch") or {}
+    if not isinstance(v, dict):
+        die("owner_inbox_watch must be a mapping")
+    unknown = set(v) - {"enabled", "person"}
+    if unknown:
+        die(f"owner_inbox_watch has unknown keys: {sorted(unknown)}")
+    person = v.get("person", "owner")
+    if not isinstance(person, str) or not re.fullmatch(r"[a-z0-9_\-]{1,64}", person):
+        die("owner_inbox_watch.person must be a person key")
+    return {"enabled": v.get("enabled") is True, "person": person}
+
+
 def calendar_auto_add(manifest: dict) -> dict:
     """`calendar_auto_add: {enabled}`: an invite read from the owner's texts
     that passes every check and starts in the future goes straight onto their
@@ -1210,6 +1227,7 @@ def build_client_config(manifest: dict, paths: dict, shipped: List[str], loadout
             "imessage": {"history_days": imessage_history_days(manifest)},
             "channels": {"categories": channel_categories(manifest), "yamin_only": channel_yamin_only(manifest)},
             "text_followup": text_followup(manifest),
+            "owner_inbox_watch": owner_inbox_watch(manifest),
             "calendar_auto_add": calendar_auto_add(manifest),
             "channel_ask_with_owner": channel_ask_with_owner(manifest),
             "approval_expiry_by_event": approval_expiry_by_event(manifest),
