@@ -56,6 +56,8 @@ interface Props {
   people: Person[]
   /** Settings → Channels: when Jarvis answers in a channel. */
   jarvisReplies: JarvisReplies
+  /** What an @ calls the assistant by, from the server. */
+  callNames?: string[]
   /** This thread has been read up to its newest message. */
   onRead: (threadId: string) => void
   /** Membership changed: the sidebar's rows carry it. */
@@ -113,7 +115,7 @@ function AssistantMessage({
   )
 }
 
-export default function Ask({ thread, role, personKey, people, jarvisReplies, onRead, onThreadsChanged, onUnauthorized }: Props) {
+export default function Ask({ thread, role, personKey, people, jarvisReplies, callNames, onRead, onThreadsChanged, onUnauthorized }: Props) {
   // An operator reaches every channel's structure and none of its content.
   // app/auth.py:require_bodies is what actually enforces this; the flag here
   // exists so the screen shows an honest explanation instead of a 403.
@@ -429,7 +431,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
           return
         }
         settle('error')
-        setError(err instanceof ApiError && err.status === 0 ? "Can't reach Jarvis right now." : 'Something went wrong sending that.')
+        setError(err instanceof ApiError && err.status === 0 ? "Can't reach Yamin right now." : 'Something went wrong sending that.')
         setDraft(message)
         // Put the attachments back so a retry does not lose them.
         setPending(sending)
@@ -499,12 +501,12 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
   const me = personKey ? named.get(personKey) : undefined
   const namesOf = (name?: string) => (name ? [name, name.split(/\s+/)[0]] : [])
   const mentionNames = {
-    names: ['yamin', 'jarvis', 'assistant', ...(members ?? []).flatMap((m) => namesOf(named.get(m.person_key)?.name))],
+    names: [...(callNames ?? ['yamin']), ...(members ?? []).flatMap((m) => namesOf(named.get(m.person_key)?.name))],
     self: namesOf(me?.name),
   }
   const mentionables: Mentionable[] = channel
     ? [
-        { id: 'jarvis', name: 'yamin', hint: 'Ask Jarvis' },
+        { id: 'jarvis', name: 'yamin', hint: 'Ask Yamin' },
         ...(members ?? [])
           .filter((m) => m.person_key !== personKey && named.has(m.person_key))
           .map((m) => ({ id: m.person_key, name: named.get(m.person_key)!.name, hint: named.get(m.person_key)!.title || undefined })),
@@ -547,12 +549,12 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
               <p className="m-0 text-jm-title text-jm-fg">This is the start of {thread.name}.</p>
               <p className="m-0 text-jm-body text-jm-fg-secondary">
                 Everyone in this channel reads what is written here.{' '}
-                {jarvisReplies === 'mention' ? 'Type @yamin when you want Jarvis to answer.' : 'Jarvis answers every message here.'}
+                {jarvisReplies === 'mention' ? 'Type @yamin when you want Yamin to answer.' : 'Yamin answers every message here.'}
               </p>
             </div>
           ) : messages.length === 0 && !streaming ? (
             <div className="grid gap-jm-4 py-jm-8">
-              <p className="m-0 text-jm-title text-jm-fg">Ask Jarvis anything about your leads, email, or schedule.</p>
+              <p className="m-0 text-jm-title text-jm-fg">Ask Yamin anything about your leads, email, or schedule.</p>
               <div className="flex flex-wrap gap-jm-2">
                 {EXAMPLE_PROMPTS.map((p) => (
                   <Button key={p} onClick={() => void send(p)}>
@@ -582,7 +584,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
                     ) : (
                       <AssistantMessage
                         m={m}
-                        from={channel ? 'Jarvis' : undefined}
+                        from={channel ? 'Yamin' : undefined}
                         isLatest={i === messages.length - 1}
                         completedAt={i === messages.length - 1 ? replyDoneAt : undefined}
                         streaming={streaming && live}
@@ -598,7 +600,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
               {waiting && (stepNode ?? <MessageBubble role="assistant" typing />)}
               {!streaming && !waiting && turn !== null && !hasReply && stepNode}
               {othersWaiting && (
-                <MessageBubble role="assistant" typing from="Jarvis" typingLabel={`Jarvis is answering ${answering.join(' and ')}`} />
+                <MessageBubble role="assistant" typing from="Yamin" typingLabel={`Yamin is answering ${answering.join(' and ')}`} />
               )}
             </>
           )}
@@ -639,7 +641,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
             onChange={setDraft}
             onSubmit={(t) => void send(t)}
             placeholder={
-              !channel ? 'Ask Jarvis…' : jarvisReplies === 'mention' ? `Message ${thread.name} · @yamin to ask Jarvis` : `Message ${thread.name}`
+              !channel ? 'Ask Yamin…' : jarvisReplies === 'mention' ? `Message ${thread.name} · @yamin to ask Yamin` : `Message ${thread.name}`
             }
             label={channel ? `Message ${thread.name}` : 'Message Jarvis'}
             mentionables={mentionables}

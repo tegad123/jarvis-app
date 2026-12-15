@@ -512,6 +512,10 @@ async def stream_chat(
             status_block += "\n" + channels.status_lines(
                 channel["thread"], person_key, channel.get("members") or [], people, channel.get("how") or "mention")
             _bump("chat_turn_channel")
+        team = channels.team_lines(people or channels.directory(), person_key)
+        if team:
+            status_block += "\n" + team
+            _bump("chat_turn_team_roster")
         _bump("chat_turn_status_block")
     except Exception as exc:
         status_block = ("STATUS FROM THE APP: unavailable this turn. Do not say what is connected or what you can "

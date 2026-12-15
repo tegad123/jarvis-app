@@ -220,11 +220,14 @@ public struct ThreadsResponse: Decodable, Equatable {
     public var categories: [CategoryItem]?
     /// "mention" or "every": when Jarvis answers in a channel.
     public var jarvisReplies: String?
+    /// Every name an @ calls the assistant by; ["yamin"] when the tenant answers to Yamin only.
+    public var callNames: [String]?
     public var bodiesVisible: Bool?
 
     enum CodingKeys: String, CodingKey {
         case threads, categories
         case jarvisReplies = "jarvis_replies"
+        case callNames = "call_names"
         case bodiesVisible = "bodies_visible"
     }
 }

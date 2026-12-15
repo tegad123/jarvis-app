@@ -60,7 +60,7 @@ ck("@Dana still names Dana", mentioned("hi @Dana", people) == {"dana"} and not c
 ask = (ROOT / "frontend/src/screens/Ask.tsx").read_text(encoding="utf-8")
 settings = (ROOT / "frontend/src/screens/Settings.tsx").read_text(encoding="utf-8")
 ck("the web composer tells a person to type @yamin",
-   "@yamin to ask Jarvis" in ask and "Type @yamin when you want Jarvis to answer." in ask
+   "@yamin to ask Yamin" in ask and "Type @yamin when you want Yamin to answer." in ask
    and "name: 'yamin'" in ask and "@jarvis" not in ask)
 ck("web Settings says @yamin",
    "Only when someone types @yamin" in settings and "@jarvis" not in settings)

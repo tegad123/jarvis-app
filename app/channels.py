@@ -38,8 +38,10 @@ DEFAULT_MODE = "mention"
 
 # What @ calls the assistant. On screen the mention is @yamin. @jarvis still
 # works for people and integrations that type the old name. "assistant" and
-# the tenant's own agent name (Nova, Tega's Assistant) also work.
+# the tenant's own agent name (Nova, Tega's Assistant) also work, unless the
+# tenant set app.channels.yamin_only: then @yamin is the only name.
 JARVIS_ALIASES = ("yamin", "jarvis", "assistant")
+YAMIN = "yamin"
 
 # The whole channel goes up with each call (human decision: "Jarvis can read
 # the entire chat"). This bounds one request, not what is stored; a channel
@@ -203,9 +205,47 @@ def _alias_re(alias: str) -> "re.Pattern":
     return re.compile(r"(?<![\w@.])@" + re.escape(alias) + r"(?![\w-])", re.I)
 
 
-def _jarvis_aliases() -> List[str]:
+def yamin_only() -> bool:
+    try:
+        return _tc().get("app.channels.yamin_only", False, announce=False) is True
+    except Exception as exc:
+        log.error("channels: yamin_only unreadable (%s); the older names still call the assistant",
+                  type(exc).__name__)
+        _bump("channel_yamin_only_unreadable")
+        return False
+
+
+def call_names() -> List[str]:
+    """Every name an @ calls the assistant by, longest first. The screens
+    highlight exactly these."""
+    if yamin_only():
+        return [YAMIN]
     own = agent_name()
     return sorted({*JARVIS_ALIASES, *([own] if own else [])}, key=len, reverse=True)
+
+
+def _jarvis_aliases() -> List[str]:
+    return call_names()
+
+
+def team_lines(people: Dict[str, Dict[str, Any]], caller: Optional[str]) -> str:
+    """The roster as the model reads it, every turn: who is on the team, so a
+    first name in a message ("give it to Alex") is that teammate and not a
+    guess. Disabled accounts are left out."""
+    rows = []
+    for key, rec in sorted(people.items(), key=lambda kv: (kv[1].get("role") != "owner", kv[1].get("name") or kv[0])):
+        if rec.get("disabled"):
+            continue
+        bits = [rec.get("role") or "member"] + ([rec["title"]] if rec.get("title") else [])
+        firsts = sorted({a for a in rec.get("aliases") or () if a != key and a != rec.get("name") and " " not in a})
+        also = f", called {' or '.join(firsts)}" if firsts else ""
+        you = ", the person talking to you" if key == caller else ""
+        rows.append(f"{rec.get('name') or key} ({', '.join(bits)}{also}{you})")
+    if not rows:
+        return ""
+    return ("- Your team, from the app's roster: " + "; ".join(rows) + ". When someone names a teammate, it is "
+            "this person: use their full name for tasks, assignments and messages. A name not on this list is "
+            "not on the team; say so rather than guess.")
 
 
 def calls_jarvis(text: str) -> bool:
