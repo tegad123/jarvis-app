@@ -49,6 +49,8 @@ struct ChatScreen: View {
     @State private var uploading = false
     @State private var verified: Verified?
     @State private var chatActions: [String] = []
+    /// Emails held this turn, drawn under the reply with Send and Edit.
+    @State private var emails: [String] = []
     @State private var members: [ThreadMember]?
     @State private var membersOpen = false
     @State private var membersBusy = false
@@ -132,6 +134,16 @@ struct ChatScreen: View {
 
     /// A pending approval this assistant message is about. The id wins; otherwise
     /// the summary has to appear in the reply, or the reply says it filed a draft.
+    private func heldEmails(_ message: ChatMessage, live: [String]) -> [String] {
+        guard message.isAssistant else { return [] }
+        var seen: [String] = []
+        for id in (message.actions ?? []).filter({ $0.action == "email" }).compactMap(\.approvalId) + live
+        where !seen.contains(id) {
+            seen.append(id)
+        }
+        return seen
+    }
+
     private func draft(for message: ChatMessage) -> ApprovalItem? {
         guard message.isAssistant else { return nil }
         let pending = approvals.filter(\.isPending)
@@ -406,7 +418,11 @@ struct ChatScreen: View {
                                     mentions: channel ? names : nil,
                                     width: max(120, width - (channel ? 42 : 0)))
                                 SavedActions(saved: message.actions ?? [], live: index == last ? chatActions : [])
-                                if let approval = draft(for: message) {
+                                let held = heldEmails(message, live: index == last ? emails : [])
+                                ForEach(held, id: \.self) { id in
+                                    EmailDraftCard(approvalId: id)
+                                }
+                                if held.isEmpty, let approval = draft(for: message) {
                                     CFDraftCard(
                                         title: approval.summary,
                                         subtitle: channel
@@ -471,6 +487,9 @@ struct ChatScreen: View {
             }
             if lastAssistant == nil {
                 SavedActions(saved: [], live: chatActions)
+                ForEach(emails, id: \.self) { id in
+                    EmailDraftCard(approvalId: id)
+                }
             }
             Color.clear.frame(height: 1).id(Self.end)
             }
@@ -674,6 +693,7 @@ struct ChatScreen: View {
         pinned = true
         verified = nil
         chatActions = []
+        emails = []
 
         // This turn's question and reply, by handle. In a channel Jarvis may
         // not be asked at all; the server says so in its first line.
@@ -737,6 +757,8 @@ struct ChatScreen: View {
                     if SavedActions.labels[action] != nil && !chatActions.contains(action) {
                         chatActions.append(action)
                     }
+                case .email(let id):
+                    if !emails.contains(id) { emails.append(id) }
                 case .done:
                     settle(.done)
                     stepsOpen = false
@@ -1025,6 +1047,142 @@ struct SavedActions: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The email Yamin wrote, under the reply that wrote it (components/EmailCard.tsx).
+/// Send is that approval's Approve, bound to the revision on screen; Edit replaces
+/// the draft while it waits. The server answers 404 to anyone else and nothing draws.
+struct EmailDraftCard: View {
+    @EnvironmentObject private var model: AppModel
+
+    var approvalId: String
+
+    @State private var email: ApprovalEmail?
+    @State private var loaded = false
+    @State private var editing = false
+    @State private var to = ""
+    @State private var cc = ""
+    @State private var subject = ""
+    @State private var text = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    private var statusLine: String? {
+        guard let email else { return nil }
+        switch email.status {
+        case "pending": return email.waitingForOwner ? "Waiting for the account owner to approve it." : nil
+        case "approved": return email.sent == true ? "Sent." : "Approved, but not sent: \(email.outcome ?? "it failed")."
+        case "rejected": return "Not sent: it was turned down."
+        default: return "Expired: nobody sent it in time."
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let email {
+                VStack(alignment: .leading, spacing: 10) {
+                    if editing {
+                        JMField("To", text: $to)
+                        JMField("Cc (optional)", text: $cc)
+                        JMField("Subject", text: $subject)
+                        TextEditor(text: $text)
+                            .font(CFType.font(15, .regular))
+                            .frame(minHeight: 140)
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.cfBd, lineWidth: 1))
+                        buttons(primary: busy ? "Saving…" : "Save", secondary: "Cancel",
+                                onPrimary: { act { try await model.client.editApprovalEmail(
+                                    id: approvalId, rev: email.rev, to: to, cc: cc, subject: subject, body: text) } },
+                                onSecondary: { editing = false })
+                    } else {
+                        Text("To: \(email.to)" + (email.cc.isEmpty ? "" : "\nCc: \(email.cc)")
+                             + (email.reply ? "\nReply in the same thread" : ""))
+                            .font(CFType.font(13, .regular))
+                            .foregroundStyle(Color.cfF2)
+                        Text(email.subject)
+                            .font(CFType.font(15, .semibold))
+                            .foregroundStyle(Color.cfFg)
+                        Text(email.body)
+                            .font(CFType.font(15, .regular))
+                            .foregroundStyle(Color.cfFg)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let line = statusLine {
+                            Text(line)
+                                .font(CFType.font(13, .regular))
+                                .foregroundStyle(Color.cfF2)
+                        }
+                        if email.canEdit {
+                            buttons(primary: email.canSend ? (busy ? "Sending…" : "Send") : nil, secondary: "Edit",
+                                    onPrimary: { act { try await model.client.sendApprovalEmail(id: approvalId, rev: email.rev) } },
+                                    onSecondary: {
+                                        to = email.to; cc = email.cc; subject = email.subject; text = email.body
+                                        editing = true
+                                    })
+                        }
+                    }
+                    if let error {
+                        Text(error)
+                            .jmText(.bodySm)
+                            .foregroundStyle(Color.jmError)
+                    }
+                }
+                .padding(14)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.cfBd, lineWidth: 1))
+            } else if !loaded {
+                Text("Loading the email…")
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
+            }
+        }
+        .task(id: approvalId) {
+            email = try? await model.client.approvalEmail(id: approvalId)
+            loaded = true
+        }
+    }
+
+    private func buttons(primary: String?, secondary: String, onPrimary: @escaping () -> Void,
+                         onSecondary: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button(action: onSecondary) {
+                Text(secondary)
+                    .font(CFType.font(15, .semibold))
+                    .foregroundStyle(Color.cfFg)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .overlay(Capsule().strokeBorder(Color.cfBd, lineWidth: 1))
+            }
+            .buttonStyle(JMPlainStyle())
+            if let primary {
+                Button(action: onPrimary) {
+                    Text(primary)
+                        .font(CFType.font(15, .semibold))
+                        .foregroundStyle(Color.cfOn)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Color.cfAc, in: Capsule())
+                }
+                .buttonStyle(JMPlainStyle())
+            }
+        }
+        .disabled(busy)
+    }
+
+    private func act(_ call: @escaping () async throws -> ApprovalEmail) {
+        Task {
+            busy = true
+            error = nil
+            do {
+                email = try await call()
+                editing = false
+            } catch JarvisError.http(let status, let message) {
+                error = message.isEmpty ? "Something went wrong; nothing was sent." : message
+                if status == 409, let fresh = try? await model.client.approvalEmail(id: approvalId) { email = fresh }
+            } catch {
+                self.error = "Something went wrong; nothing was sent."
+            }
+            busy = false
         }
     }
 }

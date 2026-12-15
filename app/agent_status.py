@@ -296,7 +296,8 @@ def shape_prompt(text: str) -> tuple:
     return "\n\n".join(out), kept, dropped
 
 
-ACTION_LABELS = {"connect_google": "Connect your Google account", "mls": "MLS search results"}
+ACTION_LABELS = {"connect_google": "Connect your Google account", "mls": "MLS search results",
+                 "email": "The email Yamin wrote"}
 
 
 def action_ok(action: str, role: str, person_key: str) -> bool:
@@ -311,9 +312,15 @@ def action_ok(action: str, role: str, person_key: str) -> bool:
 
 def live_actions(actions: List[str], role: str, person_key: str) -> List[dict]:
     """Saved controls still worth drawing for this reader, as {action, label}
-    (an MLS card also carries its run_id)."""
+    (an MLS card also carries its run_id, an email card its approval_id)."""
+    from . import email_drafts  # noqa: PLC0415
     out = []
     for a in actions:
+        aid = email_drafts.approval_of(a)
+        if aid is not None:
+            if email_drafts.card_ok(aid, person_key, role):
+                out.append({"action": "email", "approval_id": aid, "label": ACTION_LABELS["email"]})
+            continue
         rid = mls_run_of(a)
         if rid is not None:
             if action_ok(a, role, person_key):

@@ -35,6 +35,12 @@ OWNER_DECIDES_SAY = ("Not done yet: it is waiting for the account owner to appro
                      "Say exactly that, show what it will do, and do not suggest any other way to get it done.")
 OWNER_ONLY_SAY = ("Not done: only the account owner can approve actions right now, so this can't go ahead for "
                   "them. Say so plainly; nothing was changed.")
+EMAIL_CARD_SAY = ("Not sent yet: the email is shown under your reply with Send and Edit buttons, and it goes only "
+                  "when they tap Send (it is also in the Approvals tab). Say exactly that in one sentence; do not "
+                  "repeat the email, and do not suggest any other way to send it.")
+EMAIL_CARD_OWNER_SAY = ("Not sent yet: the email is shown under your reply, where they can edit it, and it goes once "
+                        "the account owner approves it. Say exactly that in one sentence; do not repeat the email, "
+                        "and do not suggest any other way to send it.")
 REFUSED_SAY = ("Not done, and it won't go ahead: it was refused. Say so plainly; nothing was changed. Do not "
                "suggest any other way to get it done.")
 PRACTICE_SAY = ("Not done, and it never will be: this assistant is in practice mode, so nothing runs and there is "
@@ -104,7 +110,11 @@ def held(exc: "app_broker.BrokerError") -> None:
     elif err == "not_connected":
         needs_google()
     elif err == "approval_required":
-        say = OWNER_DECIDES_SAY if exc.body.get("decided_by") == "owner" else APPROVAL_SAY
+        owner = exc.body.get("decided_by") == "owner"
+        if exc.body.get("card") == "email":
+            say = EMAIL_CARD_OWNER_SAY if owner else EMAIL_CARD_SAY
+        else:
+            say = OWNER_DECIDES_SAY if owner else APPROVAL_SAY
         out(ok=False, held=True, approval_id=exc.body.get("approval_id"), say=say)
     elif err == "owner_only":
         out(ok=False, held=True, say=OWNER_ONLY_SAY)
@@ -289,22 +299,56 @@ def search_email(a):
             msg = google("gmail", "v1", "users.messages.get", {"userId": "me", "id": m["id"], "format": "metadata",
                                                                "metadataHeaders": ["From", "Subject", "Date"]})["result"]
             h = {x["name"]: x["value"] for x in (msg.get("payload") or {}).get("headers") or []}
-            found.append({"from": h.get("From"), "subject": h.get("Subject"), "date": h.get("Date"),
+            found.append({"id": m["id"], "from": h.get("From"), "subject": h.get("Subject"), "date": h.get("Date"),
                           "preview": msg.get("snippet")})
     except app_broker.BrokerError as exc:
         return held(exc)
     out(ok=True, emails=found)
 
 
+def reply_headers(message_id):
+    """In-Reply-To, References, the thread and the subject of the email answered,
+    read from the person's own Gmail. Raises app_broker.BrokerError."""
+    got = google("gmail", "v1", "users.messages.get",
+                 {"userId": "me", "id": str(message_id)[:200], "format": "metadata",
+                  "metadataHeaders": ["Message-ID", "References", "Subject"]})["result"]
+    h = {x["name"].lower(): x["value"] for x in (got.get("payload") or {}).get("headers") or []}
+    mid = str(h.get("message-id") or "").strip()
+    chain = str(h.get("references") or "").split()
+    if mid and mid not in chain:
+        chain.append(mid)
+    return {"in_reply_to": mid, "references": " ".join(chain), "thread_id": str(got.get("threadId") or ""),
+            "subject": str(h.get("subject") or "")}
+
+
+def reply_subject(subject, answered):
+    subject = str(subject or "").strip() or str(answered or "").strip()
+    return subject if subject.lower().startswith("re:") else f"Re: {subject}"
+
+
 def draft_email(a):
     if not actor("draft_email", a["to"]):
         return
+    thread = {}
+    if a.get("reply_to_id"):
+        try:
+            thread = reply_headers(a["reply_to_id"])
+        except app_broker.BrokerError as exc:
+            return held(exc)
+        if not thread["in_reply_to"]:
+            bump("agent_tool_draft_email_reply_unthreaded")
+            return out(ok=False, say="Not sent: I couldn't find that email to reply to. Say so plainly; nothing "
+                                     "was sent.")
     msg = EmailMessage()
-    msg["To"], msg["Subject"] = str(a["to"])[:320], str(a["subject"])[:200]
+    subject = reply_subject(a["subject"], thread.get("subject")) if thread else str(a["subject"])
+    msg["To"], msg["Subject"] = str(a["to"])[:320], subject[:200]
+    if thread:
+        msg["In-Reply-To"], msg["References"] = thread["in_reply_to"], thread["references"]
     msg.set_content(str(a["body"])[:20000])
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+    body = {"raw": raw, **({"threadId": thread["thread_id"]} if thread.get("thread_id") else {})}
     try:
-        google("gmail", "v1", "users.messages.send", {"userId": "me", "body": {"raw": raw}})
+        google("gmail", "v1", "users.messages.send", {"userId": "me", "body": body})
     except app_broker.BrokerError as exc:
         return held(exc)
     bump("agent_tool_draft_email_unheld")

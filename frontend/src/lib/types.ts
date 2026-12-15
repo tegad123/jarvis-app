@@ -300,6 +300,27 @@ export interface SavedChatAction {
   label: string
   /** action 'mls': the search whose results card sits under the reply. */
   run_id?: number
+  /** action 'email': the held email drawn under the reply with Send and Edit. */
+  approval_id?: string
+}
+
+/** GET /api/approvals/{id}/email: the email Yamin wrote, as the approval holds it now. */
+export interface ApprovalEmail {
+  approval_id: string
+  status: 'pending' | 'approved' | 'rejected' | 'expired'
+  /** Send and Save name this; an edit since makes them 409. */
+  rev: number
+  to: string
+  cc: string
+  subject: string
+  body: string
+  /** It answers an email and stays in that thread. */
+  reply: boolean
+  can_send: boolean
+  can_edit: boolean
+  waiting_for_owner: boolean
+  sent?: boolean
+  outcome?: string
 }
 
 /** One MLS listing as the server read it from the person's own Matrix session. */
@@ -706,6 +727,8 @@ export type ChatStreamEvent =
   | { type: 'action'; action: string; label?: string }
   /** An MLS search ran this turn; the app draws its results card from the stored run. */
   | { type: 'mls'; run_id: number }
+  /** An email was held this turn; the app draws it with Send and Edit. */
+  | { type: 'email'; approval_id: string }
   /** Channels: the person's message is saved (first line, always), and
    *  whether Jarvis is answering it. */
   | { type: 'posted'; message: ChatHistoryResponse['messages'][number]; jarvis: boolean }

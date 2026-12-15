@@ -1053,6 +1053,12 @@ async def post_google_person(request: Request):
     if status != 200 and isinstance(content, dict) and content.get("error") == "approval_required" \
             and entry.get("role") not in PERSON_WRITE_ROLES:
         content = {**content, "decided_by": "owner"}
+    if status != 200 and isinstance(content, dict) and content.get("error") == "approval_required" \
+            and method == "users.messages.send" and content.get("approval_id"):
+        from . import email_drafts  # noqa: PLC0415
+        if actor_refs.request_action(body.get("ref"), email_drafts.action_for(str(content["approval_id"]))):
+            _bump("email_card_requested")
+            content = {**content, "card": "email"}
     return content if status == 200 else JSONResponse(status_code=status, content=content)
 
 

@@ -678,6 +678,7 @@ public final class JarvisClient {
                         case .notice: continuation.yield(ChatLine(kind: .other, text: "notice"))
                         case .verified: continuation.yield(ChatLine(kind: .other, text: "verified"))
                         case .action: continuation.yield(ChatLine(kind: .other, text: "action"))
+                        case .email: continuation.yield(ChatLine(kind: .other, text: "email"))
                         case .posted: continuation.yield(ChatLine(kind: .other, text: "posted"))
                         case .saved: continuation.yield(ChatLine(kind: .other, text: "saved"))
                         case .other(let type): continuation.yield(ChatLine(kind: .other, text: type))
@@ -790,6 +791,32 @@ public final class JarvisClient {
         _ = try await send(
             method: "POST", path: "/api/tasks/\(Self.seg(id))/review",
             body: try Self.json(["decision": keep ? "keep" : "dismiss"]))
+    }
+
+    /// The email under a reply in Ask Yamin; nil when this person may not see it.
+    public func approvalEmail(id: String) async throws -> ApprovalEmail? {
+        do {
+            let data = try await send(method: "GET", path: "/api/approvals/\(Self.seg(id))/email")
+            return try APIDecoding.decode(ApprovalEmail.self, from: data)
+        } catch JarvisError.http(404, _) {
+            return nil
+        }
+    }
+
+    public func editApprovalEmail(id: String, rev: Int, to: String, cc: String, subject: String,
+                                  body: String) async throws -> ApprovalEmail {
+        let data = try await send(
+            method: "PATCH", path: "/api/approvals/\(Self.seg(id))/email",
+            body: try Self.json(["rev": rev, "to": to, "cc": cc, "subject": subject, "body": body]))
+        return try APIDecoding.decode(ApprovalEmail.self, from: data)
+    }
+
+    /// Send is Approve for this one email, bound to the revision on screen.
+    public func sendApprovalEmail(id: String, rev: Int) async throws -> ApprovalEmail {
+        let data = try await send(
+            method: "POST", path: "/api/approvals/\(Self.seg(id))/email/send",
+            body: try Self.json(["rev": rev]))
+        return try APIDecoding.decode(ApprovalEmail.self, from: data)
     }
 
     // MARK: Leads

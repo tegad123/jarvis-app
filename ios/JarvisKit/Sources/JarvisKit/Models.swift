@@ -281,6 +281,39 @@ public struct AttachmentItem: Decodable, Equatable, Identifiable {
 public struct SavedChatAction: Decodable, Equatable {
     public var action: String
     public var label: String?
+    /// action "email": the held email drawn under the reply with Send and Edit.
+    public var approvalId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case action, label
+        case approvalId = "approval_id"
+    }
+}
+
+/// GET /api/approvals/{id}/email: the email Yamin wrote, as the approval holds it now.
+public struct ApprovalEmail: Decodable, Equatable {
+    public var approvalId: String
+    public var status: String
+    /// Send and Save name this; an edit since makes them 409.
+    public var rev: Int
+    public var to: String
+    public var cc: String
+    public var subject: String
+    public var body: String
+    public var reply: Bool
+    public var canSend: Bool
+    public var canEdit: Bool
+    public var waitingForOwner: Bool
+    public var sent: Bool?
+    public var outcome: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, rev, to, cc, subject, body, reply, sent, outcome
+        case approvalId = "approval_id"
+        case canSend = "can_send"
+        case canEdit = "can_edit"
+        case waitingForOwner = "waiting_for_owner"
+    }
 }
 
 /// One tool the assistant ran for a reply, when the server kept it on the row.
@@ -365,6 +398,8 @@ public enum ChatEvent: Equatable {
     case verified(ok: Bool, message: String)
     /// One of the app's own controls, asked for by the agent.
     case action(String)
+    /// An email was held this turn; the app draws it with Send and Edit.
+    case email(String)
     /// Channels: the person's message is saved, and whether Jarvis answers it.
     case posted(message: ChatMessage?, jarvis: Bool)
     /// Channels: the rows this turn wrote.
@@ -397,6 +432,9 @@ public enum ChatEvent: Equatable {
             return .verified(ok: obj["ok"]?.boolValue ?? false, message: obj["message"]?.stringValue ?? "")
         case "action":
             return .action(obj["action"]?.stringValue ?? "")
+        case "email":
+            guard let id = obj["approval_id"]?.stringValue, !id.isEmpty else { return .other(type) }
+            return .email(id)
         case "posted":
             return .posted(message: obj["message"].flatMap(ChatMessage.init(json:)), jarvis: obj["jarvis"]?.boolValue ?? false)
         case "saved":

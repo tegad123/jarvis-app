@@ -1155,6 +1155,61 @@ def post_approval(
     return {"ok": True, "approval": updated}
 
 
+class EmailEdit(BaseModel):
+    rev: int = Field(..., ge=0)
+    to: str = Field(..., min_length=3, max_length=1000)
+    cc: str = Field("", max_length=1000)
+    subject: str = Field(..., min_length=1, max_length=300)
+    body: str = Field(..., min_length=1, max_length=20000)
+
+
+class EmailSend(BaseModel):
+    rev: int = Field(..., ge=0)
+
+
+def _email_card(call):
+    from app import email_drafts  # noqa: PLC0415
+    try:
+        out = call()
+    except LookupError:
+        raise HTTPException(status_code=404, detail="No such email.")
+    except email_drafts.EditRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    if out is None:
+        raise HTTPException(status_code=404, detail="No such email.")
+    return out
+
+
+@app.get("/api/approvals/{request_id}/email")
+def get_approval_email(request_id: str, sess: dict = Depends(auth.current_session)):
+    """The email under a reply in Ask Yamin: the owner and the person it sends
+    from see it; anyone else gets 404, the operator included."""
+    from app import email_drafts  # noqa: PLC0415
+    auth.require_person(sess)
+    _approvals_on()
+    return _email_card(lambda: email_drafts.view(request_id, auth.person_of(sess), auth.role_of(sess)))
+
+
+@app.patch("/api/approvals/{request_id}/email")
+def patch_approval_email(request_id: str, body: EmailEdit, sess: dict = Depends(auth.current_session)):
+    from app import email_drafts  # noqa: PLC0415
+    auth.require_person(sess)
+    _approvals_on()
+    return _email_card(lambda: email_drafts.edit(request_id, auth.person_of(sess), auth.role_of(sess),
+                                                 rev=body.rev, to=body.to, cc=body.cc, subject=body.subject,
+                                                 body=body.body))
+
+
+@app.post("/api/approvals/{request_id}/email/send")
+def post_approval_email_send(request_id: str, body: EmailSend, sess: dict = Depends(auth.current_session)):
+    """Send is Approve for this one email, bound to the revision the card showed."""
+    from app import email_drafts  # noqa: PLC0415
+    auth.require_person(sess)
+    _approvals_on()
+    return _email_card(lambda: email_drafts.send(request_id, auth.person_of(sess), auth.role_of(sess),
+                                                 rev=body.rev))
+
+
 @app.get("/api/sentinel/held/{action_id}")
 def get_held_action(action_id: int, sess: dict = Depends(auth.current_session)):
     """What a held action would have done, in full, so the owner can judge it.

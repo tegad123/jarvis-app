@@ -138,7 +138,7 @@
       "needs": [
         "google"
       ],
-      "description": "Find recent emails in the Gmail of the person you are talking to. Returns sender, subject, date and a short preview.",
+      "description": "Find recent emails in the Gmail of the person you are talking to. Returns each email's id, sender, subject, date and a short preview.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -163,7 +163,7 @@
       "authz": "email.send",
       "label": "Writing the email",
       "needs": [],
-      "description": "Send one email from the Gmail of the person you are talking to. It waits in the Approvals tab and is sent only when they tap Approve; in practice mode it is shown, never sent.",
+      "description": "Send one email from the Gmail of the person you are talking to. The app shows it under your reply with Send and Edit, and it goes only when they tap Send; in practice mode it is shown, never sent. To answer an email, pass its id from search_email as reply_to_id so the reply stays in the same thread.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -175,6 +175,10 @@
           },
           "body": {
             "type": "string"
+          },
+          "reply_to_id": {
+            "type": "string",
+            "description": "The id (from search_email) of the email this answers. Leave out for a new email."
           }
         },
         "required": [
