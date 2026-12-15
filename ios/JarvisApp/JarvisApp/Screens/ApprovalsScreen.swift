@@ -184,6 +184,13 @@ struct ApprovalCard: View {
                 .foregroundStyle(Color.cfFg)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if pending, let held = approval.heldReason, !held.isEmpty {
+                Text("Held because: \(held)")
+                    .jmText(.bodySm)
+                    .foregroundStyle(Color.jmFgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if !rows.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(rows.map { FieldRow(key: $0.key, value: $0.value.display) }) { field in
@@ -280,8 +287,9 @@ private struct DecidedRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            CFIcon(name: .checkCircle, size: 20)
-                .foregroundStyle(approval.status == "approved" ? Color.cfOk : Color.cfDg)
+            CFIcon(name: approval.status == "expired" ? .clock : .checkCircle, size: 20)
+                .foregroundStyle(approval.status == "approved" ? Color.cfOk
+                    : approval.status == "expired" ? Color.cfF2 : Color.cfDg)
             VStack(alignment: .leading, spacing: 2) {
                 Text(approval.summary)
                     .font(CFType.font(15, .regular))

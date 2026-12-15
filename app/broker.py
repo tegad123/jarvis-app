@@ -406,11 +406,20 @@ def _is_owner_digest(api, method, params, ctx, addrs) -> bool:
 
 
 def gate_google(api, version, method, params, ctx, approval: Optional[Dict[str, Any]] = None,
-                person: Optional[str] = None) -> Tuple[int, Dict[str, Any]]:
+                person: Optional[str] = None, asked: bool = False) -> Tuple[int, Dict[str, Any]]:
     """Decide one Google write and run it if allowed. `approval` is a decided
     approval row whose callback the owner signed; it answers an `ask`, nothing else.
     `person` writes to that person's own Google and is kept in the proposal, so
-    an approval later runs it there and never in the assistant mailbox."""
+    an approval later runs it there and never in the assistant mailbox.
+    `asked`: the person asked for this in Ask Yamin (set only from a running
+    turn the app minted, never from a caller's say-so).
+
+    Under approval_rules a calendar add never waits: guests are taken off
+    unless the person asked in Ask Yamin, and what is left runs."""
+    from . import approval_rules  # noqa: PLC0415
+    calendar_rules = (api, method) == ("calendar", "events.insert") and approval_rules.on()
+    if calendar_rules and not approval and not approval_rules.keep_guests(asked):
+        approval_rules.strip_guests(params)
     addrs, refusal = (_recipients(params) if (api, version, method) in SEND_METHODS else ([], None))
     cls, dests = sentinel.classify_google(api, method, params, _org_domains(), addrs)
     source = _source(api, method, params, ctx)
@@ -430,10 +439,14 @@ def gate_google(api, version, method, params, ctx, approval: Optional[Dict[str, 
                              user=OWNER, run_id=run, session_id=ctx["session"], task_id=ctx["task"],
                              tainted=tainted, source_kind=source[0], source_id=source[1])
     mode = sentinel.effective_mode(cls, user_mode, ceiling)
-    if person and mode == sentinel.AUTO:
+    if person and mode == sentinel.AUTO and not calendar_rules:
         mode = sentinel.APPROVE
     decision = sentinel.decide(action, mode=mode, grants=grants,
                                now=now, rates=rates, boundary_refusal=refusal)
+    if calendar_rules and asked and decision.verdict == sentinel.ASK and not tainted:
+        decision = sentinel.Decision(sentinel.ALLOW, "calendar add the person asked for in Ask Yamin",
+                                     decision.cls, mode)
+        _bump("calendar_add_asked_allowed")
     if _is_owner_digest(api, method, params, ctx, addrs) and decision.verdict == sentinel.ASK:
         decision = sentinel.Decision(sentinel.ALLOW, "scheduled task digest to the owner",
                                      decision.cls, mode)
@@ -1036,7 +1049,7 @@ async def post_google_person(request: Request):
         _bump("broker_google_person_not_connected")
         return JSONResponse(status_code=409, content={"error": "not_connected",
                                                       "detail": "Their Google account isn't connected."})
-    status, content = await run_in_threadpool(gate_google, api, version, method, params, ctx, None, person)
+    status, content = await run_in_threadpool(gate_google, api, version, method, params, ctx, None, person, True)
     if status != 200 and isinstance(content, dict) and content.get("error") == "approval_required" \
             and entry.get("role") not in PERSON_WRITE_ROLES:
         content = {**content, "decided_by": "owner"}

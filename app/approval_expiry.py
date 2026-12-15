@@ -30,6 +30,7 @@ CALLBACK_WINDOW = timedelta(hours=24)
 TIME_PASSED = "time_passed"
 LABEL_TIME_PASSED = "Expired (time passed)"
 LABEL_LEGACY = "Expired (not decided within 24 hours)"
+LABEL_PLAIN = "Expired"
 
 _TODO = re.compile(
     r"^\s*(?:call(?!\s+(?:with|w/)\b)|text|e-?mail|message|send|sign|review|follow[- ]?up|reply|respond|"
@@ -47,8 +48,12 @@ def _bump(name: str) -> None:
 
 
 def on() -> bool:
-    """`app.approval_expiry_by_event.enabled`. Off unless the tenant turned it on;
-    unreadable is counted and treated as off (the 24-hour rule)."""
+    """`app.approval_expiry_by_event.enabled`, or `app.approval_rules.enabled`
+    which takes it over. Off unless the tenant turned one on; unreadable is
+    counted and treated as off (the 24-hour rule)."""
+    from . import approval_rules  # noqa: PLC0415
+    if approval_rules.on():
+        return True
     try:
         if str(config.SHARED) not in sys.path:
             sys.path.insert(0, str(config.SHARED))
@@ -131,11 +136,14 @@ def callback_expiry(expires_at: Optional[datetime], now: datetime) -> datetime:
     return shown(expires_at) or now + CALLBACK_WINDOW
 
 
-def label(status: str, decision: Optional[Dict[str, Any]]) -> str:
+def label(status: str, decision: Optional[Dict[str, Any]], plain: bool = False) -> str:
+    """`plain` (approval_rules): an approval nobody reviewed in time is just "Expired"."""
     if status == "approved":
         return "Approved"
     if status == "rejected":
         return "Rejected"
     if status == "expired":
+        if plain:
+            return LABEL_PLAIN
         return LABEL_TIME_PASSED if (decision or {}).get("expiry") == TIME_PASSED else LABEL_LEGACY
     return ""

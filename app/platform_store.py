@@ -212,6 +212,10 @@ def create_approval(*, origin: str, user_id: str, kind: str, skill: str, summary
                           {"origin": origin, "kind": kind})
             approval_expiry._bump("approval_duplicate_skipped")
             return same
+    if origin not in ("seed", "import"):
+        from . import approval_rules  # noqa: PLC0415
+        reason = approval_rules.compose_reason(
+            approval_rules.held_reason(kind, action, action_class, reason), reason)
     aid = approval_id or new_approval_id()
     now = created_at or sentinel.utcnow()
     expires = approval_expiry.stored(approval_expiry.due(action, now, approval_expiry.on()))
