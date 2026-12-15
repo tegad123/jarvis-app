@@ -54,7 +54,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
 
-from . import actor_refs, agent_status, attachments, channels, config, push, threads, whoami
+from . import actor_refs, agent_status, attachments, channels, config, email_drafts, push, threads, whoami
 
 log = logging.getLogger("jarvis.chat")
 
@@ -694,6 +694,16 @@ async def _turn(thread_id, message, attachment_ids, person_key, role, channel,
             yield _ndjson({"type": "mls", "run_id": rid})
         else:
             _bump("chat_action_mls_dropped")
+    for a in requested:
+        aid = email_drafts.approval_of(a)
+        if aid is None:
+            continue
+        if email_drafts.card_ok(aid, person_key, role):
+            _bump("chat_action_email_shown")
+            shown.append(a)
+            yield _ndjson({"type": "email", "approval_id": aid})
+        else:
+            _bump("chat_action_email_dropped")
 
     # Persist the turn only if something was actually said. A failed turn with
     # partial text is still worth keeping so the next question has context.

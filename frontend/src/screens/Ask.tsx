@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import BrowserWindow from '../components/BrowserWindow'
+import EmailCard from '../components/EmailCard'
 import MlsCard from '../components/MlsCard'
 import { BackButton } from '../components/Page'
 import {
@@ -74,6 +75,7 @@ function AssistantMessage({
   stopped,
   actions,
   mlsRuns,
+  emails,
   from,
 }: {
   m: ChatMessage
@@ -83,9 +85,11 @@ function AssistantMessage({
   stopped: boolean
   actions: ChatAction[]
   mlsRuns: number[]
+  emails: string[]
   from?: string
 }) {
   const runs = [...new Set([...(m.actions ?? []).filter((a) => a.action === 'mls' && typeof a.run_id === 'number').map((a) => a.run_id as number), ...mlsRuns])]
+  const held = [...new Set([...(m.actions ?? []).filter((a) => a.action === 'email' && typeof a.approval_id === 'string').map((a) => a.approval_id as string), ...emails])]
   const { speech, onSpeak } = useSpeaker(m.content, isLatest, completedAt, bumpCounter)
   return (
     <>
@@ -101,6 +105,9 @@ function AssistantMessage({
       <SavedActions actions={m.actions} live={actions} />
       {runs.map((id) => (
         <MlsCard key={id} runId={id} />
+      ))}
+      {held.map((id) => (
+        <EmailCard key={id} approvalId={id} />
       ))}
     </>
   )
@@ -138,6 +145,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
   const [verified, setVerified] = useState<{ ok: boolean; message: string } | null>(null)
   const [chatActions, setChatActions] = useState<ChatAction[]>([])
   const [mlsRuns, setMlsRuns] = useState<number[]>([])
+  const [emails, setEmails] = useState<string[]>([])
   const [members, setMembers] = useState<ThreadMember[] | null>(null)
   const [membersOpen, setMembersOpen] = useState(false)
   const [membersBusy, setMembersBusy] = useState(false)
@@ -315,6 +323,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
       setVerified(null)
       setChatActions([])
       setMlsRuns([])
+      setEmails([])
 
       // This turn's question and reply, by handle. In a channel Jarvis may not
       // be asked at all; the server says so in its first line ("posted").
@@ -375,6 +384,10 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
             onMls: (e) => {
               const id = e.run_id
               if (Number.isInteger(id) && id > 0) setMlsRuns((cur) => (cur.includes(id) ? cur : [...cur, id]))
+            },
+            onEmail: (e) => {
+              const id = e.approval_id
+              if (typeof id === 'string' && id) setEmails((cur) => (cur.includes(id) ? cur : [...cur, id]))
             },
             onDone: () => {
               settle('done')
@@ -576,6 +589,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
                         stopped={stoppedKey !== null && m.localId === stoppedKey}
                         actions={i === lastAssistant ? chatActions : []}
                         mlsRuns={i === lastAssistant ? mlsRuns : []}
+                        emails={i === lastAssistant ? emails : []}
                       />
                     )}
                   </div>
@@ -605,6 +619,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, on
           {/* A live action with no reply to sit under still gets its button. */}
           {lastAssistant < 0 && <SavedActions live={chatActions} />}
           {lastAssistant < 0 && mlsRuns.map((id) => <MlsCard key={id} runId={id} />)}
+          {lastAssistant < 0 && emails.map((id) => <EmailCard key={id} approvalId={id} />)}
         </div>
       </div>
 

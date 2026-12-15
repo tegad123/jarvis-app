@@ -177,7 +177,7 @@ def answer_from_callback(request_id: str, token: str, person: str) -> Dict[str, 
 
 
 def decide(request_id: str, decision: str, decided_by: str, scope: str = sentinel.SCOPE_ONCE,
-           via: str = "pwa_session", role: str = "owner") -> Dict[str, Any]:
+           via: str = "pwa_session", role: str = "owner", rev: Optional[int] = None) -> Dict[str, Any]:
     """Record a decision, once, then carry it out. LookupError for an unknown
     id (or one this person may not see); PermissionError when they may see it
     but not make this decision; ValueError for a bad decision or one that is
@@ -205,8 +205,12 @@ def decide(request_id: str, decision: str, decided_by: str, scope: str = sentine
         except config_apply.ConfigApplyError as exc:
             raise ConfigChangeRefused(str(exc)) from exc
 
-    if not store.resolve_approval(request_id, decision, decided_by, record):
-        raise ValueError("already decided")
+    if not store.resolve_approval(request_id, decision, decided_by, record, rev=rev):
+        raise ValueError("already decided" if rev is None else "already decided, or edited since it was shown")
+    # What runs is the row as it stood when it was decided: an email edited
+    # while the decider looked runs as edited, never as first filed.
+    row = store.get_approval(request_id) or row
+    payload = row["action_json"] or {}
 
     if decision == APPROVED and row["kind"] == KIND_ACTION:
         if row["origin"] == "broker":
@@ -261,6 +265,14 @@ def _send_gate():
     return send_gate
 
 
+THREAD_FIELDS = ("thread_id", "in_reply_to", "references")
+
+
+def thread_fields(payload: Dict[str, Any]) -> Dict[str, str]:
+    """A filed reply's place in its thread, handed to the send gate as filed."""
+    return {k: str(payload[k])[:2000] for k in THREAD_FIELDS if payload.get(k)}
+
+
 def _execute_send(row: Dict[str, Any]) -> Dict[str, Any]:
     """Carry out an approved send_email payload. In shadow mode it is held
     through the broker's outbound gate; otherwise it goes through
@@ -288,7 +300,7 @@ def _execute_send(row: Dict[str, Any]) -> Dict[str, Any]:
                "source": f"approval:{row['id']}"}
         status, out = broker.gate_outbound("email_send", "email", dests, f"send the approved email: {row['summary']}",
                                            {"to": to, "subject": subject, "body": body, "html_body": html,
-                                            "cc": payload.get("cc")}, ctx)
+                                            "cc": payload.get("cc"), **thread_fields(payload)}, ctx)
         return {**base, "state": "held", "reason": out.get("detail"), "action_id": out.get("action_id")}
     try:
         sg = _send_gate()
@@ -299,7 +311,7 @@ def _execute_send(row: Dict[str, Any]) -> Dict[str, Any]:
             transport=payload.get("transport") or "smtp",
             approval_token=token, cc=payload.get("cc"), html_body=html,
             reply_to=payload.get("reply_to"), attachments=payload.get("attachments") or [],
-            run_id=row.get("id"))
+            run_id=row.get("id"), **thread_fields(payload))
     except Exception as exc:
         return {**base, "state": "failed", "reason": f"{type(exc).__name__}: {exc}"}
     result = dict(result or {})

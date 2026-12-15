@@ -16,6 +16,7 @@
  *    App can flip to the login screen from anywhere.
  */
 import type {
+  ApprovalEmail,
   Approval,
   ApprovalsResponse,
   BrowserInput,
@@ -491,6 +492,24 @@ export function getTasksToReview(): Promise<{ tasks: Task[] }> {
 }
 
 /** Keep puts it on the list; Dismiss archives it. 409 means it was already reviewed. */
+export async function getApprovalEmail(id: string): Promise<ApprovalEmail | null> {
+  const { ok, status, body } = await request<ApprovalEmail>('/api/approvals/' + encodeURIComponent(id) + '/email')
+  if (status === 404) return null
+  if (!ok || body === null) throw new ApiError(detailOf(body) ?? 'Request failed.', status, detailOf(body))
+  return body
+}
+
+export function editApprovalEmail(
+  id: string,
+  edit: { rev: number; to: string; cc: string; subject: string; body: string },
+): Promise<ApprovalEmail> {
+  return requestOk('/api/approvals/' + encodeURIComponent(id) + '/email', { method: 'PATCH', body: JSON.stringify(edit) })
+}
+
+export function sendApprovalEmail(id: string, rev: number): Promise<ApprovalEmail> {
+  return requestOk('/api/approvals/' + encodeURIComponent(id) + '/email/send', { method: 'POST', body: JSON.stringify({ rev }) })
+}
+
 export function reviewTask(id: string, decision: 'keep' | 'dismiss'): Promise<{ ok: boolean; task: Task }> {
   return requestOk('/api/tasks/' + encodeURIComponent(id) + '/review', {
     method: 'POST',
@@ -857,6 +876,7 @@ export interface ChatHandlers {
   onVerified?: (e: Extract<ChatStreamEvent, { type: 'verified' }>) => void
   onAction?: (e: Extract<ChatStreamEvent, { type: 'action' }>) => void
   onMls?: (e: Extract<ChatStreamEvent, { type: 'mls' }>) => void
+  onEmail?: (e: Extract<ChatStreamEvent, { type: 'email' }>) => void
   onPosted?: (e: Extract<ChatStreamEvent, { type: 'posted' }>) => void
   onSaved?: (e: Extract<ChatStreamEvent, { type: 'saved' }>) => void
 }
@@ -946,6 +966,9 @@ export async function streamChat(
         break
       case 'mls':
         handlers.onMls?.(evt)
+        break
+      case 'email':
+        handlers.onEmail?.(evt)
         break
       case 'posted':
         handlers.onPosted?.(evt)

@@ -296,16 +296,36 @@ def get_approval(approval_id: str) -> Optional[Dict[str, Any]]:
         return c.execute("SELECT * FROM approvals WHERE id=%s", (approval_id,)).fetchone()
 
 
-def resolve_approval(approval_id: str, status: str, decided_by: str, decision: Dict[str, Any]) -> bool:
-    """Pending -> approved/rejected, once. False if it was no longer pending."""
+def resolve_approval(approval_id: str, status: str, decided_by: str, decision: Dict[str, Any],
+                     rev: Optional[int] = None) -> bool:
+    """Pending -> approved/rejected, once. False if it was no longer pending,
+    or, with `rev`, if the action was edited since that revision was shown."""
+    same_rev = "" if rev is None else " AND coalesce((action_json->>'edit_rev')::int, 0) = %s"
     with platform_db.connect() as c:
         row = c.execute("UPDATE approvals SET status=%s, decided_at=now(), decided_by=%s, decision_json=%s "
-                        "WHERE id=%s AND status='pending' RETURNING skill, action_class, user_id",
-                        (status, decided_by, json.dumps(decision), approval_id)).fetchone()
+                        "WHERE id=%s AND status='pending'" + same_rev + " RETURNING skill, action_class, user_id",
+                        (status, decided_by, json.dumps(decision), approval_id,
+                         *(() if rev is None else (rev,)))).fetchone()
     if row:
         record_action("approval", status, {"approval_id": approval_id, "skill": row["skill"],
                                            "action_class": row["action_class"], "user_id": row["user_id"]},
                       {"decided_by": decided_by, "scope": decision.get("scope")})
+    return row is not None
+
+
+def edit_pending_action(approval_id: str, action: Dict[str, Any], summary: str, action_class: Optional[str],
+                        rev: int, edited_by: str) -> bool:
+    """Replace a pending request's action (an email edited before it is sent),
+    only if nobody edited or answered it since revision `rev`."""
+    with platform_db.connect() as c:
+        row = c.execute("UPDATE approvals SET action_json=%s, summary=%s, action_class=%s "
+                        "WHERE id=%s AND status='pending' AND coalesce((action_json->>'edit_rev')::int, 0) = %s "
+                        "RETURNING skill, user_id",
+                        (json.dumps(action), summary, action_class, approval_id, rev)).fetchone()
+    if row:
+        record_action("approval", "edited", {"approval_id": approval_id, "skill": row["skill"],
+                                             "action_class": action_class, "user_id": row["user_id"]},
+                      {"edited_by": edited_by, "rev": rev + 1})
     return row is not None
 
 

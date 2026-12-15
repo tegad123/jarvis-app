@@ -377,6 +377,14 @@ final class WebParityTests: XCTestCase {
         XCTAssertEqual(events[10], .done)
     }
 
+    func testEmailCardLineAndSavedAction() throws {
+        XCTAssertEqual(ChatEvent.parse(#"{"type":"email","approval_id":"ap_1"}"#), .email("ap_1"))
+        XCTAssertEqual(ChatEvent.parse(#"{"type":"email"}"#), .other("email"))
+        let saved = try JSONDecoder().decode(SavedChatAction.self,
+                                             from: Data(#"{"action":"email","label":"x","approval_id":"ap_1"}"#.utf8))
+        XCTAssertEqual(saved.approvalId, "ap_1")
+    }
+
     // MARK: Requests
 
     func testRoutesMatchTheWebClient() async throws {
