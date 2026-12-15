@@ -482,6 +482,15 @@ export function setTaskStatus(id: string, status: string): Promise<{ ok: boolean
   })
 }
 
+/** The task's all-day event on its person's own calendar. `calendar` says what
+ *  happened: added, moved, already, removed, none, not_connected or failed. */
+export function setTaskCalendar(id: string, on: boolean): Promise<{ ok: boolean; calendar: string; task: Task }> {
+  return requestOk('/api/tasks/' + encodeURIComponent(id) + '/calendar', {
+    method: 'POST',
+    body: JSON.stringify({ on }),
+  })
+}
+
 export function archiveTask(id: string): Promise<{ ok: boolean; task: Task }> {
   return requestOk('/api/tasks/' + encodeURIComponent(id) + '/archive', { method: 'POST' })
 }

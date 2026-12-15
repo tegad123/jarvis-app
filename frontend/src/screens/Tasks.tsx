@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Page from '../components/Page'
-import { ApiError, type Person, Unauthorized, archiveTask, assignTask, createTask, getTasks, setTaskStatus } from '../lib/api'
+import { ApiError, type Person, Unauthorized, archiveTask, assignTask, createTask, getTasks, patchTask, setTaskCalendar, setTaskStatus } from '../lib/api'
 import { Button, EmptyState, ErrorState, Field, FilterChips, List, TaskRow, type TaskStatus } from '../jm'
 import { Select } from '../jm/shared/primitives'
 import { durationOpen } from '../lib/time'
@@ -56,7 +56,8 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
   const [newDeadline, setNewDeadline] = useState('')
 
   const canWrite = data?.source === 'store' && personKey !== null
-  const canManage = canWrite && (role === 'owner' || role === 'admin')
+  const teamEdits = !!data?.board?.team_edits
+  const canManage = canWrite && (teamEdits || role === 'owner' || role === 'admin')
 
   const load = useCallback(async () => {
     try {
@@ -242,6 +243,16 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
               canStatus={!!canWrite && (!!canManage || (!!t.assignee && t.assignee === personKey))}
               onStatus={(next) => void mutate(() => setTaskStatus(t.task_id, next))}
               canManage={!!canManage}
+              onPriority={(next) => void mutate(() => patchTask(t.task_id, { priority: next }))}
+              calendar={
+                data?.board?.calendar
+                  ? {
+                      on: !!t.calendar_on,
+                      day: t.calendar_day,
+                      onToggle: (on) => void mutate(() => setTaskCalendar(t.task_id, on)),
+                    }
+                  : undefined
+              }
               people={roster}
               assignee={t.assignee}
               onAssign={(a) => void mutate(() => assignTask(t.task_id, a))}

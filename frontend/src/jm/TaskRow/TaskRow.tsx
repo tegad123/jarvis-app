@@ -25,11 +25,19 @@ export interface TaskRowProps {
   assignee?: string | null
   onAssign?: (id: string | null) => void
   onArchive?: () => void
+  onPriority?: (next: 'high' | 'medium' | 'low') => void
+  /** Shown when the team has the task calendar on. */
+  calendar?: { on: boolean; day?: string | null; onToggle?: (on: boolean) => void }
   busy?: boolean
   className?: string
 }
 
 const LABEL: Record<TaskStatus, string> = { open: 'Open', in_progress: 'In progress', done: 'Done', archived: 'Archived' }
+const PRIORITY_OPTIONS = [
+  { value: 'high', label: 'High' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'low', label: 'Low' },
+]
 // Archive is a decision, not a step: it is never in the cycle.
 const CYCLE = ['open', 'in_progress', 'done'] as const
 
@@ -91,10 +99,43 @@ export function TaskRow(p: TaskRowProps) {
 
   const options = [{ value: '', label: 'Unassigned' }, ...(p.people ?? []).map((x) => ({ value: x.id, label: x.name || x.id }))]
   const settled = status === 'done' || status === 'archived'
+  const done = status === 'done'
+  const check =
+    p.canStatus && status !== 'archived' ? (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={done}
+        aria-label={done ? `Mark ${p.title} not done` : `Mark ${p.title} done`}
+        disabled={p.busy}
+        onClick={() => p.onStatus?.(done ? 'open' : 'done')}
+        className={cx(
+          'inline-flex h-5 w-5 shrink-0 cursor-pointer appearance-none items-center justify-center rounded-jm-sm border-[1.5px] disabled:opacity-jm-disabled',
+          done ? 'border-jm-fg bg-jm-fg text-jm-bg' : 'border-jm-border-strong bg-transparent enabled:hover:border-jm-fg',
+          focus,
+        )}
+      >
+        {done && <Tick size={12} />}
+      </button>
+    ) : null
+  const cal = p.calendar
+  const calButton =
+    cal && p.canStatus && !settled ? (
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={p.busy}
+        aria-pressed={cal.on}
+        onClick={() => cal.onToggle?.(!cal.on)}
+      >
+        {cal.on ? 'On calendar' : 'Add to calendar'}
+      </Button>
+    ) : null
 
   return (
     <li className={cx(rowBase, p.className)} data-status={status}>
       <div className="flex min-w-0 items-center gap-jm-2">
+        {check}
         {pill}
         <span className={cx('min-w-0 flex-1 text-jm-body-sm', truncate, settled ? 'text-jm-fg-secondary line-through' : 'text-jm-fg')}>{p.title}</span>
         {p.priority === 'high' && <Tag>High</Tag>}
@@ -103,8 +144,19 @@ export function TaskRow(p: TaskRowProps) {
       {p.detail && <p className={cx('m-0 text-jm-body-sm text-jm-fg-secondary', truncate)}>{p.detail}</p>}
       <div className="flex min-h-jm-control-sm min-w-0 items-center gap-jm-2 text-jm-caption text-jm-fg-secondary">
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-y-jm-1">{joinDots(meta)}</span>
+        {calButton && !p.canManage && <span className="ml-auto flex shrink-0 items-center">{calButton}</span>}
         {p.canManage && (
           <span className="ml-auto flex shrink-0 items-center gap-jm-1">
+            {calButton}
+            {p.onPriority && status !== 'archived' && (
+              <Select
+                label="Priority"
+                value={p.priority ?? 'medium'}
+                disabled={p.busy}
+                options={PRIORITY_OPTIONS}
+                onChange={(v) => p.onPriority?.(v as 'high' | 'medium' | 'low')}
+              />
+            )}
             <Select label="Assignee" value={p.assignee ?? ''} disabled={p.busy} options={options} onChange={(v) => p.onAssign?.(v || null)} />
             <Button variant="ghost" size="sm" disabled={p.busy} onClick={p.onArchive}>
               Archive

@@ -51,6 +51,7 @@ from app import leads as leads_mod  # noqa: E402
 from app import leads_source as leads_src  # noqa: E402
 from app import leads_store  # noqa: E402
 from app import tasks_source as tasks_src  # noqa: E402
+from app import task_board, task_calendar  # noqa: E402
 from app import tasks_store  # noqa: E402
 from app import threads as threads_mod  # noqa: E402
 from app import transcribe as transcribe_mod  # noqa: E402
@@ -194,6 +195,12 @@ def _start_digest() -> None:
     digest.start()
 
 
+@app.on_event("startup")
+def _start_task_calendar() -> None:
+    from app import task_calendar  # noqa: PLC0415
+    task_calendar.start()
+
+
 @app.get("/api/digest")
 def get_digest(sess: dict = Depends(auth.current_session)):
     """The owner's view of the scheduled digest: on or off, when, to whom, and
@@ -305,6 +312,16 @@ def _present_task(task: dict, sess: dict) -> dict:
     return shown
 
 
+def _may_manage_task(sess: dict) -> dict:
+    """Editing, reassigning and archiving: the admins, or anyone on the team
+    when task_board.team_edits is on. A break-glass operator is nobody and is
+    refused either way."""
+    auth.require_person(sess)
+    if task_board.team_edits():
+        return sess
+    return auth.require_task_admin(sess)
+
+
 def _may_change_status(sess: dict, task: dict) -> dict:
     """WHO CAN SAY A PIECE OF WORK MOVED: the person doing it, or someone
     senior enough to be accountable for the list.
@@ -319,7 +336,7 @@ def _may_change_status(sess: dict, task: dict) -> dict:
     not being anybody rather than for lacking a rank.
     """
     auth.require_person(sess)
-    if auth.role_of(sess) in ("owner", "admin"):
+    if auth.role_of(sess) in ("owner", "admin") or task_board.team_edits():
         return sess
     if task.get("assignee") and task["assignee"] == auth.person_of(sess):
         return sess
@@ -1510,6 +1527,10 @@ class TaskStatus(BaseModel):
     status: str = Field(..., pattern=r"^(open|in_progress|done)$")
 
 
+class TaskCalendar(BaseModel):
+    on: bool
+
+
 @app.get("/api/inbox")
 def get_inbox(sess: dict = Depends(auth.current_session)):
     """Jarvis's own mailbox, newest first. Owner and admin only.
@@ -1554,12 +1575,13 @@ def get_tasks(sess: dict = Depends(_needs("tasks")),
     # Privacy is unchanged: person and role still scope the page.
     status = _task_status_filter(status_)
     try:
-        return tasks_src.load(
+        out = tasks_src.load(
             bodies=bodies, status=status, priority=priority, assignee=assignee,
             stale=stale, archived=archived, person=auth.person_of(sess),
             role=auth.role_of(sess), limit=limit, cursor=cursor)
     except tasks_store.TaskError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return {**out, "board": {"team_edits": task_board.team_edits(), "calendar": task_board.calendar()}}
 
 
 @app.post("/api/tasks", status_code=201)
@@ -1579,8 +1601,7 @@ def create_task(body: TaskCreate, sess: dict = Depends(_needs("tasks"))):
 
 @app.patch("/api/tasks/{task_id}")
 def patch_task(task_id: str, body: TaskPatch, sess: dict = Depends(_needs("tasks"))):
-    auth.require_person(sess)
-    auth.require_task_admin(sess)
+    _may_manage_task(sess)
     _tasks_writable()
     _task_or_404(task_id, sess)
     try:
@@ -1594,8 +1615,7 @@ def patch_task(task_id: str, body: TaskPatch, sess: dict = Depends(_needs("tasks
 
 @app.post("/api/tasks/{task_id}/assign")
 def assign_task(task_id: str, body: TaskAssign, sess: dict = Depends(_needs("tasks"))):
-    auth.require_person(sess)
-    auth.require_task_admin(sess)
+    _may_manage_task(sess)
     _tasks_writable()
     _task_or_404(task_id, sess)
     try:
@@ -1620,6 +1640,23 @@ def set_task_status(task_id: str, body: TaskStatus,
         raise HTTPException(status_code=404, detail="No such task.")
     except tasks_store.TaskError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/api/tasks/{task_id}/calendar")
+def set_task_calendar(task_id: str, body: TaskCalendar, sess: dict = Depends(_needs("tasks"))):
+    """The task's own switch for its all-day event on its person's calendar.
+    The same people who may tick it done may switch it."""
+    _tasks_writable()
+    task = _task_or_404(task_id, sess)
+    _may_change_status(sess, task)
+    if not task_board.calendar():
+        raise HTTPException(status_code=409, detail="The task calendar is off for this team.")
+    try:
+        task = tasks_store.set_calendar(task_id, body.on)
+    except tasks_store.TaskNotFound:
+        raise HTTPException(status_code=404, detail="No such task.")
+    result = task_calendar.sync(task)
+    return {"ok": True, "calendar": result, "task": _present_task(tasks_store.get(task_id), sess)}
 
 
 class TaskReview(BaseModel):
@@ -1652,8 +1689,7 @@ def post_task_review(task_id: str, body: TaskReview, sess: dict = Depends(_needs
 
 @app.post("/api/tasks/{task_id}/archive")
 def archive_task(task_id: str, sess: dict = Depends(_needs("tasks"))):
-    auth.require_person(sess)
-    auth.require_task_admin(sess)
+    _may_manage_task(sess)
     _tasks_writable()
     _task_or_404(task_id, sess)
     try:

@@ -405,6 +405,37 @@ def _is_owner_digest(api, method, params, ctx, addrs) -> bool:
     return True
 
 
+TASK_EVENT_METHODS = ("events.insert", "events.patch", "events.delete")
+
+
+def _task_event(api, method, params, ctx, person) -> bool:
+    """A write the morning task job makes to a task's own all-day event
+    (task_board.calendar). It never waits: the person switched the task onto
+    their calendar. Proved against the task row, never the caller's say-so:
+    an insert is for a switched-on task with no event yet, a move or removal
+    names the event that row holds, and it is on the calendar of the person
+    task_calendar.person_for() picks."""
+    if api != "calendar" or method not in TASK_EVENT_METHODS or ctx.get("skill") != "tasks":
+        return False
+    src = str(ctx.get("source") or "")
+    if not src.startswith("task:") or not person or params.get("calendarId") != "primary":
+        return False
+    try:
+        from . import task_board, task_calendar, tasks_store  # noqa: PLC0415
+        if not task_board.calendar():
+            return False
+        task = tasks_store.get(src[len("task:"):])
+        if not task or task_calendar.person_for(task) != person:
+            return False
+        if method == "events.insert":
+            return bool(task.get("calendar_on")) and not task.get("calendar_event_id")
+        return bool(task.get("calendar_event_id")) and params.get("eventId") == task["calendar_event_id"]
+    except Exception as exc:
+        _bump("task_calendar_check_failed")
+        log.error("broker: task event check failed (%s); the write is held as usual", type(exc).__name__)
+        return False
+
+
 def gate_google(api, version, method, params, ctx, approval: Optional[Dict[str, Any]] = None,
                 person: Optional[str] = None, asked: bool = False) -> Tuple[int, Dict[str, Any]]:
     """Decide one Google write and run it if allowed. `approval` is a decided
@@ -419,6 +450,9 @@ def gate_google(api, version, method, params, ctx, approval: Optional[Dict[str, 
     from . import approval_rules  # noqa: PLC0415
     calendar_rules = (api, method) == ("calendar", "events.insert") and approval_rules.on()
     if calendar_rules and not approval and not approval_rules.keep_guests(asked):
+        approval_rules.strip_guests(params)
+    task_event = _task_event(api, method, params, ctx, person)
+    if task_event:
         approval_rules.strip_guests(params)
     addrs, refusal = (_recipients(params) if (api, version, method) in SEND_METHODS else ([], None))
     cls, dests = sentinel.classify_google(api, method, params, _org_domains(), addrs)
@@ -439,7 +473,7 @@ def gate_google(api, version, method, params, ctx, approval: Optional[Dict[str, 
                              user=OWNER, run_id=run, session_id=ctx["session"], task_id=ctx["task"],
                              tainted=tainted, source_kind=source[0], source_id=source[1])
     mode = sentinel.effective_mode(cls, user_mode, ceiling)
-    if person and mode == sentinel.AUTO and not calendar_rules:
+    if person and mode == sentinel.AUTO and not (calendar_rules or task_event):
         mode = sentinel.APPROVE
     decision = sentinel.decide(action, mode=mode, grants=grants,
                                now=now, rates=rates, boundary_refusal=refusal)
@@ -447,6 +481,10 @@ def gate_google(api, version, method, params, ctx, approval: Optional[Dict[str, 
         decision = sentinel.Decision(sentinel.ALLOW, "calendar add the person asked for in Ask Yamin",
                                      decision.cls, mode)
         _bump("calendar_add_asked_allowed")
+    if task_event and decision.verdict == sentinel.ASK:
+        decision = sentinel.Decision(sentinel.ALLOW, "the task's own event on its person's calendar",
+                                     decision.cls, mode)
+        _bump("task_calendar_allowed")
     if _is_owner_digest(api, method, params, ctx, addrs) and decision.verdict == sentinel.ASK:
         decision = sentinel.Decision(sentinel.ALLOW, "scheduled task digest to the owner",
                                      decision.cls, mode)
