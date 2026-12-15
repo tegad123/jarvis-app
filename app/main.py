@@ -235,6 +235,12 @@ def _start_inbox_watch() -> None:
 
 
 @app.on_event("startup")
+def _start_owner_inbox_watch() -> None:
+    from app import owner_inbox_watch  # noqa: PLC0415
+    owner_inbox_watch.start()
+
+
+@app.on_event("startup")
 def _start_imessage_watch() -> None:
     from app import imessage_watch  # noqa: PLC0415
     imessage_watch.start()
