@@ -149,6 +149,7 @@ function Shell({
   const [threads, setThreads] = useState<Thread[] | null>(null)
   const [categories, setCategories] = useState<Category[]>([])
   const [jarvisReplies, setJarvisReplies] = useState<JarvisReplies>('mention')
+  const [callNames, setCallNames] = useState<string[]>(['yamin', 'jarvis', 'assistant'])
   const [catSheet, setCatSheet] = useState<(CategorySheetMode & { threadId?: string }) | null>(null)
   const [threadsError, setThreadsError] = useState<string | null>(null)
   const [people, setPeople] = useState<Person[]>([])
@@ -175,6 +176,7 @@ function Shell({
       setThreads(r.threads)
       setCategories(r.categories ?? [])
       if (r.jarvis_replies) setJarvisReplies(r.jarvis_replies)
+      if (r.call_names?.length) setCallNames(r.call_names)
       setThreadsError(null)
       return r.threads
     } catch (err) {
@@ -404,6 +406,7 @@ function Shell({
         personKey={personKey}
         people={people}
         jarvisReplies={jarvisReplies}
+        callNames={callNames}
         onRead={onRead}
         onThreadsChanged={() => void loadThreads()}
         onUnauthorized={unauthorized}

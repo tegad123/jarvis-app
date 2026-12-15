@@ -11,6 +11,8 @@ struct ChatScreen: View {
     var people: [PersonChoice]
     /// Settings → Channels: "mention" or "always".
     var jarvisReplies: String
+    /// What an @ calls the assistant by, from the server.
+    var callNames: [String] = ["yamin"]
     var openingLine = ""
     var sendOpening = false
     var pendingApprovals = 0
@@ -109,7 +111,7 @@ struct ChatScreen: View {
         let known = named
         let inChannel = (members ?? []).flatMap { names(of: known[$0.personKey]?.name) }
         let me = model.personKey.flatMap { known[$0] }
-        return MentionNames(names: ["yamin", "jarvis", "assistant"] + inChannel, own: names(of: me?.name))
+        return MentionNames(names: callNames + inChannel, own: names(of: me?.name))
     }
 
     private var mentionables: [Mentionable] {

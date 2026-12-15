@@ -44,6 +44,7 @@ struct ShellView: View {
     @State private var threads: [ThreadItem]?
     @State private var categories: [CategoryItem] = []
     @State private var jarvisReplies = "mention"
+    @State private var callNames = ["yamin", "jarvis", "assistant"]
     @State private var threadsError: String?
     @State private var people: [PersonChoice] = []
     @State private var pending = 0
@@ -325,7 +326,7 @@ struct ShellView: View {
         case .thread(let id):
             if let thread = openThread {
                 ChatScreen(
-                    thread: thread, people: people, jarvisReplies: jarvisReplies,
+                    thread: thread, people: people, jarvisReplies: jarvisReplies, callNames: callNames,
                     openingLine: homeDraft,
                     sendOpening: sendHomeLine,
                     pendingApprovals: pending,
@@ -382,6 +383,7 @@ struct ShellView: View {
             threads = response.threads
             categories = response.categories ?? []
             if let replies = response.jarvisReplies { jarvisReplies = replies }
+            if let names = response.callNames, !names.isEmpty { callNames = names }
             threadsError = nil
             return true
         } catch {

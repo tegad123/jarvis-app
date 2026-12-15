@@ -106,7 +106,7 @@ console.log('\n=== 3. THREAD EMPTY STATE ===')
 await page.getByRole('button', { name: /Ask Jarvis/ }).click()
 await page.waitForTimeout(500)
 const emptyText = await page.locator('main').innerText()
-check('empty-state copy', /Ask Jarvis anything about your leads, email, or schedule\./.test(emptyText))
+check('empty-state copy', /Ask Yamin anything about your leads, email, or schedule\./.test(emptyText))
 for (const p of ['Which emails need me today?', "What's on the calendar this week?", 'Any warm leads I should chase?']) {
   check(`example prompt present: "${p.slice(0, 28)}…"`, emptyText.includes(p))
 }

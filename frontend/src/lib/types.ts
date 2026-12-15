@@ -238,9 +238,11 @@ export interface ThreadsResponse {
   categories?: Category[]
   /** Settings → Channels: when Jarvis answers in a channel. */
   jarvis_replies?: JarvisReplies
+  /** Every name an @ calls the assistant by; ['yamin'] when the tenant answers to Yamin only. */
+  call_names?: string[]
 }
 
-/** 'mention': only a message that says @yamin (@jarvis still counts); 'every': every message. */
+/** 'mention': only a message that says @yamin (the older names count unless the tenant is Yamin-only); 'every': every message. */
 export type JarvisReplies = 'mention' | 'every'
 
 export interface ChannelSettings {

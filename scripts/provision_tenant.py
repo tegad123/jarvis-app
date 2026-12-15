@@ -431,6 +431,16 @@ def channel_categories(manifest: dict) -> List[str]:
     return [n.strip() for n in v]
 
 
+def channel_yamin_only(manifest: dict) -> bool:
+    """`channels: {yamin_only: true}`: @yamin is the only name that calls the
+    assistant in a group chat; @jarvis, @assistant and the agent's own name
+    stop working. Off unless true."""
+    v = (manifest.get("channels") or {}).get("yamin_only", False)
+    if not isinstance(v, bool):
+        die("channels.yamin_only must be true or false")
+    return v
+
+
 def text_followup(manifest: dict) -> dict:
     """`text_followup: {enabled, times_local, older_than_hours, lookback_days}`:
     each person with a Mac gets an email from their own Gmail to themselves
@@ -1195,7 +1205,7 @@ def build_client_config(manifest: dict, paths: dict, shipped: List[str], loadout
                 "team_destinations": list(feed.get("team_destinations") or ["ops"]),
             },
             "imessage": {"history_days": imessage_history_days(manifest)},
-            "channels": {"categories": channel_categories(manifest)},
+            "channels": {"categories": channel_categories(manifest), "yamin_only": channel_yamin_only(manifest)},
             "text_followup": text_followup(manifest),
             "calendar_auto_add": calendar_auto_add(manifest),
             "channel_ask_with_owner": channel_ask_with_owner(manifest),

@@ -953,7 +953,7 @@ def get_threads(
     }
     return {"threads": items, "count": len(items), "counts": counts,
             "bodies_visible": bodies, "categories": threads_mod.categories(),
-            "jarvis_replies": channels_mod.mode()}
+            "jarvis_replies": channels_mod.mode(), "call_names": channels_mod.call_names()}
 
 
 @app.post("/api/threads", status_code=201)
