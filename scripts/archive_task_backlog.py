@@ -33,6 +33,7 @@ def pick(older_than_days: int, sources, assignee, include_high: bool):
     today = tasks_store._today().isoformat()
     rows = tasks_store._ensure().execute(
         "SELECT * FROM tasks WHERE status IN ('open','in_progress') AND reviewed_at IS NOT NULL "
+        "AND deleted_at IS NULL "
         "AND created_at < ? AND updated_at < ? ORDER BY created_at", (cutoff, cutoff)).fetchall()
     out = []
     for r in rows:

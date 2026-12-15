@@ -26,6 +26,8 @@ struct TasksScreen: View {
     @State private var priorityFilter: String?
     @State private var assigneeFilter: String?
     @State private var quietFilter: String?
+    @State private var deleted: [TaskItem]?
+    @State private var justDeleted: TaskItem?
 
     @State private var newTitle = ""
     @State private var newAssignee = ""
@@ -41,6 +43,12 @@ struct TasksScreen: View {
     private var store: Bool { data?.source == "store" }
     private var canWrite: Bool { store && model.personKey != nil }
     private var canManage: Bool { canWrite && (model.isManager || data?.board?.teamEdits == true) }
+    private var showingDeleted: Bool { segment == "Deleted" && !inProgress }
+
+    /// Owner and admins delete any task they can see; a member only one they added.
+    private func canDelete(_ task: TaskItem) -> Bool {
+        canWrite && (model.isManager || (task.createdBy != nil && task.createdBy == model.personKey))
+    }
 
     private var roster: [SelectOption] {
         people.map { SelectOption(value: $0.personKey, label: $0.name.isEmpty ? $0.personKey : $0.name) }
@@ -86,7 +94,7 @@ struct TasksScreen: View {
     }
 
     private var queryKey: String {
-        "\(statusQuery ?? "")|\(priorityFilter ?? "")|\(assigneeFilter ?? "")|\(quietFilter ?? "")"
+        "\(segment)|\(statusQuery ?? "")|\(priorityFilter ?? "")|\(assigneeFilter ?? "")|\(quietFilter ?? "")"
     }
 
     private var filtered: Bool {
@@ -127,7 +135,8 @@ struct TasksScreen: View {
 
                 if store {
                     HStack(spacing: 8) {
-                        CFSegment(options: ["Open", "Done", "All"], selected: inProgress ? "" : segment) { choice in
+                        CFSegment(options: canWrite ? ["Open", "Done", "All", "Deleted"] : ["Open", "Done", "All"],
+                                  selected: inProgress ? "" : segment) { choice in
                             inProgress = false
                             segment = choice
                         }
@@ -175,7 +184,28 @@ struct TasksScreen: View {
                     }
                 }
 
-                if data == nil && problem == nil {
+                if let gone = justDeleted {
+                    HStack(spacing: JM.Space.s2) {
+                        Text("Deleted “\(gone.title)”.")
+                            .font(CFType.font(14, .regular))
+                            .foregroundStyle(Color.cfFg)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        JMButton("Restore", kind: .secondary, size: .sm) {
+                            justDeleted = nil
+                            Task { await mutate { try await model.client.restoreTask(id: gone.taskId) } }
+                        }
+                        JMButton("Dismiss", kind: .ghost, size: .sm) { justDeleted = nil }
+                    }
+                    .disabled(busy)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .accessibilityElement(children: .contain)
+                }
+
+                if showingDeleted {
+                    deletedList
+                } else if data == nil && problem == nil {
                     LoadingLine()
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, JM.Space.s8)
@@ -206,6 +236,15 @@ struct TasksScreen: View {
                             },
                             onCalendar: { on in
                                 Task { await mutate { try await model.client.setTaskCalendar(id: task.taskId, on: on) } }
+                            },
+                            canDelete: canDelete(task),
+                            onDelete: {
+                                Task {
+                                    await mutate {
+                                        try await model.client.deleteTask(id: task.taskId)
+                                        justDeleted = task
+                                    }
+                                }
                             })
                             .padding(.leading, 6)
                             .padding(.trailing, 16)
@@ -252,6 +291,45 @@ struct TasksScreen: View {
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled else { return }
             await reload()
+        }
+    }
+
+    @ViewBuilder
+    private var deletedList: some View {
+        Text(model.isManager ? "Tasks anyone on the team deleted. Restoring puts a task back where it was."
+                             : "Tasks you deleted. Restoring puts a task back where it was.")
+            .font(CFType.font(13, .regular))
+            .foregroundStyle(Color.cfF2)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        if let deleted {
+            if deleted.isEmpty {
+                EmptyState(icon: .tasks, text: "Nothing deleted.")
+            } else {
+                ForEach(deleted) { task in
+                    HStack(spacing: JM.Space.s2) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(task.title)
+                                .font(CFType.font(16, .medium))
+                                .foregroundStyle(Color.cfFg)
+                                .lineLimit(2)
+                            Text("Deleted by \(task.deletedByName ?? task.deletedBy ?? "someone")")
+                                .font(CFType.font(13, .regular))
+                                .foregroundStyle(Color.cfF2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        JMButton("Restore", kind: .secondary, size: .sm) {
+                            Task { await mutate { try await model.client.restoreTask(id: task.taskId) } }
+                        }
+                        .disabled(busy)
+                    }
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 16)
+                    .overlay(alignment: .bottom) { Rectangle().fill(Color.cfBd).frame(height: 1) }
+                }
+            }
+        } else {
+            LoadingLine().frame(maxWidth: .infinity).padding(.vertical, JM.Space.s8)
         }
     }
 
@@ -306,6 +384,17 @@ struct TasksScreen: View {
     }
 
     private func reload() async {
+        if showingDeleted {
+            do {
+                deleted = try await model.client.deletedTasks()
+                problem = nil
+            } catch {
+                if let words = model.words(for: error, fallback: "Could not load recently deleted tasks.") {
+                    problem = LoadProblem(message: words, detail: nil)
+                }
+            }
+            return
+        }
         generation += 1
         let gen = generation
         do {
@@ -376,6 +465,11 @@ struct TaskRow: View {
     var calendarEnabled: Bool = false
     var onPriority: (String) -> Void = { _ in }
     var onCalendar: (Bool) -> Void = { _ in }
+    /// Owner, admin, or the person who added it. Asks before it calls onDelete.
+    var canDelete: Bool = false
+    var onDelete: () -> Void = {}
+
+    @State private var confirmingDelete = false
 
     private static let priorities = [
         SelectOption(value: "high", label: "High"),
@@ -448,26 +542,41 @@ struct TaskRow: View {
                         .foregroundStyle(Color.cfF2)
                         .lineLimit(2)
                 }
-                if canManage || showCalendar {
+                if (canStatus && status != "archived") || canManage || canDelete {
+                    FlowLayout(spacing: JM.Space.s1, lineSpacing: JM.Space.s1) {
+                        if canStatus && status != "archived" {
+                            JMButton(status == "done" ? "Reopen" : "Complete", kind: .secondary, size: .sm) {
+                                onStatus(status == "done" ? "open" : "done")
+                            }
+                        }
+                        if canManage && status != "archived" {
+                            JMSelect(
+                                label: "Assign to", value: task.assignee ?? "",
+                                options: [SelectOption(value: "", label: "Unassigned")] + people,
+                                onChange: { onAssign($0.isEmpty ? nil : $0) })
+                            JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
+                        }
+                        if canDelete {
+                            JMButton("Delete", kind: .ghost, size: .sm) { confirmingDelete = true }
+                        }
+                    }
+                    .disabled(busy)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Task actions")
+                }
+                if (canManage && status != "archived") || showCalendar {
                     HStack(spacing: JM.Space.s1) {
+                        if canManage && status != "archived" {
+                            JMSelect(
+                                label: "Priority", value: task.priority ?? "medium",
+                                options: Self.priorities,
+                                onChange: { onPriority($0) })
+                        }
                         if showCalendar {
                             JMButton(onCalendarNow ? "On calendar" : "Add to calendar", kind: .ghost, size: .sm) {
                                 onCalendar(!onCalendarNow)
                             }
                             .accessibilityValue(onCalendarNow ? "On" : "Off")
-                        }
-                        if canManage {
-                            if status != "archived" {
-                                JMSelect(
-                                    label: "Priority", value: task.priority ?? "medium",
-                                    options: Self.priorities,
-                                    onChange: { onPriority($0) })
-                            }
-                            JMSelect(
-                                label: "Assignee", value: task.assignee ?? "",
-                                options: [SelectOption(value: "", label: "Unassigned")] + people,
-                                onChange: { onAssign($0.isEmpty ? nil : $0) })
-                            JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
                         }
                     }
                     .disabled(busy)
@@ -477,6 +586,12 @@ struct TaskRow: View {
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .bottom) { Rectangle().fill(Color.cfBd).frame(height: 1) }
+        }
+        .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive, action: onDelete)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It leaves every list and the digest. You can restore it from Recently deleted.")
         }
     }
 

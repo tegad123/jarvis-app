@@ -645,6 +645,10 @@ public struct TaskItem: Decodable, Equatable, Identifiable {
     public var calendarOn: Int?
     /// The day that event is on now (YYYY-MM-DD).
     public var calendarDay: String?
+    /// Set only on rows from Recently deleted.
+    public var deletedAt: String?
+    public var deletedBy: String?
+    public var deletedByName: String?
     public var id: String { taskId }
 
     enum CodingKeys: String, CodingKey {
@@ -657,6 +661,9 @@ public struct TaskItem: Decodable, Equatable, Identifiable {
         case dueLabel = "due_label"
         case calendarOn = "calendar_on"
         case calendarDay = "calendar_day"
+        case deletedAt = "deleted_at"
+        case deletedBy = "deleted_by"
+        case deletedByName = "deleted_by_name"
     }
 }
 

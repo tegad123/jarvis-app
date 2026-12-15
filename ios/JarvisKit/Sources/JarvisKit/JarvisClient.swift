@@ -789,6 +789,22 @@ public final class JarvisClient {
         _ = try await send(method: "POST", path: "/api/tasks/\(Self.seg(id))/archive")
     }
 
+    /// Soft delete: off every list, the digest and the calendar; restorable.
+    public func deleteTask(id: String) async throws {
+        _ = try await send(method: "DELETE", path: "/api/tasks/\(Self.seg(id))")
+    }
+
+    /// Recently deleted: all of them for the owner and admins, a member's own deletions otherwise.
+    public func deletedTasks() async throws -> [TaskItem] {
+        struct Page: Decodable { var tasks: [TaskItem] }
+        let data = try await send(method: "GET", path: "/api/tasks/deleted")
+        return try APIDecoding.decode(Page.self, from: data).tasks
+    }
+
+    public func restoreTask(id: String) async throws {
+        _ = try await send(method: "POST", path: "/api/tasks/\(Self.seg(id))/restore")
+    }
+
     /// Tasks read from this person's texts, waiting for Keep or Dismiss.
     public func tasksToReview() async throws -> [TaskItem] {
         struct Page: Decodable { var tasks: [TaskItem] }

@@ -1765,6 +1765,62 @@ def archive_task(task_id: str, sess: dict = Depends(_needs("tasks"))):
         raise HTTPException(status_code=404, detail="No such task.")
 
 
+# DELETE IS SOFT AND NARROWER THAN ARCHIVE. Archive keeps a task findable, so
+# anyone who may edit the board may archive. Delete hides it from every list,
+# so the owner and admins may delete any task they can see, and a member only
+# a task they added themselves. Restore follows the same line: a member gets
+# back only what they deleted.
+
+def _task_manager(sess: dict) -> bool:
+    return auth.role_of(sess) in ("owner", "admin")
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str, sess: dict = Depends(_needs("tasks"))):
+    auth.require_person(sess)
+    _tasks_writable()
+    task = _task_or_404(task_id, sess)
+    if not _task_manager(sess) and task.get("created_by") != auth.person_of(sess):
+        threads_mod.bump_counter("tasks_delete_refused")
+        raise HTTPException(status_code=403,
+                            detail="Only the owner, an admin, or the person who added it can delete a task.")
+    try:
+        return {"ok": True, "task": _present_task(tasks_store.soft_delete(
+            task_id, by=auth.person_of(sess)), sess)}
+    except tasks_store.TaskNotFound:
+        raise HTTPException(status_code=404, detail="No such task.")
+
+
+@app.get("/api/tasks/deleted")
+def get_deleted_tasks(sess: dict = Depends(_needs("tasks"))):
+    """Recently deleted: every deleted task the owner or an admin can see,
+    or the ones a member deleted themselves."""
+    auth.require_person(sess)
+    me = auth.person_of(sess)
+    rows = tasks_store.deleted_list(me, auth.role_of(sess), only_by=None if _task_manager(sess) else me)
+    return {"tasks": [_present_task(r, sess) for r in rows]}
+
+
+@app.post("/api/tasks/{task_id}/restore")
+def restore_task(task_id: str, sess: dict = Depends(_needs("tasks"))):
+    auth.require_person(sess)
+    _tasks_writable()
+    me = auth.person_of(sess)
+    task = tasks_store.get(task_id, include_deleted=True)
+    if task is None or not task.get("deleted_at") or not tasks_store.can_see(task, me, auth.role_of(sess)):
+        raise HTTPException(status_code=404, detail="No such deleted task.")
+    if not _task_manager(sess) and task.get("deleted_by") != me:
+        threads_mod.bump_counter("tasks_restore_refused")
+        raise HTTPException(status_code=403,
+                            detail="Only the owner, an admin, or the person who deleted it can restore a task.")
+    try:
+        return {"ok": True, "task": _present_task(tasks_store.restore(task_id, by=me), sess)}
+    except tasks_store.TaskNotFound:
+        raise HTTPException(status_code=404, detail="No such deleted task.")
+    except tasks_store.TaskError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
 @app.post("/api/broker/tasks/open")
 async def broker_open_tasks(request: Request):
     """Open tasks the person in this chat turn is allowed to see.
