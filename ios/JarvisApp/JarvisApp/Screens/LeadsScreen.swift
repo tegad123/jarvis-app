@@ -237,8 +237,28 @@ struct LeadsScreen: View {
                 .autocorrectionDisabled()
             JMField("Property they saw", text: $draft.property)
                 .accessibilityLabel("Property")
-            JMField("What they want (optional)", text: $draft.notes)
-                .accessibilityLabel("Notes")
+            JMField("Budget", text: $draft.budget)
+            JMField("Timeline (e.g. 3–6 months)", text: $draft.timeline)
+                .accessibilityLabel("Timeline")
+            FilterChips(
+                label: "Pre-approved",
+                options: LeadWording.preApproved.map { SelectOption(value: $0.0, label: $0.1) },
+                active: draft.preApproved.isEmpty ? nil : draft.preApproved,
+                allLabel: "Not sure"
+            ) { draft.preApproved = $0 ?? "" }
+            FilterChips(
+                label: "Rent or own",
+                options: LeadWording.rentOwn.map { SelectOption(value: $0.0, label: $0.1) },
+                active: draft.rentOwn.isEmpty ? nil : draft.rentOwn,
+                allLabel: "Not sure"
+            ) { draft.rentOwn = $0 ?? "" }
+            if draft.rentOwn == "rent" {
+                JMField("Lease ends (YYYY-MM-DD)", text: $draft.leaseExpiration)
+                    .keyboardType(.numbersAndPunctuation)
+                    .accessibilityLabel("Lease expiration")
+            }
+            JMField("Detailed notes (optional)", text: $draft.notes)
+                .accessibilityLabel("Detailed notes")
             FilterChips(
                 label: "How hot",
                 options: LeadWording.temperatures.map { SelectOption(value: $0, label: $0) },
@@ -525,6 +545,7 @@ struct LeadSheet: View {
     @State private var missed = false
     @State private var note = ""
     @State private var next = ""
+    @State private var editing: LeadDraft?
 
     private var lead: LeadItem? { data?.lead }
 
@@ -544,6 +565,11 @@ struct LeadSheet: View {
             if let data {
                 VStack(alignment: .leading, spacing: JM.Space.s4) {
                     contact(data.lead, today: data.today)
+                    if canEdit, editing != nil {
+                        detailsForm
+                    } else if canEdit {
+                        JMButton("Edit details", kind: .ghost, size: .sm) { editing = draftFrom(data.lead) }
+                    }
                     if canEdit {
                         logForm
                     }
@@ -572,11 +598,88 @@ struct LeadSheet: View {
                     .jmText(.bodySm, weight: due.now ? .medium : nil)
                     .foregroundStyle(due.now ? Color.jmAccentText : Color.jmFgSecondary)
             }
+            let quals = LeadWording.qualifiers(lead)
+            if !quals.isEmpty {
+                Text(quals.joined(separator: " · "))
+                    .jmText(.bodySm)
+                    .foregroundStyle(Color.jmFgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let notes = lead.notes, !notes.isEmpty {
+                Text("Detailed notes").jmText(.caption).foregroundStyle(Color.jmFgSecondary)
                 Text(notes)
                     .jmText(.bodySm)
                     .foregroundStyle(Color.jmFg)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func draftFrom(_ lead: LeadItem) -> LeadDraft {
+        var d = LeadDraft()
+        d.budget = lead.pricePoint ?? ""
+        d.preApproved = lead.preApproved ?? ""
+        d.timeline = lead.timeline ?? ""
+        d.rentOwn = lead.rentOwn ?? ""
+        d.leaseExpiration = lead.leaseExpiration ?? ""
+        d.notes = lead.notes ?? ""
+        return d
+    }
+
+    private var editBinding: Binding<LeadDraft> {
+        Binding(get: { editing ?? LeadDraft() }, set: { editing = $0 })
+    }
+
+    private var detailsForm: some View {
+        JMCard {
+            Text("Details").jmText(.label).foregroundStyle(Color.jmFg)
+            JMField("Budget", text: editBinding.budget)
+            JMField("Timeline (e.g. 3–6 months)", text: editBinding.timeline)
+                .accessibilityLabel("Timeline")
+            FilterChips(
+                label: "Pre-approved",
+                options: LeadWording.preApproved.map { SelectOption(value: $0.0, label: $0.1) },
+                active: (editing?.preApproved ?? "").isEmpty ? nil : editing?.preApproved,
+                allLabel: "Not sure"
+            ) { editing?.preApproved = $0 ?? "" }
+            FilterChips(
+                label: "Rent or own",
+                options: LeadWording.rentOwn.map { SelectOption(value: $0.0, label: $0.1) },
+                active: (editing?.rentOwn ?? "").isEmpty ? nil : editing?.rentOwn,
+                allLabel: "Not sure"
+            ) { editing?.rentOwn = $0 ?? "" }
+            if editing?.rentOwn == "rent" {
+                JMField("Lease ends (YYYY-MM-DD)", text: editBinding.leaseExpiration)
+                    .keyboardType(.numbersAndPunctuation)
+                    .accessibilityLabel("Lease expiration")
+            }
+            JMField("Detailed notes", text: editBinding.notes)
+                .accessibilityLabel("Detailed notes")
+            HStack(spacing: JM.Space.s2) {
+                JMButton("Save details", kind: .primary) { Task { await saveDetails() } }
+                    .disabled(busy)
+                JMButton("Cancel", kind: .ghost) { editing = nil }
+            }
+        }
+    }
+
+    private func saveDetails() async {
+        guard let d = editing, !busy else { return }
+        busy = true
+        defer { busy = false }
+        let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        do {
+            try await model.client.patchLead(id: leadID, fields: [
+                "price_point": trim(d.budget), "pre_approved": d.preApproved, "timeline": trim(d.timeline),
+                "rent_own": d.rentOwn, "lease_expiration": d.rentOwn == "rent" ? trim(d.leaseExpiration) : "",
+                "notes": d.notes,
+            ])
+            editing = nil
+            await load()
+            onChanged()
+        } catch {
+            if model.words(for: error, fallback: "") != nil {
+                self.error = "Those details did not save."
             }
         }
     }

@@ -31,7 +31,8 @@ def _brief(lead: Dict[str, Any]) -> Dict[str, Any]:
     return {"lead_id": lead["lead_id"], "name": lead.get("name"), "phone": lead.get("phone"),
             "email": lead.get("email"), "property": lead.get("property"), "status": lead.get("status"),
             "temperature": lead.get("temperature"), "next_follow_up": (lead.get("next_touch_at") or "")[:10],
-            "notes": lead.get("notes"), "agent": leads_source._display_name(lead.get("owner_person"))}
+            "notes": lead.get("notes"), "agent": leads_source._display_name(lead.get("owner_person")),
+            "budget": lead.get("price_point"), **{k: lead.get(k) for k in leads_store.QUALIFY_FIELDS}}
 
 
 def _scope(entry: Dict[str, Any]) -> Optional[str]:
@@ -86,8 +87,12 @@ def _add(person: str, viewer: Optional[str], body: Dict[str, Any]):
         "source": str(body.get("source") or "").strip()[:120] or "Open house",
         "notes": str(body.get("notes") or "").strip()[:4000],
         "temperature": temp, "next_touch_at": nxt,
+        **{k: str(body.get(k) or "").strip() for k in leads_store.QUALIFY_FIELDS},
     }.items() if v}
-    lead = leads_store.create_with_cadence(name, by=person, created_by="jarvis", owner_person=owner, **fields)
+    try:
+        lead = leads_store.create_with_cadence(name, by=person, created_by="jarvis", owner_person=owner, **fields)
+    except leads_store.LeadError as exc:
+        return _err(422, "bad_request", str(exc))
     broker._bump("lead_tool_added")
     return {"ok": True, "lead": _brief(lead)}
 

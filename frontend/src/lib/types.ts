@@ -679,7 +679,20 @@ export interface LeadImportPreview {
 }
 
 export interface LeadDetailResponse {
-  lead: Lead & { email: string; phone: string; source: string; owner_person: string; notes: string }
+  lead: Lead & {
+    email: string
+    phone: string
+    source: string
+    owner_person: string
+    /** Detailed notes. */
+    notes: string
+    /** Budget. */
+    price_point: string
+    pre_approved: '' | 'yes' | 'no'
+    timeline: string
+    rent_own: '' | 'rent' | 'own'
+    lease_expiration: string
+  }
   timeline: LeadTouch[]
   today: string
 }

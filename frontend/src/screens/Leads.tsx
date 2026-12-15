@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import Page from '../components/Page'
 import LeadSheet from '../components/LeadSheet'
 import { type Person, Unauthorized, getLeads, createLead, patchLead, archiveLead } from '../lib/api'
+import { PRE_APPROVED, RENT_OWN } from '../lib/leadFields'
 import { Button, EmptyState, ErrorState, Field, FilterChips, LeadRow, List, type LeadRowProps } from '../jm'
 import { Select } from '../jm/shared/primitives'
 import { dueLabel, isDue } from '../lib/leadDates'
@@ -47,7 +48,21 @@ interface Props {
   onUnauthorized: () => void
 }
 
-const EMPTY_DRAFT = { name: '', phone: '', email: '', property: '', temperature: '', notes: '', owner: '' }
+const EMPTY_DRAFT = {
+  name: '',
+  phone: '',
+  email: '',
+  property: '',
+  temperature: '',
+  notes: '',
+  owner: '',
+  budget: '',
+  pre_approved: '',
+  timeline: '',
+  rent_own: '',
+  lease_expiration: '',
+}
+
 
 export default function Leads({ role, personKey, people, onUnauthorized }: Props) {
   const [data, setData] = useState<LeadsResponse | null>(null)
@@ -182,6 +197,11 @@ export default function Leads({ role, personKey, people, onUnauthorized }: Props
                 property: d.property.trim() || undefined,
                 temperature: d.temperature || undefined,
                 notes: d.notes.trim() || undefined,
+                price_point: d.budget.trim() || undefined,
+                pre_approved: (d.pre_approved || undefined) as 'yes' | 'no' | undefined,
+                timeline: d.timeline.trim() || undefined,
+                rent_own: (d.rent_own || undefined) as 'rent' | 'own' | undefined,
+                lease_expiration: (d.rent_own === 'rent' && d.lease_expiration) || undefined,
                 source: 'Open house',
                 ...(manager && d.owner ? { owner_person: d.owner } : {}),
               }),
@@ -195,7 +215,38 @@ export default function Leads({ role, personKey, people, onUnauthorized }: Props
             <Field value={draft.email} onChange={set('email')} placeholder="Email" aria-label="Email" inputMode="email" />
           </div>
           <Field value={draft.property} onChange={set('property')} placeholder="Property they saw" aria-label="Property" />
-          <Field value={draft.notes} onChange={set('notes')} placeholder="What they want (optional)" aria-label="Notes" />
+          <div className="grid gap-jm-2 sm:grid-cols-2">
+            <Field value={draft.budget} onChange={set('budget')} placeholder="Budget" aria-label="Budget" />
+            <Field value={draft.timeline} onChange={set('timeline')} placeholder="Timeline (e.g. 3–6 months)" aria-label="Timeline" />
+          </div>
+          <FilterChips
+            label="Pre-approved"
+            options={PRE_APPROVED}
+            active={draft.pre_approved || null}
+            allLabel="Not sure"
+            onChange={(v) => setDraft((d) => ({ ...d, pre_approved: v ?? '' }))}
+          />
+          <FilterChips
+            label="Rent or own"
+            options={RENT_OWN}
+            active={draft.rent_own || null}
+            allLabel="Not sure"
+            onChange={(v) => setDraft((d) => ({ ...d, rent_own: v ?? '' }))}
+          />
+          {draft.rent_own === 'rent' && (
+            <label className="flex flex-wrap items-center gap-jm-2 text-jm-body-sm text-jm-fg-secondary">
+              Lease ends
+              <Field className="w-full sm:w-auto" type="date" value={draft.lease_expiration} onChange={set('lease_expiration')} aria-label="Lease expiration" />
+            </label>
+          )}
+          <textarea
+            value={draft.notes}
+            onChange={set('notes')}
+            placeholder="Detailed notes (optional)"
+            aria-label="Detailed notes"
+            rows={3}
+            className="w-full resize-y rounded-jm-md border border-jm-border-strong bg-jm-bg px-jm-4 py-jm-2 font-jm text-jm-body-sm text-jm-fg focus-visible:shadow-jm-focus focus-visible:outline-none"
+          />
           <FilterChips
             label="How hot"
             options={TEMPS}
