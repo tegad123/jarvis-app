@@ -475,6 +475,8 @@ def _already(chat: str, recent: List[Dict[str, Any]], filed: List[Dict[str, str]
 
 def _add_tasks(guid: str, chat: str, tasks: List[Dict[str, str]],
                recent: Optional[List[Dict[str, Any]]] = None) -> List[str]:
+    from . import approval_rules  # noqa: PLC0415
+    review = approval_rules.on()
     ids = []
     recent = list(recent or [])
     for i, task in enumerate(tasks):
@@ -488,7 +490,7 @@ def _add_tasks(guid: str, chat: str, tasks: List[Dict[str, str]],
                 task["title"], "jarvis", source="chat", assignee="owner",
                 detail=f"From Spencer's texts, chat: {chat}"[:2000],
                 deadline=deadline, source_ref=guid, external_ref=f"imessage:{guid}:{i}",
-                private=True, source_owner=PERSON,
+                private=True, source_owner=PERSON, needs_review=review,
             )
         except Exception as exc:
             if "UNIQUE" in str(exc).upper():

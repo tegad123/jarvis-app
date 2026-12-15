@@ -395,7 +395,9 @@ struct ShellView: View {
     private func loadPending() async {
         if role == "operator" { return }
         do {
-            pending = try await model.client.approvals().filter(\.isPending).count
+            let waiting = try await model.client.approvals().filter(\.isPending).count
+            let toReview = (try? await model.client.tasksToReview().count) ?? 0
+            pending = waiting + toReview
         } catch {
             _ = model.words(for: error, fallback: "")
         }

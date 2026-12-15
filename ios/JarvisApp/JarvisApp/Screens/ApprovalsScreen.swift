@@ -13,6 +13,7 @@ struct ApprovalsScreen: View {
     var onDecided: () -> Void = {}
 
     @State private var items: [ApprovalItem]?
+    @State private var toReview: [TaskItem] = []
     @State private var problem: LoadProblem?
     @State private var busyID: String?
     @State private var decidedOpen = true
@@ -43,8 +44,19 @@ struct ApprovalsScreen: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, JM.Space.s8)
             } else {
-                if pending.isEmpty && problem == nil {
+                if pending.isEmpty && toReview.isEmpty && problem == nil {
                     EmptyState(icon: .approvals, text: "Nothing waiting on you.")
+                }
+                if !toReview.isEmpty {
+                    Text("Tasks from your texts · \(toReview.count)")
+                        .font(CFType.font(14, .medium))
+                        .foregroundStyle(Color.cfF2)
+                    ForEach(toReview) { task in
+                        ReviewTaskCard(
+                            task: task, busy: busyID == task.id,
+                            onKeep: { Task { await review(task.id, keep: true) } },
+                            onDismiss: { Task { await review(task.id, keep: false) } })
+                    }
                 }
                 if !pending.isEmpty {
                     ForEach(pending) { approval in
@@ -93,8 +105,10 @@ struct ApprovalsScreen: View {
     private func load() async {
         do {
             let next = try await model.client.approvals()
+            let waiting = (try? await model.client.tasksToReview()) ?? []
             guard !Task.isCancelled else { return }
             items = next
+            toReview = waiting
             problem = nil
         } catch {
             guard !Task.isCancelled else { return }
@@ -122,10 +136,27 @@ struct ApprovalsScreen: View {
         }
     }
 
+    private func review(_ id: String, keep: Bool) async {
+        busyID = id
+        problem = nil
+        defer { busyID = nil }
+        do {
+            try await model.client.reviewTask(id: id, keep: keep)
+            toReview.removeAll { $0.id == id }
+            onDecided()
+        } catch {
+            if let words = model.words(for: error, fallback: "Could not record that.") {
+                problem = LoadProblem(message: words, detail: nil)
+                await reload(keeping: problem)
+            }
+        }
+    }
+
     /// Reads the queue again without dropping the sentence that says why.
     private func reload(keeping said: LoadProblem?) async {
         guard let fresh = try? await model.client.approvals() else { return }
         items = fresh
+        toReview = (try? await model.client.tasksToReview()) ?? toReview
         problem = said
     }
 }
@@ -274,6 +305,55 @@ struct ApprovalCard: View {
                     .disabled(busy)
                 }
             }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+}
+
+/// A task read from the person's texts: Keep puts it on the list, Dismiss archives it.
+private struct ReviewTaskCard: View {
+    var task: TaskItem
+    var busy: Bool
+    var onKeep: () -> Void
+    var onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("From your texts")
+                .font(CFType.font(13, .regular))
+                .foregroundStyle(Color.cfF2)
+            Text(task.title)
+                .font(CFType.font(17, .semibold))
+                .foregroundStyle(Color.cfFg)
+                .fixedSize(horizontal: false, vertical: true)
+            if let due = task.dueLabel, !due.isEmpty {
+                Text(due)
+                    .jmText(.bodySm)
+                    .foregroundStyle(Color.jmFgSecondary)
+            }
+            HStack(spacing: 8) {
+                Button(action: onDismiss) {
+                    Text("Dismiss")
+                        .font(CFType.font(15, .semibold))
+                        .foregroundStyle(Color.cfFg)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .overlay(Capsule().strokeBorder(Color.cfBd, lineWidth: 1))
+                }
+                .buttonStyle(JMPlainStyle())
+                Button(action: onKeep) {
+                    Text(busy ? "Saving…" : "Keep")
+                        .font(CFType.font(15, .semibold))
+                        .foregroundStyle(Color.cfOn)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Color.cfAc, in: Capsule())
+                }
+                .buttonStyle(JMPlainStyle())
+            }
+            .disabled(busy)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)

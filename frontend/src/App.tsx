@@ -206,7 +206,7 @@ function Shell({
     if (structureOnly) return
     try {
       const r = await getApprovals()
-      setPending(r.approvals.filter((a) => a.status === 'pending').length)
+      setPending(r.approvals.filter((a) => a.status === 'pending').length + (r.tasks_to_review ?? 0))
     } catch (err) {
       if (err instanceof Unauthorized) unauthorized()
     }
