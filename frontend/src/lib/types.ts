@@ -614,6 +614,10 @@ export interface Task {
   calendar_on?: number
   /** The day that event is on now (YYYY-MM-DD), or null. */
   calendar_day?: string | null
+  /** Set only on rows from the Recently deleted list. */
+  deleted_at?: string | null
+  deleted_by?: string | null
+  deleted_by_name?: string
 }
 
 export interface TasksResponse {

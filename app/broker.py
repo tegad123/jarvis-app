@@ -424,7 +424,8 @@ def _task_event(api, method, params, ctx, person) -> bool:
         from . import task_board, task_calendar, tasks_store  # noqa: PLC0415
         if not task_board.calendar():
             return False
-        task = tasks_store.get(src[len("task:"):])
+        # A deleted task may only have its event removed.
+        task = tasks_store.get(src[len("task:"):], include_deleted=method == "events.delete")
         if not task or task_calendar.person_for(task) != person:
             return False
         if method == "events.insert":

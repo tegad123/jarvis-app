@@ -502,6 +502,20 @@ export function archiveTask(id: string): Promise<{ ok: boolean; task: Task }> {
   return requestOk('/api/tasks/' + encodeURIComponent(id) + '/archive', { method: 'POST' })
 }
 
+/** Soft delete: off every list, the digest and the calendar; restorable. */
+export function deleteTask(id: string): Promise<{ ok: boolean; task: Task }> {
+  return requestOk('/api/tasks/' + encodeURIComponent(id), { method: 'DELETE' })
+}
+
+/** Recently deleted: all of them for the owner and admins, a member's own deletions otherwise. */
+export function getDeletedTasks(): Promise<{ tasks: Task[] }> {
+  return requestOk('/api/tasks/deleted')
+}
+
+export function restoreTask(id: string): Promise<{ ok: boolean; task: Task }> {
+  return requestOk('/api/tasks/' + encodeURIComponent(id) + '/restore', { method: 'POST' })
+}
+
 /** Tasks read from this person's texts, waiting for Keep or Dismiss. */
 export function getTasksToReview(): Promise<{ tasks: Task[] }> {
   return requestOk('/api/tasks/review')

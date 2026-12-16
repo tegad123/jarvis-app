@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Button } from '../Button/Button'
 import { Select, SparkGlyph, Tag, Tick, cx, focus, joinDots, rowBase, truncate } from '../shared/primitives'
 
@@ -25,6 +25,9 @@ export interface TaskRowProps {
   assignee?: string | null
   onAssign?: (id: string | null) => void
   onArchive?: () => void
+  /** Owner, admin, or the person who added it. Asks before it calls onDelete. */
+  canDelete?: boolean
+  onDelete?: () => void
   onPriority?: (next: 'high' | 'medium' | 'low') => void
   /** Shown when the team has the task calendar on. */
   calendar?: { on: boolean; day?: string | null; onToggle?: (on: boolean) => void }
@@ -59,6 +62,7 @@ function StatusMark({ status }: { status: TaskStatus }) {
 }
 
 export function TaskRow(p: TaskRowProps) {
+  const [confirming, setConfirming] = useState(false)
   const status = p.status ?? 'open'
   const word = LABEL[status]
   const next = CYCLE[(CYCLE.indexOf(status as (typeof CYCLE)[number]) + 1) % CYCLE.length]
@@ -144,26 +148,61 @@ export function TaskRow(p: TaskRowProps) {
       {p.detail && <p className={cx('m-0 text-jm-body-sm text-jm-fg-secondary', truncate)}>{p.detail}</p>}
       <div className="flex min-h-jm-control-sm min-w-0 items-center gap-jm-2 text-jm-caption text-jm-fg-secondary">
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-y-jm-1">{joinDots(meta)}</span>
-        {calButton && !p.canManage && <span className="ml-auto flex shrink-0 items-center">{calButton}</span>}
-        {p.canManage && (
-          <span className="ml-auto flex shrink-0 items-center gap-jm-1">
-            {calButton}
-            {p.onPriority && status !== 'archived' && (
-              <Select
-                label="Priority"
-                value={p.priority ?? 'medium'}
-                disabled={p.busy}
-                options={PRIORITY_OPTIONS}
-                onChange={(v) => p.onPriority?.(v as 'high' | 'medium' | 'low')}
-              />
-            )}
-            <Select label="Assignee" value={p.assignee ?? ''} disabled={p.busy} options={options} onChange={(v) => p.onAssign?.(v || null)} />
-            <Button variant="ghost" size="sm" disabled={p.busy} onClick={p.onArchive}>
-              Archive
-            </Button>
-          </span>
-        )}
       </div>
+      {confirming ? (
+        <div role="alertdialog" aria-label={`Delete ${p.title}?`} className="flex min-w-0 flex-wrap items-center gap-jm-2 text-jm-body-sm">
+          <span className="min-w-0 flex-1 text-jm-fg">Delete this task? It leaves every list and the digest. You can restore it from Recently deleted.</span>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={p.busy}
+            onClick={() => {
+              setConfirming(false)
+              p.onDelete?.()
+            }}
+          >
+            Delete
+          </Button>
+          <Button variant="ghost" size="sm" disabled={p.busy} onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        </div>
+      ) : (
+        (p.canStatus || p.canManage || p.canDelete || calButton) && (
+          <div className="flex min-w-0 flex-wrap items-center gap-jm-1" aria-label="Task actions">
+            {p.canStatus && status !== 'archived' && (
+              <Button variant="secondary" size="sm" disabled={p.busy} onClick={() => p.onStatus?.(done ? 'open' : 'done')}>
+                {done ? 'Reopen' : 'Complete'}
+              </Button>
+            )}
+            {p.canManage && status !== 'archived' && (
+              <Select label="Assign to" value={p.assignee ?? ''} disabled={p.busy} options={options} onChange={(v) => p.onAssign?.(v || null)} />
+            )}
+            {p.canManage && status !== 'archived' && (
+              <Button variant="ghost" size="sm" disabled={p.busy} onClick={p.onArchive}>
+                Archive
+              </Button>
+            )}
+            {p.canDelete && (
+              <Button variant="ghost" size="sm" disabled={p.busy} onClick={() => setConfirming(true)}>
+                Delete
+              </Button>
+            )}
+            <span className="ml-auto flex shrink-0 items-center gap-jm-1">
+              {p.canManage && p.onPriority && status !== 'archived' && (
+                <Select
+                  label="Priority"
+                  value={p.priority ?? 'medium'}
+                  disabled={p.busy}
+                  options={PRIORITY_OPTIONS}
+                  onChange={(v) => p.onPriority?.(v as 'high' | 'medium' | 'low')}
+                />
+              )}
+              {calButton}
+            </span>
+          </div>
+        )
+      )}
     </li>
   )
 }

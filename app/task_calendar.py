@@ -132,7 +132,8 @@ def person_for(task: Dict[str, Any]) -> Optional[str]:
 def _wanted(task: Dict[str, Any]) -> bool:
     from . import task_board  # noqa: PLC0415
     return (task_board.calendar() and bool(task.get("calendar_on")) and task.get("status") in UNFINISHED
-            and task.get("reviewed_at") is not None and person_for(task) is not None)
+            and task.get("reviewed_at") is not None and not task.get("deleted_at")
+            and person_for(task) is not None)
 
 
 def _connected(person: str) -> bool:

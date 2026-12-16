@@ -21,6 +21,9 @@ THREE DESIGN DECISIONS WORTH THE WORDS
   2. ARCHIVE IS A STATUS, NOT A COLUMN. The status vocabulary is closed and
      `archived` is one of its words, so there is exactly one place a task's
      state lives. NEVER HARD-DELETE — archive, same as leads and threads.
+     Delete is soft and IS a column (deleted_at), because it sits across every
+     status: a deleted task is on no list, in no count, digest or calendar
+     roll, get() treats it as missing, and restore() puts it back as it was.
 
   3. "OVERDUE" IS COMPUTED, NEVER STORED, AND COMPUTED IN THE TENANT'S DAY.
      A deadline is a calendar day where the tenant lives. SQLite's date('now')
@@ -206,8 +209,15 @@ def init() -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN calendar_event_id TEXT")
         if "calendar_day" not in cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN calendar_day TEXT")
+        # Soft delete (soft_delete / restore). NULL is a task that was never
+        # deleted, so adding the columns changes no existing row.
+        if "deleted_at" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN deleted_at TEXT")
+        if "deleted_by" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN deleted_by TEXT")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tasks_private ON tasks(private, source_owner)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_deleted ON tasks(deleted_at)")
         marked = _backfill_private(conn)
         conn.commit()
         if marked:
@@ -386,6 +396,8 @@ def _with_flags(d: Dict[str, Any], today: Optional[date] = None) -> Dict[str, An
         d["days_open"] = 0
     d["assignee_name"] = _display_name(d.get("assignee"))
     d["created_by_name"] = _display_name(d.get("created_by"))
+    if d.get("deleted_by"):
+        d["deleted_by_name"] = _display_name(d["deleted_by"])
     return d
 
 
@@ -663,6 +675,65 @@ def set_archived(task_id: str, archived: bool = True, by: Optional[str] = None) 
     return get(task_id)
 
 
+def soft_delete(task_id: str, by: str) -> Dict[str, Any]:
+    """Hide a task everywhere, recoverably. Returns the deleted row.
+
+    The calendar event comes off FIRST: the broker proves a task's event write
+    against the live row, and the morning job retries a removal that failed
+    here (calendar_due still sees a deleted row that holds an event).
+    """
+    current = get(task_id)
+    if current is None:
+        raise TaskNotFound(task_id)
+    if current.get("calendar_event_id"):
+        try:
+            from . import task_calendar
+            task_calendar.take_off(current)
+        except Exception:
+            _bump("task_calendar_drop_failed")
+    now = _now()
+    conn = _ensure()
+    conn.execute("UPDATE tasks SET deleted_at = ?, deleted_by = ?, updated_at = ? "
+                 "WHERE task_id = ? AND deleted_at IS NULL", (now, by, now, task_id))
+    conn.commit()
+    _bump("tasks_deleted")
+    log.info("tasks: %s deleted by %s", task_id, by)
+    return get(task_id, include_deleted=True)
+
+
+def restore(task_id: str, by: str) -> Dict[str, Any]:
+    """Undo soft_delete. The task comes back with the status it had; a task
+    switched onto the calendar is put back by the morning job."""
+    current = get(task_id, include_deleted=True)
+    if current is None:
+        raise TaskNotFound(task_id)
+    if not current.get("deleted_at"):
+        raise TaskError("That task is not deleted.")
+    conn = _ensure()
+    conn.execute("UPDATE tasks SET deleted_at = NULL, deleted_by = NULL, updated_at = ? WHERE task_id = ?",
+                 (_now(), task_id))
+    conn.commit()
+    _bump("tasks_restored")
+    log.info("tasks: %s restored by %s (deleted by %s at %s)", task_id, by,
+             current.get("deleted_by"), current.get("deleted_at"))
+    return get(task_id)
+
+
+def deleted_list(person: Optional[str], role: Optional[str], only_by: Optional[str] = None,
+                 limit: int = 100) -> List[Dict[str, Any]]:
+    """Recently deleted tasks this person may see, newest deletion first.
+    only_by narrows to the ones that person deleted."""
+    clause, args = _scope_sql(person, role, deleted=True)
+    sql = f"SELECT * FROM tasks WHERE {clause}"
+    if only_by:
+        sql += " AND deleted_by = ?"
+        args = [*args, only_by]
+    sql += " ORDER BY deleted_at DESC LIMIT ?"
+    today = _today()
+    rows = _ensure().execute(sql, [*args, int(limit)]).fetchall()
+    return [present(_row(r, today), person) for r in rows]
+
+
 def set_calendar(task_id: str, on: bool) -> Dict[str, Any]:
     """The task's calendar switch. The event itself is task_calendar's."""
     if get(task_id) is None:
@@ -688,7 +759,7 @@ def calendar_due() -> List[Dict[str, Any]]:
     """Tasks the morning job looks at: unfinished, reviewed and switched on, or
     holding an event they should no longer have."""
     rows = _ensure().execute(
-        "SELECT * FROM tasks WHERE (calendar_on = 1 AND status IN ('open','in_progress') AND " + _REVIEWED +
+        "SELECT * FROM tasks WHERE (calendar_on = 1 AND status IN ('open','in_progress') AND " + _on_list() +
         ") OR calendar_event_id IS NOT NULL ORDER BY created_at").fetchall()
     return [_row(r) for r in rows]
 
@@ -759,17 +830,20 @@ def claim_digest_reply(reply_message_id: str) -> bool:
 
 # ── reads ─────────────────────────────────────────────────────────────────────
 
-def get(task_id: str) -> Optional[Dict[str, Any]]:
-    r = _ensure().execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+def get(task_id: str, include_deleted: bool = False) -> Optional[Dict[str, Any]]:
+    """A deleted task is None unless asked for, so every write and every
+    caller that looks a task up by id treats it as gone."""
+    sql = "SELECT * FROM tasks WHERE task_id = ?" + ("" if include_deleted else f" AND {_NOT_DELETED}")
+    r = _ensure().execute(sql, (task_id,)).fetchone()
     return _row(r) if r else None
 
 
 def find_by_source_ref(source: str, source_ref: str) -> List[Dict[str, Any]]:
-    """Every task derived from this source record, ANY status.
+    """Every task derived from this source record, ANY status, deleted too.
 
     The sweep's "already converted" check. Any status on purpose: a thread
-    whose task was done or archived has still been converted, and converting
-    it again would hand the team the same work twice.
+    whose task was done, archived or deleted has still been converted, and
+    converting it again would hand the team the same work twice.
     """
     rows = _ensure().execute(
         "SELECT * FROM tasks WHERE source = ? AND source_ref = ? ORDER BY created_at ASC",
@@ -785,7 +859,8 @@ def find_open_by_title(title: str) -> List[Dict[str, Any]]:
         return []
     out = []
     for r in _ensure().execute(
-        "SELECT * FROM tasks WHERE status IN ('open','in_progress') ORDER BY created_at ASC"
+        f"SELECT * FROM tasks WHERE status IN ('open','in_progress') AND {_NOT_DELETED} "
+        "ORDER BY created_at ASC"
     ).fetchall():
         row = _row(r)
         if normalise_title(row["title"]) == key:
@@ -797,8 +872,10 @@ def created_since(ts: str, source: Optional[str] = None) -> List[Dict[str, Any]]
     """Tasks written since `ts` (an ISO UTC timestamp), oldest first.
 
     Deliberately NOT built on query(): this has to see a task that was created
-    AND archived inside the same window, because the question it answers is
-    "did anything get written just now", not "what is on the list".
+    AND archived (or deleted) inside the same window, because the question it
+    answers is "did anything get written just now", not "what is on the list".
+    The watchers' duplicate checks rely on that: a task someone just deleted
+    is not filed again from the same message.
     """
     sql = "SELECT * FROM tasks WHERE created_at >= ?"
     args: List[Any] = [ts]
@@ -815,7 +892,7 @@ def query(status: Union[None, str, Sequence[str]] = None,
     """The team list. Filters are SQL. Newest open work is first and finished
     work sinks, so a task added today sits above one from last month."""
     sql = ["SELECT * FROM tasks WHERE status " + ("= 'archived'" if archived else "!= 'archived'"),
-           f"AND {_REVIEWED}"]
+           f"AND {_on_list()}"]
     args: List[Any] = []
     if status:
         wanted = [status] if isinstance(status, str) else list(status)
@@ -883,22 +960,32 @@ def _private_sql() -> str:
     )
 
 
-def _scope_sql(person: Optional[str], role: Optional[str], unscoped: bool = False) -> Tuple[str, List[Any]]:
+def _scope_sql(person: Optional[str], role: Optional[str], unscoped: bool = False,
+               deleted: bool = False) -> Tuple[str, List[Any]]:
     """The WHERE fragment for one viewer. unscoped is the internal full table.
-    A task waiting for review (reviewed_at NULL) is on no list."""
+    A task waiting for review (reviewed_at NULL) or deleted is on no list;
+    deleted=True is the Recently deleted list instead."""
+    base = f"{_REVIEWED} AND deleted_at IS NOT NULL" if deleted else _on_list()
     if unscoped:
-        return _REVIEWED, []
+        return base, []
     shape = _private_sql()
     if not person or role == "operator":
-        return f"{_REVIEWED} AND NOT {shape}", []
+        return f"{base} AND NOT {shape}", []
     return (
-        f"{_REVIEWED} AND (NOT {shape} OR source_owner = ? OR assignee = ? "
+        f"{base} AND (NOT {shape} OR source_owner = ? OR assignee = ? "
         f"OR (created_by = ? AND created_by != 'jarvis'))",
         [person, person, person],
     )
 
 
 _REVIEWED = "reviewed_at IS NOT NULL"
+_NOT_DELETED = "deleted_at IS NULL"
+
+
+def _on_list() -> str:
+    """Reviewed and not deleted. Built per call, so a canary that swaps either
+    clause is the clause every list actually runs."""
+    return f"{_REVIEWED} AND {_NOT_DELETED}"
 
 
 def review_queue(person: Optional[str]) -> List[Dict[str, Any]]:
@@ -908,7 +995,7 @@ def review_queue(person: Optional[str]) -> List[Dict[str, Any]]:
         return []
     rows = _ensure().execute(
         "SELECT * FROM tasks WHERE reviewed_at IS NULL AND status IN ('open','in_progress') "
-        "AND source_owner = ? ORDER BY created_at ASC", (person,)).fetchall()
+        f"AND {_NOT_DELETED} AND source_owner = ? ORDER BY created_at ASC", (person,)).fetchall()
     return [present(_row(r), person) for r in rows]
 
 
@@ -1121,7 +1208,8 @@ def assignee_choices(person: Optional[str], role: Optional[str]) -> List[Dict[st
 
 
 def hidden_task_ids(task_ids: Iterable[str], person: Optional[str], role: Optional[str]) -> set:
-    """Task ids in this batch that this person must not see, including titles."""
+    """Task ids in this batch that this person must not see, including titles.
+    A deleted task's feed lines are hidden from everyone until it is restored."""
     ids = [str(t) for t in task_ids if t]
     if not ids:
         return set()
@@ -1131,7 +1219,7 @@ def hidden_task_ids(task_ids: Iterable[str], person: Optional[str], role: Option
     hidden = set()
     for r in rows:
         task = dict(r)
-        if not can_see(task, person, role):
+        if task.get("deleted_at") or not can_see(task, person, role):
             hidden.add(task["task_id"])
     return hidden
 

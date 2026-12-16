@@ -1,10 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Page from '../components/Page'
-import { ApiError, type Person, Unauthorized, archiveTask, assignTask, createTask, getTasks, patchTask, setTaskCalendar, setTaskStatus } from '../lib/api'
+import {
+  ApiError,
+  type Person,
+  Unauthorized,
+  archiveTask,
+  assignTask,
+  createTask,
+  deleteTask,
+  getDeletedTasks,
+  getTasks,
+  patchTask,
+  restoreTask,
+  setTaskCalendar,
+  setTaskStatus,
+} from '../lib/api'
 import { Button, EmptyState, ErrorState, Field, FilterChips, List, TaskRow, type TaskStatus } from '../jm'
-import { Select } from '../jm/shared/primitives'
-import { durationOpen } from '../lib/time'
-import type { Role, TasksResponse } from '../lib/types'
+import { Select, cx, truncate } from '../jm/shared/primitives'
+import { durationOpen, relativeTime } from '../lib/time'
+import type { Role, Task, TasksResponse } from '../lib/types'
 
 /**
  * Tasks — the shared list.
@@ -55,9 +69,14 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
   const [newPriority, setNewPriority] = useState('medium')
   const [newDeadline, setNewDeadline] = useState('')
 
+  const [showDeleted, setShowDeleted] = useState(false)
+  const [deleted, setDeleted] = useState<Task[] | null>(null)
+  const [justDeleted, setJustDeleted] = useState<{ id: string; title: string } | null>(null)
+
   const canWrite = data?.source === 'store' && personKey !== null
   const teamEdits = !!data?.board?.team_edits
   const canManage = canWrite && (teamEdits || role === 'owner' || role === 'admin')
+  const isAdmin = role === 'owner' || role === 'admin'
 
   const load = useCallback(async () => {
     try {
@@ -70,9 +89,22 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
     }
   }, [onUnauthorized])
 
+  const loadDeleted = useCallback(async () => {
+    try {
+      setDeleted((await getDeletedTasks()).tasks)
+    } catch (err) {
+      if (err instanceof Unauthorized) return onUnauthorized()
+      setError({ message: err instanceof ApiError ? err.message : 'Could not load recently deleted tasks.' })
+    }
+  }, [onUnauthorized])
+
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (showDeleted) void loadDeleted()
+  }, [showDeleted, loadDeleted])
 
   const mutate = useCallback(
     async (fn: () => Promise<unknown>) => {
@@ -81,6 +113,7 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
         await fn()
         setError(null)
         await load()
+        if (showDeleted) await loadDeleted()
       } catch (err) {
         if (err instanceof Unauthorized) onUnauthorized()
         // THE SERVER'S SENTENCE, NOT OURS: it knows which rule refused this.
@@ -89,7 +122,7 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
         setBusy(false)
       }
     },
-    [load, onUnauthorized],
+    [load, loadDeleted, showDeleted, onUnauthorized],
   )
 
   const assignees = useMemo(() => {
@@ -126,12 +159,66 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
       subtitle={subtitle}
       actions={
         canWrite && (
-          <Button variant="primary" size="sm" icon="plus" disabled={busy} onClick={() => setComposing(true)}>
-            New task
-          </Button>
+          <span className="flex items-center gap-jm-2">
+            <Button variant="ghost" size="sm" aria-pressed={showDeleted} onClick={() => setShowDeleted((v) => !v)}>
+              {showDeleted ? 'Back to tasks' : 'Recently deleted'}
+            </Button>
+            <Button variant="primary" size="sm" icon="plus" disabled={busy} onClick={() => setComposing(true)}>
+              New task
+            </Button>
+          </span>
         )
       }
     >
+      {justDeleted && (
+        <div role="status" className="flex min-w-0 items-center gap-jm-2 rounded-jm-lg border border-jm-border bg-jm-panel px-jm-4 py-jm-2 text-jm-body-sm">
+          <span className={cx('min-w-0 flex-1 text-jm-fg', truncate)}>Deleted “{justDeleted.title}”.</span>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              const id = justDeleted.id
+              setJustDeleted(null)
+              void mutate(() => restoreTask(id))
+            }}
+          >
+            Restore
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => setJustDeleted(null)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {showDeleted && (
+        <section aria-label="Recently deleted" className="grid gap-jm-2">
+          <p className="m-0 text-jm-body-sm text-jm-fg-secondary">
+            {isAdmin ? 'Tasks anyone on the team deleted.' : 'Tasks you deleted.'} Restoring puts a task back where it was.
+          </p>
+          {deleted === null ? (
+            <p className="m-0 py-jm-4 text-center text-jm-body-sm text-jm-fg-secondary">Loading…</p>
+          ) : deleted.length === 0 ? (
+            <EmptyState icon="tasks">Nothing deleted.</EmptyState>
+          ) : (
+            <List>
+              {deleted.map((t) => (
+                <li key={t.task_id} className="flex min-w-0 items-center gap-jm-2 border-b border-jm-border py-jm-3 last:border-b-0">
+                  <span className="grid min-w-0 flex-1">
+                    <span className={cx('text-jm-body-sm text-jm-fg', truncate)}>{t.title}</span>
+                    <span className="text-jm-caption text-jm-fg-secondary">
+                      Deleted by {t.deleted_by_name || t.deleted_by || 'someone'}
+                      {t.deleted_at ? ` · ${relativeTime(t.deleted_at)}` : ''}
+                    </span>
+                  </span>
+                  <Button variant="secondary" size="sm" disabled={busy} onClick={() => void mutate(() => restoreTask(t.task_id))}>
+                    Restore
+                  </Button>
+                </li>
+              ))}
+            </List>
+          )}
+        </section>
+      )}
       {composing && (
         <form
           onSubmit={(e) => {
@@ -191,7 +278,7 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
         />
       )}
 
-      {data?.source === 'store' && (
+      {data?.source === 'store' && !showDeleted && (
         <div className="grid gap-jm-2">
           <FilterChips
             label="Show"
@@ -216,7 +303,7 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
         </div>
       )}
 
-      {data === null && !error ? (
+      {showDeleted ? null : data === null && !error ? (
         <p className="m-0 py-jm-8 text-center text-jm-body-sm text-jm-fg-secondary">Loading…</p>
       ) : data && data.source !== 'store' ? (
         <EmptyState icon="tasks">{data.notice ?? 'Tasks for this tenant live in the assistant’s own list.'}</EmptyState>
@@ -257,6 +344,13 @@ export default function Tasks({ role, personKey, people, onUnauthorized }: Props
               assignee={t.assignee}
               onAssign={(a) => void mutate(() => assignTask(t.task_id, a))}
               onArchive={() => void mutate(() => archiveTask(t.task_id))}
+              canDelete={!!canWrite && (isAdmin || t.created_by === personKey)}
+              onDelete={() =>
+                void mutate(async () => {
+                  await deleteTask(t.task_id)
+                  setJustDeleted({ id: t.task_id, title: t.title })
+                })
+              }
               busy={busy}
             />
           ))}

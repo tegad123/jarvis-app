@@ -125,7 +125,7 @@ try {
       ck('tapping a status chip moves the task on', before !== after, `${before} -> ${after}`)
 
       ck('the owner gets the management controls',
-        (await page.getByLabel('Assignee').count()) > 0 &&
+        (await page.getByLabel('Assign to').count()) > 0 &&
         (await page.getByRole('button', { name: 'Archive' }).count()) > 0)
 
       // SCOPED TO OUR OWN ROW. .first() archives whatever sorts to the top —
@@ -153,7 +153,7 @@ try {
     await openTasks(page)
     const rows = await page.locator('li').count()
     ck('a member sees the whole team list', rows > 0, `${rows} rows`)
-    ck('a member gets no assign control', (await page.getByLabel('Assignee').count()) === 0)
+    ck('a member gets no assign control', (await page.getByLabel('Assign to').count()) === 0)
     ck('a member gets no archive control',
       (await page.getByRole('button', { name: 'Archive' }).count()) === 0)
     await page.screenshot({ path: `${SHOTS}tasks-member-1280.png`, fullPage: true })
