@@ -1104,27 +1104,47 @@ def post_thread_member(
 
     An operator cannot do this: adding a member is a change to who can read the
     customer's conversations, and break-glass exists to look, not to grant.
+    Any admin may add, not only the channel's creator: admins are the ones who
+    open channels, so an admin who did not open this one still runs it.
+    Someone already in the channel is a 409, decided by the insert itself, so
+    two adds racing each other cannot both report success.
     """
-    auth.require_admin(sess)
+    _require_member_admin(sess, "add")
     _reach_thread(thread_id, sess)
     if body.person_key not in accounts_mod.known_people():
         raise HTTPException(status_code=422, detail="No such person.")
     try:
-        return {"ok": True, **threads_mod.add_member(
-            thread_id, body.person_key, added_by=auth.person_of(sess))}
+        out = threads_mod.add_member(thread_id, body.person_key, added_by=auth.person_of(sess))
     except threads_mod.ThreadProtected as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except threads_mod.ThreadNotFound:
         raise HTTPException(status_code=404, detail="No such conversation.")
+    if not out["added"]:
+        threads_mod.bump_counter("channel_member_duplicate")
+        raise HTTPException(status_code=409, detail="They are already in this channel.")
+    threads_mod.bump_counter("channel_member_added")
+    return {"ok": True, **out}
 
 
 @app.delete("/api/threads/{thread_id}/members/{person_key}")
 def delete_thread_member(
     thread_id: str, person_key: str, sess: dict = Depends(auth.current_session)
 ):
-    auth.require_admin(sess)
+    _require_member_admin(sess, "remove")
     _reach_thread(thread_id, sess)
-    return {"ok": True, **threads_mod.remove_member(thread_id, person_key)}
+    out = threads_mod.remove_member(thread_id, person_key)
+    if not out["removed"]:
+        raise HTTPException(status_code=404, detail="They are not in this channel.")
+    threads_mod.bump_counter("channel_member_removed")
+    return {"ok": True, **out}
+
+
+def _require_member_admin(sess: dict, what: str) -> None:
+    try:
+        auth.require_admin(sess)
+    except HTTPException:
+        threads_mod.bump_counter(f"channel_member_{what}_refused")
+        raise
 
 
 class DecisionRequest(BaseModel):
