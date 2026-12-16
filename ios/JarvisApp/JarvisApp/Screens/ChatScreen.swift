@@ -58,6 +58,8 @@ struct ChatScreen: View {
     @State private var emails: [String] = []
     @State private var members: [ThreadMember]?
     @State private var membersOpen = false
+    /// Opened from the header's Add members: the picker is showing straight away.
+    @State private var membersAdding = false
     @State private var membersBusy = false
     @State private var membersError: String?
     /// A message held back until the person allows Ask.
@@ -223,8 +225,6 @@ struct ChatScreen: View {
                 canManage: canManageMembers,
                 busy: membersBusy,
                 error: membersError,
-                startAdding: startAdding,
-                onDone: startAdding ? { closeMembers(); onAddingDone() } : nil,
                 onAdd: { key in
                     Task {
                         await changeMembers("Could not add them.") {
@@ -239,7 +239,10 @@ struct ChatScreen: View {
                         }
                     }
                 },
-                onClose: closeMembers)
+                onClose: closeMembers,
+                startAdding: startAdding || membersAdding,
+                onDone: startAdding ? { closeMembers(); onAddingDone() } : nil,
+                showAdded: !startAdding)
         }
         .jmSheet(isPresented: consentDraft != nil, onClose: { consentDraft = nil }) {
             ConsentSheet(
@@ -290,7 +293,15 @@ struct ChatScreen: View {
             onLeading: { menu?() }
         ) {
             if channel {
-                CFIconButton(name: .members, label: "Members of \(thread.name)") { membersOpen = true }
+                HStack(spacing: 0) {
+                    if canManageMembers {
+                        CFIconButton(name: .plus, label: "Add members") {
+                            membersAdding = true
+                            membersOpen = true
+                        }
+                    }
+                    CFIconButton(name: .members, label: "Members of \(thread.name)") { membersOpen = true }
+                }
             } else {
                 CFIconButton(name: .compose, label: "New chat", action: onNewChat)
             }
@@ -648,6 +659,7 @@ struct ChatScreen: View {
 
     private func closeMembers() {
         membersOpen = false
+        membersAdding = false
         membersError = nil
     }
 
@@ -660,6 +672,9 @@ struct ChatScreen: View {
             onThreadsChanged()
         } catch {
             membersError = model.words(for: error, fallback: failure)
+            // Someone else may have changed the channel first (a 409 or 404):
+            // show who is in it now, not what this screen last knew.
+            if let now = try? await model.client.threadMembers(id: thread.threadId) { members = now }
         }
     }
 
@@ -1579,6 +1594,8 @@ struct MembersSheet: View {
     var startAdding = false
     /// Right after creating a channel: a Done button that closes the step.
     var onDone: (() -> Void)?
+    /// The add list shows everyone, with people already in the channel marked Added.
+    var showAdded = false
 
     @State private var adding = false
 
@@ -1589,6 +1606,8 @@ struct MembersSheet: View {
     private var candidates: [PersonChoice] {
         people.filter { !members.contains($0.personKey) }
     }
+
+    private var choices: [PersonChoice] { showAdded ? people : candidates }
 
     var body: some View {
         JMSheet(title: "Members", subtitle: channelName, onClose: onClose) {
@@ -1616,6 +1635,12 @@ struct MembersSheet: View {
                 }
             }
 
+            if canManage && showAdded && candidates.isEmpty {
+                Text("Everyone on the team is already in this channel.")
+                    .jmText(.bodySm)
+                    .foregroundStyle(Color.jmFgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if canManage && !candidates.isEmpty {
                 if !adding {
                     JMButton("Add someone", kind: .primary, wide: true, tall: true) { adding = true }
@@ -1626,7 +1651,8 @@ struct MembersSheet: View {
                             .foregroundStyle(Color.jmFgSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                         VStack(spacing: JM.Space.s1) {
-                            ForEach(candidates) { person in
+                            ForEach(choices) { person in
+                                let added = members.contains(person.personKey)
                                 Button {
                                     onAdd(person.personKey)
                                 } label: {
@@ -1639,7 +1665,15 @@ struct MembersSheet: View {
                                             }
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        Icon(.plus, size: 18).foregroundStyle(Color.jmFgSecondary)
+                                        if added {
+                                            HStack(spacing: JM.Space.s1) {
+                                                Icon(.check, size: 16)
+                                                Text("Added").jmText(.caption)
+                                            }
+                                            .foregroundStyle(Color.jmFgSecondary)
+                                        } else {
+                                            Icon(.plus, size: 18).foregroundStyle(Color.jmFgSecondary)
+                                        }
                                     }
                                     .padding(.horizontal, JM.Space.s3)
                                     .padding(.vertical, JM.Space.s2)
@@ -1650,9 +1684,9 @@ struct MembersSheet: View {
                                     .contentShape(RoundedRectangle(cornerRadius: JM.Radius.md, style: .continuous))
                                 }
                                 .buttonStyle(JMPlainStyle())
-                                .disabled(busy)
-                                .opacity(busy ? JM.disabledOpacity : 1)
-                                .accessibilityLabel("Add \(person.name) to the channel")
+                                .disabled(busy || added)
+                                .opacity(busy || added ? JM.disabledOpacity : 1)
+                                .accessibilityLabel(added ? "\(person.name), already in the channel" : "Add \(person.name) to the channel")
                             }
                         }
                     }
