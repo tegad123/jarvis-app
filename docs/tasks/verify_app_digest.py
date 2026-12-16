@@ -34,7 +34,10 @@ Proves:
   so another person's texts task stays out; a member's stays their own; both
   formats group by assignee (recipient first, unassigned last), number every
   listed task 1..N across the blocks in the positions' order, and the full
-  format lists every task (no cap);
+  format lists every task it is given; past due by more than 90 days is
+  hidden from the team-wide digest (90 exactly is kept), counted in the
+  header, subject and per-person counts, with 1..N still contiguous; a
+  member's own digest is not filtered;
 - the provisioner's digest block: off by default, in_app maps to app.digest,
   format full|short, bad values refused.
 
@@ -45,6 +48,7 @@ check must FAIL.
 check must FAIL.
 --canary-member-only: send() treats the owner as a member again; the
 grouped-send check must FAIL.
+--canary-no-hide: nothing is hidden; the hidden checks must FAIL.
 
 No network, no tenant, never :8700/:8710.
 """
@@ -403,6 +407,12 @@ print(json.dumps([r['status'], r['last_error']]))
 
     print("team-wide: the owner's digest, one block per person")
     loose = tasks_store.create("Water the staging plants", "jarvis", priority="medium")
+    ago = lambda n: (today - timedelta(days=n)).isoformat()
+    old = {"d120": tasks_store.create("Ancient: renew the 2025 listing", "jarvis", assignee="dana", deadline=ago(120)),
+           "d91": tasks_store.create("Ancient: chase the June invoice", "jarvis", assignee="dana", deadline=ago(91)),
+           "d90": tasks_store.create("Edge: return the lockbox key", "jarvis", assignee="dana", deadline=ago(90)),
+           "o200": tasks_store.create("Ancient: Omar's spring open house", "jarvis", assignee="omar",
+                                      deadline=ago(200), priority="high")}
     team = dg.tasks_for("dana", "owner")
     ids = {t["task_id"] for t in team}
     ck("the owner's list is the team's: Omar's work and an unassigned task are in it",
@@ -456,6 +466,32 @@ print(json.dumps([r['status'], r['last_error']]))
     # Dana is at the three-a-day limit; Omar has had two today. As an admin
     # his digest is the team's, his own block first.
     accounts.add("omar", "admin")
+    print("team-wide: past due by more than 90 days is hidden, and counted")
+    if "--canary-no-hide" in sys.argv:
+        dg.split_long_overdue = lambda rows, today: (list(rows), [])
+    kept, hidden = dg.split_long_overdue(team, today)
+    hid = {t["task_id"] for t in hidden}
+    ck("hidden: 120, 91 and 200 days past due; kept: exactly 90 days past due",
+       hid == {old["d120"]["task_id"], old["d91"]["task_id"], old["o200"]["task_id"]}
+       and old["d90"]["task_id"] in {t["task_id"] for t in kept}, sorted(hid))
+    for fmt in ("full", "short"):
+        b = (dg.build(kept, "3PM", now_utc, me="dana", grouped=True, hidden=hidden) if fmt == "full"
+             else dg.build_short(kept, "3PM", now_utc, dg.last_sent(OMAR), me="dana", grouped=True, hidden=hidden))
+        lines = b["plain"].splitlines()
+        nums = [int(line.split("#")[1].split()[0]) for line in lines if line.startswith("  #")]
+        ck(f"{fmt}: the header says how many are hidden", f"+{len(hidden)} older than 90 days hidden" in lines[1]
+           and len(hidden) == 3, lines[1])
+        ck(f"{fmt}: no hidden task is in the email", not any(t["title"] in b["plain"] for t in hidden))
+        ck(f"{fmt}: numbering stays 1..N over the listed tasks, matching the positions",
+           nums == list(range(1, len(nums) + 1)) == [p for p, _ in b["positions"]] and b["counts"]["listed"] == len(nums))
+        ck(f"{fmt}: subject and counts still count the hidden ones",
+           b["counts"]["hidden"] == 3 and b["counts"]["total"] == len(team)
+           and b["subject"].startswith(f"[JARVIS] {len(team)} Open Tasks"), [b["subject"], b["counts"]])
+        hp = {name: v["hidden"] for name, v in b["people"].items() if v["hidden"]}
+        ck(f"{fmt}: hidden counted per person (Dana 2, Omar 1)", sorted(hp.values()) == [1, 2]
+           and sum(v["open"] + v["hidden"] for v in b["people"].values()) == len(team), b["people"])
+    ck("a member's own digest is not filtered: Omar's 200-day task stays in it",
+       old["o200"]["task_id"] in {t["task_id"] for t in dg.tasks_for("omar", "member")})
     n0 = len(sends())
     setting({"enabled": True, "format": "short", "to": OMAR})
     out = dg.send("3PM", now_utc)
@@ -467,6 +503,10 @@ print(json.dumps([r['status'], r['last_error']]))
        out.get("result") == "sent" and len(sent_heads) >= 2 and "OMAR" in sent_heads[0].upper()
        and "Call the title company" in sent_body and "Meet with Tony" not in sent_body,
        [out.get("result"), sent_heads])
+    ck("send(): it hides the three and says so; the 90-day one is listed",
+       "+3 older than 90 days hidden" in sent_body and "Ancient:" not in sent_body
+       and "Edge: return the lockbox key" in sent_body and out.get("counts", {}).get("hidden") == 3,
+       [sent_body.splitlines()[1:2], out.get("counts")])
     accounts.add("omar", "member")
     if out.get("result") != "sent":
         print("   (send refused:", out, ")")
