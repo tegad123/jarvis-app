@@ -1,112 +1,132 @@
-# Privacy policy: Yamin and Jarvis for Teams
+# Privacy policy
 
-Last updated: 28 November 2026
+Last updated: 15 December 2026
 
-This policy describes how Yamin, the service operated at yamin.io, handles information, including information received from Google APIs. It is written for tenants, their staff, and Google API verification reviewers.
+This policy describes how Yamin handles information, including information received from Google APIs. Yamin is operated by 34 DEV, LLC. The service is the iPhone app and the web app at yamin.io.
 
 Contact: support@yamin.io
 
-[Product description](index.md) · [Terms of service](terms.md)
-
 ## What this policy covers
 
-Yamin is an AI admin assistant for a real estate team. A tenant connects their own Google account so the app can watch that team's Gmail and calendar, keep a shared task list, track leads, and send mail the tenant has allowed.
+Yamin is an AI team assistant for a real-estate team. People on the team sign in and, if they choose, connect their own Google account. An owner or admin can also connect the team's jarvis@ mailbox. Yamin uses those connections to answer questions, open tasks, add calendar events, send mail a person has approved, send a daily digest, and, when the team turns it on, sync a lead spreadsheet.
 
-The team's staff use it through an app called Jarvis: a web app at the team's own address, and Jarvis for Teams, the iPhone app published on the App Store by 34 DEV, LLC. Both show the same team's records from the same server. [The Jarvis app](#the-jarvis-app-web-and-iphone) below says what they handle.
-
-This policy covers that service, the Jarvis app, and the public pages on yamin.io. It does not cover Google's own handling of Gmail, Calendar, Sheets, or Drive, or Apple's handling of an Apple Account. Their policies apply to those products directly.
+The same team's records are shown in the iPhone app and on the web. This policy covers both, and the public pages on yamin.io. It does not cover Google's own handling of Gmail, Calendar, Sheets, or Drive, or Apple's handling of an Apple Account.
 
 ## Google user data we access
 
-The tenant grants access by signing in with Google and accepting the OAuth consent screen. Yamin requests only the scopes below. Each scope is tied to a function described on the [product page](index.md).
+A person grants access on Google's consent screen. Yamin requests only the scopes below. Sign-in and mailbox access are separate requests.
+
+### Sign-in: OpenID (`openid`, `email`, `profile`)
+
+**Data accessed.** The Google account's email address, whether Google has verified it, and the basic profile name.
+
+**Used for.** Matching that address to a person who is already on the team. Sign-in does not grant mailbox, calendar, or file access. Nobody joins a team by signing in.
 
 ### Gmail: read and modify (`gmail.modify`)
 
 Full scope: `https://www.googleapis.com/auth/gmail.modify`
 
-**Data accessed.** Message and thread content, headers such as From, To, Cc, Subject, Date, and Message-ID, labels, and mailbox metadata in the connected Gmail account.
+**Data accessed.** Message and thread content, headers (From, To, Cc, Subject, Date, Message-ID), labels, and mailbox metadata in the connected Gmail account. This includes marking a message read.
 
 **Used for.**
 
-- Detecting important mail that has gone unanswered past the tenant's wait window, so the app can open a tracked task with a deadline.
-- Reading ShowingSmart showing requests so a property-info reply can be composed and a calendar event prepared.
-- Reading forwarded calendar invites so they can be parsed and placed on the calendar.
-- Reading meeting transcripts that arrive by email so action items can become assigned tasks.
-- Applying labels or otherwise marking a message the app has already handled, so the same item is not opened as a new task again.
+- Answering a question in Ask Yamin when the person asks about their own mail.
+- Watching the team's jarvis@ inbox and opening a task from mail that arrives there.
+- Marking a message the app has already handled, so the same item is not opened as a new task again.
 
 ### Gmail: send (`gmail.send`)
 
 Full scope: `https://www.googleapis.com/auth/gmail.send`
 
-**Data accessed.** The app can send email from the connected Gmail account. It reads enough addressing and subject information to send those messages.
+**Data accessed.** The app can send email from the connected Gmail account. It uses the addressing and subject needed to send that message.
 
 **Used for.**
 
-- Sending the daily task digest to the tenant's staff.
-- Sending quiet-lead nudges to the tenant's staff.
-- Sending a ShowingSmart property-info reply to the requesting agent, using property information the tenant prepared and approved in advance.
-
-Showing-request replies use tenant-pre-approved content and send automatically on a matching request. Other client-facing mail is not sent until a staff member approves the draft. Sends and approval decisions are recorded.
+- Sending email that Yamin drafted, only after a person on the team approves that draft. The approval and the send are recorded.
+- Sending the daily digest of open tasks to the team.
 
 ### Calendar events (`calendar.events`)
 
 Full scope: `https://www.googleapis.com/auth/calendar.events`
 
-**Data accessed.** Event titles, times, locations, descriptions, attendee lists, and related event metadata on calendars the connected account can write.
+**Data accessed.** Event titles, times, locations, descriptions, attendees, and related event fields on calendars the connected account can read or write.
 
 **Used for.**
 
-- Creating a calendar event for a ShowingSmart showing request.
-- Placing a forwarded invite on the team's calendar.
+- Answering a question in Ask Yamin when the person asks about their calendar.
+- Adding an event when a task or a message is for a specific time.
 
-### Google Sheets (`spreadsheets`)
+### Google Sheets (`spreadsheets`) — only when lead-sheet sync is on
 
 Full scope: `https://www.googleapis.com/auth/spreadsheets`
 
-**Data accessed.** Cell values and sheet structure in Google Sheets the tenant connects for lead tracking, including names, contact details, status, last-touch dates, and other columns in that sheet.
+This scope is not requested for sign-in, for a person's own Gmail and Calendar connection, or for an owner connect while lead-sheet sync is off. It is requested when the team turns lead-sheet sync on (a lead sheet is configured for import, or sheet export is enabled).
 
-**Used for.** Lead tracking and quiet-lead nudges, so the app can see which leads have gone quiet and write status updates the tenant keeps in that sheet.
+**Data accessed.** Cell values and sheet structure in the Google Sheet the team connects for leads, including names, contact details, status, and follow-up dates in that sheet.
 
-### Drive file access (`drive.file`)
+**Used for.** Reading leads into the app and writing the columns the app keeps (name, status, temperature, follow-up, next date, email, phone) back to that sheet.
+
+### Drive file access (`drive.file`) — only when lead-sheet sync is on
 
 Full scope: `https://www.googleapis.com/auth/drive.file`
 
-**Data accessed.** Only Google Drive files the tenant creates with Yamin or opens with Yamin. This is not access to the tenant's entire Drive.
+Requested together with the Sheets scope, and only then.
 
-**Used for.** Opening and updating the lead spreadsheet the tenant connects. That file lives on Google Drive. This scope is how the app reaches that file without a full Drive grant.
+**Data accessed.** Only Google Drive files the team creates with Yamin or opens with Yamin. This is not access to the team's entire Drive.
 
-## The Jarvis app (web and iPhone)
+**Used for.** Opening and updating the lead spreadsheet. That file lives on Google Drive. This scope is how the app reaches that file without a full Drive grant.
 
-A person uses Jarvis only as a member of a team that already has the service. The app has no public sign-up. What it handles is stored on that team's server, apart from the few items listed under "On the iPhone".
+## Limited Use
+
+Yamin's use and transfer to any other app of information received from Google APIs will adhere to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
+
+Google user data is not used to develop, improve, or train generalized AI or machine-learning models, by 34 DEV, LLC or by Anthropic.
+
+Humans do not read Google user data, except:
+
+- with the user's affirmative consent, for specific messages
+- to investigate a security incident or abuse
+- to comply with the law
+- for internal operations, and then only on aggregated, anonymized data
+
+We do not sell Google user data. We do not use it for advertising, and we do not use it to build advertising profiles. We do not share it with another tenant.
+
+## How an answer is written
+
+Ask Yamin and the background jobs (the inbox watcher, task drafting, lead follow-up) use Claude, a language model from Anthropic. The team's server sends Anthropic the parts of the conversation and of the team's records needed to answer, which can include text from Gmail or Calendar when that is what the request is about. The iPhone app asks before the first message is sent to the model. That choice can be changed in Settings.
+
+Anthropic acts as a processor for that request. The Google user data in the request is not used to train generalized models, by us or by Anthropic.
+
+## The app (web and iPhone)
+
+A person uses Yamin only as a member of a team that already has the service. There is no public sign-up.
 
 ### Signing in
 
-- **Google.** The app asks Google for the person's identity only (OpenID: email address and basic profile). The email is matched to a team member. This sign-in grants no mailbox, calendar, or file access; those are the separate scopes described above, which an owner or admin connects.
-- **Sign in with Apple** (iPhone). The app asks Apple for the email address only, not the name. The server receives Apple's identifier for the person and, if the person shares it, their email. A verified email that matches exactly one team member signs that member in and links the Apple Account to them. An address hidden by Apple's private relay is not matched; that person links their Apple Account from Settings after signing in with Google. The server keeps Apple's identifier, the email Apple gave, and, where the server has a Sign in with Apple key, an encrypted token from Apple that is used only to tell Apple when the link ends.
+- **Continue with Google.** Identity only, as described above.
+- **Continue with Apple** (iPhone). The app asks Apple for the email address only, not the name. The server receives Apple's identifier and, if the person shares it, their email. A verified email that matches exactly one team member signs that member in and links the Apple Account. An address hidden by Apple's private relay is not matched; that person links their Apple Account from Settings after signing in with Google. Where the server has a Sign in with Apple key, it keeps an encrypted token from Apple used only to tell Apple when the link ends.
 
-Before a person turns off their sign-in or an owner deletes a team, the app asks them to sign in again, with Google or with Apple, to confirm it is them. That sign-in asks for the same identity information and nothing more. The server keeps a hash of the confirmation, which works once and for five minutes.
+Before a person deletes their account, or an owner deletes a team, the app asks them to sign in again, with Google or with Apple. That confirmation asks for the same identity information and nothing more. The server keeps a hash of the confirmation. It works once and expires after 5 minutes (`PROOF_SECONDS` is 300). The ticket that starts the confirmation expires after 2 minutes.
 
-For each signed-in phone the server keeps the device's name, platform, when it was last used, and a hash of its refresh token.
+For each signed-in phone the server keeps the device's name, platform, when it was last used, and a hash of its refresh token, not the token itself. The phone's access token lasts 1 hour. A phone unused for 60 days has to sign in again.
 
-### What people put into Jarvis
+The web session cookie lasts 12 hours.
 
-- **Conversations.** Messages a person writes to Jarvis and in team channels, and the replies. Channel messages are visible to that channel's members.
-- **Photos and files** a person chooses to attach. The app reads only the items the person picks. Images attached to a message to Jarvis are sent to the language model with that message. Documents are stored and can be downloaded, and are not sent to the model.
-- **Leads.** The names, phone numbers, email addresses, status, follow-up dates, and notes that the team enters or imports about its own clients and prospects.
-- **Tasks, approvals, and activity.** The team's task list, the decisions people make on drafts that wait for approval, and a record of what Jarvis did.
-- **Voice notes** (web app). Audio is transcribed on the team's server and deleted as soon as it is transcribed. It is not sent to an outside transcription service. The iPhone app does not record audio.
+### What people put into Yamin
 
-### Language model
-
-Jarvis writes its replies with Claude, a language model from Anthropic. A message sent to Jarvis goes to the team's server, which sends it to Anthropic together with the parts of the conversation and of the team's records needed to answer it. The iPhone app asks before the first message is sent and the answer can be changed in Settings. Background jobs the team has switched on (unanswered mail, showing requests, transcripts, lead follow-ups, new texts) use the same model in the same way.
+- **Conversations.** Messages a person writes to Yamin and in team channels, and the replies. Channel messages are visible to that channel's members.
+- **Photos and files** a person chooses to attach. The app reads only the items the person picks. Images attached to a message to Yamin are sent to the language model with that message. Documents are stored and can be downloaded, and are not sent to the model.
+- **Leads.** Names, phone numbers, email addresses, status, follow-up dates, and notes the team enters or imports.
+- **Tasks and approvals.** The team's task list (including high, medium, and low priority), the decisions people make on drafts, and a record of what Yamin did.
+- **Voice notes** (web app). Audio is transcribed on the team's server and deleted before the response is returned, whether transcription succeeds or fails. It is not sent to an outside transcription service. The iPhone app does not record audio.
 
 ### iMessage (optional)
 
-A person can install a small Mac app from Settings and pair it with a one-time code. It reads the Messages database on that Mac and sends recent messages to the team's server. It only reads; nothing sends a text. Those messages are stored encrypted, kept for 30 days, and used by Jarvis for that person only: to answer that person's questions, and, where the team has it switched on, to turn a commitment in a new text into a task or a calendar entry that waits for approval, which sends that text and the recent messages around it to the language model. Other team members and our support staff cannot read them. Disconnecting the Mac in Settings revokes its access and deletes that person's synced messages.
+A person can install a small Mac app from Settings and pair it with a one-time code. The code expires after 10 minutes. The Mac app reads the Messages database on that Mac and sends recent messages to the team's server. It only reads; nothing sends a text. The message text is encrypted at rest with the same key as the Google tokens, kept for 30 days, and then deleted. It is used for that person only: to answer that person's questions, and, where the team has it switched on, to turn a commitment in a new text into a task or a calendar entry that waits for approval. Other team members cannot read those messages. Disconnecting the Mac in Settings revokes its access and deletes that person's synced messages.
 
 ### Website logins (optional)
 
-A person can save a username and password for a website they want Jarvis to use on their behalf. They are stored encrypted on the team's server and typed into that site by the server's own browser. They are not given to the language model and are not shown again in the app.
+A person can save a username and password for a website they want Yamin to use on their behalf. The password is encrypted on the team's server and typed into that site by the server's own browser. It is not given to the language model and is not shown again in the app.
 
 ### On the iPhone
 
@@ -116,55 +136,69 @@ The iPhone app does not track people across apps or websites, shows no advertisi
 
 ## Other information we handle
 
-The tenant also has application records that are not Google API payloads: the shared task list, deadlines, digest membership, approval decisions, and configuration. Configuration includes the wait window, connected inbox, digest recipients, and which sheet to use. Those records are stored per tenant.
+The tenant also has application records that are not Google API payloads: the task list, approval decisions, lead records, and configuration such as whether lead-sheet sync is on. Those records are stored per tenant.
 
-During onboarding, which lasts about two weeks, and later for support, our staff work with the tenant on that configuration. Staff use tenant information only to provide the service.
+The public yamin.io pages do not require a Google sign-in. Ordinary web-server logs on those pages may include IP address, user agent, and the time of the request.
 
-The public yamin.io pages do not require a Google sign-in. Ordinary web-server logs on those pages may include IP address, user agent, and time of request.
-
-## How Google user data is used and not used
-
-Google user data is processed per tenant to provide the functions above. The app may send relevant message, transcript, or sheet text to a language-model provider (Anthropic) acting as a processor, solely so the app can classify mail, compose drafts for approval, extract event details, turn transcripts into tasks, and answer a staff member's question in Jarvis.
-
-We do not sell Google user data. We do not share it with other tenants. We do not use it for advertising. We do not use it to build marketing profiles.
-
-The app's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.
+Model usage is stored as counts: the day, the model name, the purpose, token counts, and a cost. The text of the prompt is not stored in that table.
 
 ## Sharing
 
 We share Google user data, and the other information described in this policy, only as follows.
 
-- **Processors.** Hosting, email delivery through Gmail as the tenant connected it, and the language-model provider mentioned above (Anthropic), each acting on our instructions to run Yamin for that tenant.
-- **Google and Apple, for sign-in.** Signing in with Google or Apple is handled by that company. We send Apple a request to revoke its token when a Sign in with Apple link ends.
-- **The tenant's own staff.** People on the tenant can see tasks, digests, approvals, and other records for their team.
-- **Legal demand.** If we are required by law to disclose information, we will disclose only what that demand covers.
+- **Processors.** The hosting that runs the team's server, email delivery through the Gmail account the team connected, and Anthropic, each acting on our instructions to run Yamin for that tenant.
+- **Google and Apple, for sign-in.** Signing in is handled by that company. We send Apple a request to revoke its token when a Sign in with Apple link ends.
+- **The team's own staff.** People on the tenant can see tasks, leads, digests, approvals, and other records for their team. A person's synced texts are not visible to the rest of the team.
+- **The law.** If we are required by law to disclose information, we disclose only what that demand covers.
 
 We do not sell information. We do not share it for advertising.
 
 ## Retention and deletion
 
-Gmail messages, calendar events, Sheets rows, and Drive files remain in the tenant's Google accounts. Yamin does not become the system of record for that data.
+Gmail messages, calendar events, Sheets rows, and Drive files remain in the Google account. Yamin does not become the system of record for that data. Deleting data in Yamin does not empty the Google account.
 
-Tasks opened from unanswered mail, digest history, approval decisions, and lead-nudge state are kept in that tenant's isolated store while the tenant uses the service.
+**Google tokens.** The refresh token and access token, for the team's mailbox and for each person's own Google connection, are encrypted at rest before they are written. Encryption is Fernet (AES-128 in CBC mode with HMAC-SHA256), using the app's token key (`APP_GOOGLE_TOKEN_KEY`). The key is not stored in the database. The row is kept until someone disconnects that Google account, or until the account or the team is deleted. On disconnect the app revokes the token at Google (best effort) and then deletes the row. An access token carries Google's expiry, which is about one hour, and is refreshed; the refresh token stays until disconnect or deletion. An in-progress sign-in (the OAuth state) expires after 10 minutes and can be used once.
 
-To stop Google API access, the tenant can disconnect Yamin under Google Account, Security, Third-party access. The app then cannot call Gmail, Calendar, Sheets, or Drive for that account.
+**Inbox log.** The watcher keeps a row per handled message: the Gmail message id, thread id, sender (up to 200 characters), subject (up to 300 characters), a status, and a short note (up to 500 characters). It does not store the message body. The application does not expire this log on a timer, and team deletion does not currently name this file. Email support@yamin.io to have that log removed. The tasks opened from mail are in the task database, which team deletion does remove.
 
-A person can act inside the Jarvis app, in Settings:
+**Tasks, leads, chat, and approvals.** Kept while the team uses the service. A person's own messages are removed when that person deletes their account. The team's tasks, leads, and messages are removed when an owner deletes the team.
 
-- **Unlink Sign in with Apple.** Removes the link between the Apple Account and the team member and, where the server has a Sign in with Apple key, revokes Apple's token. The app says so if Apple could not be told; the person can then remove Jarvis under Settings, Apple Account, Sign in with Apple on the phone.
-- **Delete your account** (anyone who is not an owner). Permanently deletes that person's sign-in and the personal data stored for them: the Apple link, their own Google connection, saved website logins, synced texts, their private Ask conversation, and the channel and chat messages they wrote, including files attached to those messages. Leads, tasks, and other people's messages stay with the team. The app asks them to type a phrase and to sign in again. An owner does not get this: they delete the team, or ownership is transferred first and then they can delete their account. Email support@yamin.io if a deletion request from an older version of the app is still pending.
-- **Delete this team** (owner only). Deletes what the team's server stores: accounts, leads, tasks, channels and messages, uploaded files, synced iMessages, saved website logins, and the server's copy of Google tokens, and refuses every sign-in afterwards. It does not delete the Gmail mailbox or anything else in the team's Google account, backups, or text already sent to the language-model provider. The app lists anything that could not be deleted.
+**Synced iMessages.** Encrypted at rest, kept for 30 days, deleted sooner if the Mac is disconnected.
 
-To delete tenant-side copies another way, or to ask about a deletion request, email support@yamin.io. We delete that tenant's application records when the tenant asks, or when the tenant ends service, except for records we must keep for a limited time to meet a legal obligation such as a billing dispute. Deleting application records does not empty the tenant's Gmail, Calendar, or Sheets. Those remain in the tenant's Google accounts.
+**Voice notes.** Deleted before the transcription response is returned. Not retained.
+
+**Website passwords.** Encrypted at rest. Removed when the person deletes the login, deletes their account, or an owner deletes the team.
+
+**Phone session.** The refresh token is stored only as a hash. The access token lasts 1 hour. A phone unused for 60 days must sign in again. Revoking the phone, deleting the account, or deleting the team removes it.
+
+**Usage counts and operational counters.** Usage counts (tokens and cost, not prompt text) are removed when the team is deleted. Operational counters are kept for 180 days by default.
+
+**What is not encrypted by the application.** The inbox log, tasks, leads, and chat messages are stored in the team's databases without a separate application encryption layer. Google tokens, synced iMessage text, saved website passwords, and the Sign in with Apple token are encrypted as described above.
+
+## How to disconnect Google
+
+- **Your own Gmail and Calendar.** In the iPhone app or on the web, open Settings, then Your Google account, choose Disconnect, then Confirm disconnect. The app revokes the token at Google and deletes its copy.
+- **The team's jarvis@ mailbox.** An owner or an admin disconnects it. The same revocation and deletion apply to that stored token. If you do not see the control, email support@yamin.io.
+- **At Google.** You can remove Yamin's access at any time at [Google Account permissions](https://myaccount.google.com/permissions). That stops Yamin from calling Google for that account even before the in-app copy is deleted.
+
+## How to delete an account
+
+In the iPhone app, open Settings.
+
+- **Delete your account** (anyone who is not an owner). Permanently deletes that person's sign-in and the personal data stored for them: the Apple link, their own Google connection, saved website logins, synced texts, their private Ask conversation, and the channel and chat messages they wrote, including files attached to those messages. Leads, tasks, and other people's messages stay with the team. The app asks them to type a phrase and to sign in again. The deletion challenge expires after 10 minutes and works once. An owner does not get this control: they delete the team, or ownership is transferred first and then they can delete their account.
+- **Delete this team** (owner only). Deletes what the team's server stores: accounts, leads, tasks, channels and messages, uploaded files, synced iMessages, saved website logins, and the server's copy of Google tokens, and refuses every sign-in afterwards. It does not delete the Gmail mailbox or anything else in the Google account. It does not delete backups, or text already sent to Anthropic. The app lists anything that could not be deleted.
+
+To ask for a deletion another way, email support@yamin.io. We delete that tenant's application records when the tenant asks, or when the tenant ends service, except for records we must keep for a limited time to meet a legal obligation such as a billing dispute.
 
 ## Children
 
-Yamin is for real estate businesses. It is not directed at children under 13, and we do not knowingly collect information from them.
+Yamin is for real-estate businesses and their staff. It is not directed at children under 13, and we do not knowingly collect information from them.
 
 ## Changes
 
-If this policy changes, we will update the date at the top of this page. Material changes that affect Google user data will be reflected here before we rely on a new use.
+If this policy changes, we will update the date at the top of this page. A material change that affects Google user data will be reflected here before we rely on a new use.
 
 ## Contact
 
+34 DEV, LLC  
 support@yamin.io

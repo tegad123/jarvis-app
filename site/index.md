@@ -1,43 +1,45 @@
 # Yamin
 
-Yamin is an AI admin assistant for real estate agents and their teams. It watches the tenant's Gmail and Google Calendar and turns routine admin work into tasks, calendar events, and drafts. This page is the product description for people considering the service and for reviewers of our Google API access.
+Yamin is an AI team assistant for real-estate teams, made by 34 DEV, LLC. It is an iPhone app and a web app. A team uses it to ask questions, turn email and texts into tasks, track leads, and approve email that Yamin drafts.
 
-[Privacy policy](privacy.md) · [Terms of service](terms.md) · [Support](support.md)
-
-## Who it is for
-
-Yamin is for a real estate team that already works in Gmail and Google Calendar. The tenant is the brokerage or team that signs up. Staff on that tenant share a task list. Clients of that team are not users of Yamin.
+This page is the product description for people considering the service and for reviewers of our Google API access.
 
 ## What it does
 
-These functions are in production.
+**Ask Yamin.** A person chats with Yamin. When they ask, Yamin can read that person's own Gmail and Google Calendar to answer. It does not browse those accounts on its own in the background for chat.
 
-**Unanswered mail becomes a task.** The app watches the tenant's inbox. When an important email sits unanswered past a window the tenant chooses, Yamin opens a tracked task with a deadline.
+**Tasks.** Yamin opens tasks from texts and email. Each task has a priority of high, medium, or low. People on the team can assign a task, archive it, or delete it.
 
-**Showing requests.** Showing requests that arrive through ShowingSmart get an automatic reply containing the property information the tenant prepared for that listing, and a calendar event. These replies are pre-approved by the tenant: the tenant writes and approves the property-info content up front, and the app matches the request to the right property and sends it. Other client-facing messages wait for staff sign-off.
+**Calendar.** When a task or a message is for a specific time, Yamin can add it to the connected Google Calendar.
 
-**Forwarded invites.** When someone on the team forwards a calendar invite to the connected inbox, the app parses it and places the event on the team's calendar.
+**Approvals.** Email that Yamin drafts is not sent until a person on the team approves it. The approval and the send are recorded.
 
-**Meeting transcripts.** When a meeting transcript arrives, the app turns the action items into assigned tasks.
+**Leads.** The team tracks leads in the app: name, contact details, status, and follow-up. If the team turns on lead-sheet sync, Yamin can also read and update the Google Sheet the team uses for that list.
 
-**Daily digest and a shared list.** Each morning the team can receive a digest email of open tasks. The same list is visible to the staff on that tenant.
+**Daily digest.** The team can receive a morning email of open tasks.
 
-**Lead follow-up.** The app tracks leads and can nudge the team when a lead has gone quiet.
+**The team's inbox.** Yamin watches the team's jarvis@ mailbox. Mail that arrives there can become a task. That mailbox is connected separately from any one person's Gmail.
 
-## How approval works
+## Continue with Google
 
-Anything that leaves the team is either pre-approved or individually approved. Showing-request replies use content the tenant wrote and approved in advance, sent automatically when a request matches a listing. Any other client-facing message waits for staff sign-off; the app does not send it until someone on the staff accepts the draft. Sends and approval decisions are recorded.
+**Continue with Google** is sign-in. It tells Yamin which person this is. Google is asked only for an identity: OpenID, the email address, and the basic profile (`openid`, `email`, `profile`). Sign-in does not read mail, calendar, or files.
 
-Google data used by the app stays in the tenant's own Gmail, Calendar, Sheets, and Drive files the tenant connects. It is not mixed with another tenant's data.
+**Connecting Gmail and Calendar** is a second step, after sign-in. In the app, open Settings, then Your Google account, and choose Connect. That grant is what lets Yamin read the person's mail, mark a message read, send mail the person has approved, and add events to their calendar. It can be disconnected later without deleting the account.
 
-## How onboarding works
+**The team's jarvis@ mailbox** is connected by an owner or an admin from the Inbox screen (Connect Yamin's mailbox, or Connect Jarvis's mailbox on the web). That connection is the one the inbox watcher and the daily digest use.
 
-A person on our side works with the tenant for about two weeks to match Yamin to that team's workflow: which inbox to watch, how long to wait before unanswered mail becomes a task, who gets the digest, and which lead sheet to use if the team keeps leads in Google Sheets.
+A person can sign in and use tasks and chat without connecting Google. Mail, calendar, and lead-sheet features work only after the relevant account is connected.
 
-After that, human support continues. The tenant can change the wait window and related settings as their workflow changes.
+## Google data, and why
 
-## Privacy and terms
+| Access | Why |
+| --- | --- |
+| Sign-in (`openid`, `email`, `profile`) | Match the Google account to a person on the team. No mailbox access. |
+| Gmail read and modify (`gmail.modify`) | Read mail when someone asks, or when the team's inbox is watched, and mark a handled message read so it is not opened as a new task again. |
+| Gmail send (`gmail.send`) | Send the daily digest, and send email a person has approved. |
+| Calendar events (`calendar.events`) | Read events when someone asks, and add an event for a timed item. |
+| Spreadsheets and one Drive file (`spreadsheets`, `drive.file`) | Only if lead-sheet sync is turned on. Read and update that lead sheet. Not the rest of Drive. |
 
-Google API access is described in the [privacy policy](privacy.md), including each OAuth scope and what it is used for. Use of Yamin is governed by the [terms of service](terms.md).
+The full list, with what is stored and for how long, is in the [privacy policy](privacy.md). Use of Yamin is governed by the [terms of service](terms.md). Questions go to [support](support.md).
 
 Questions: support@yamin.io

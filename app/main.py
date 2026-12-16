@@ -448,8 +448,9 @@ def google_mock_authorize(
     purpose: Optional[str] = Query(None),
     grant: Optional[str] = Query(None),
     auth_time: Optional[str] = Query(None),
+    sheets: Optional[str] = Query(None),
 ):
-    return google_oauth.mock_authorize(request, email, state, purpose, grant, auth_time)
+    return google_oauth.mock_authorize(request, email, state, purpose, grant, auth_time, sheets)
 
 
 @app.post("/api/auth/google/mock/token")
@@ -514,7 +515,8 @@ def google_assistant_connect_start(
     response: Response,
     sess: dict = Depends(auth.current_session),
 ):
-    """Five-scope assistant mailbox (background jobs). Owner or admin person session required."""
+    """Assistant mailbox (background jobs). Owner or admin person session required.
+    Gmail and Calendar always. Sheets and Drive only when lead-sheet sync is on."""
     auth.require_person(sess)
     auth.require_admin(sess)
     return google_oauth.start_connect(request, response, sess)

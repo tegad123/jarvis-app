@@ -636,6 +636,14 @@ From the human's first real test on tega: plain-language persona, honest capabil
   - Ledger: threads 6 → 6, messages 6 → 6, 0 with an author; `thread_reads` 6 rows, `thread_reads_seeded` +1; `channel_settings` empty (default: only on `@jarvis`). Reply reminders unchanged: "reply reminders on at 07:00, 17:00", today's 17:00 slot still `sent` with `text_followup_sent` 3 → 3 (the restart re-sent nothing). Mac synced 2 minutes after the restart; imessages 1216 → 1226.
 - **Rehearsal not yet:** it runs app 6d847b0 / skills 74c0fb1, 83 commits behind the others, with a real mailbox. Channels there means taking all of that, and a gateway restart onto the actor-reference Hermes (verify_hermes_actor_ref.py first). **Human, 2026-10-27: leave rehearsal as is.** It stays at 6d847b0 without team channels.
 
+## Decided 2026-12-15: owner Google connect is the mailbox scopes; Sheets and Drive are incremental
+
+For Google OAuth verification of project jarvis-platform-507204. Not deployed.
+
+The owner connect (`app/google_oauth.py` `CONNECT_SCOPES`) requests `gmail.modify`, `gmail.send`, and `calendar.events`. `spreadsheets` and `drive.file` are requested only when lead-sheet sync is on for that tenant (`skills.leads.export_enabled`, or a non-empty `skills.lead-reply.sheet_id` or `skills.leads.export_sheet_id`). That request sets `include_granted_scopes=true` so an existing mailbox grant is kept. A partial grant of the scopes that were actually requested is still refused and stores nothing. A person's own Google connect is unchanged and still has no Sheets or Drive.
+
+The public pages for yamin.io are `site/*.md`, rendered by `tools/build_site.py`. They are not served by `front/` (that process is join.yamin.io). Publishing the rendered site is a separate deploy and was not done.
+
 ## Decided (from the spec, recorded 2026-10-10)
 
 - Customer #1: 34 Dev team.
