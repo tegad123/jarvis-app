@@ -9,7 +9,8 @@ sandbox, not the pristine fixture.
 
 Presence: connect start dana 302 / omar 403 / operator 403 / logged-out 401;
 owner mock-connect row 0→1, status=connected, google_email set; status JSON
-has no token-ish keys and no base64 blobs; 4-of-5 grant leaves row count 0
+has no token-ish keys and no base64 blobs; a grant missing one required
+scope leaves row count 0
 with a visible rejection; disconnect 1→0; connect callback replay rejected;
 callback without staff cookie stores nothing; /api/health has no refresh token
 after connect.
@@ -89,7 +90,7 @@ WRONG_MAILBOX = "mailbox@testco.example.com"
 if WRONG_MAILBOX.lower() == MAILBOX.lower():
     sys.exit("REFUSING: mismatch fixture equals the tenant assistant_address")
 APP_LOG = os.environ.get("VERIFY_APP_LOG")
-PARTIAL_MSG = "all five permissions are required"
+PARTIAL_MSG = "the requested mailbox permissions are required"
 SIGNIN_AGAIN = "sign in again then connect"
 TOKENISH = ("token", "refresh", "client_secret", "cipher")
 BLOB_RE = re.compile(r"^gAAAAA[A-Za-z0-9_\-]{20,}$")
@@ -619,7 +620,7 @@ ck("connect mock token response has no email (real Google omits it)",
 ck("connect mock token still returns access_token for users.getProfile",
    isinstance(tok, dict) and bool(tok.get("access_token")))
 
-print("\n── presence: partial 4-of-5 grant writes nothing ────────")
+print("\n── presence: partial grant (one required scope missing) writes nothing ──")
 _, n_before_partial, _ = snap_connection()
 jar_partial = str(SCR / "partial.jar")
 ck("dana signs in for the partial grant", signin("dana", jar_partial))
@@ -632,7 +633,7 @@ ck("partial grant is a visible rejection",
    PARTIAL_MSG in body_s.lower(),
    f"HTTP {code} contains rejection" if PARTIAL_MSG in body_s.lower() else f"HTTP {code}")
 _, n_after_partial, _ = snap_connection()
-ck("partial 4-of-5 grant leaves google_connection row count unchanged at 0",
+ck("partial grant leaves google_connection row count unchanged at 0",
    n_before_partial == 0 and n_after_partial == 0,
    f"{n_before_partial}→{n_after_partial}")
 

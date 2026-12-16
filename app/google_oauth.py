@@ -1,9 +1,11 @@
 """Staff Google sign-in (OpenID), the fresh sign-in that confirms a deletion
-(app/reauth.py), and tenant mailbox connect (five scopes).
+(app/reauth.py), and tenant mailbox connect.
 
-LOGIN SCOPES ARE openid / email / profile. CONNECT SCOPES ARE the five
-Restricted/Sensitive mailbox scopes. Mixing them onto login would put mailbox
-consent on every staff member.
+LOGIN SCOPES ARE openid / email / profile. CONNECT SCOPES ARE the mailbox
+scopes every owner connect needs: gmail.modify, gmail.send, calendar.events.
+Sheets and Drive are not in that set. They are requested only when this
+tenant syncs a lead sheet, as a second, incremental grant. Mixing mailbox
+scopes onto login would put that consent on every staff member.
 
 State is a signed cookie (nonce + purpose + expiry) plus a row in
 accounts.oauth_states that is consumed on first use. Replay is rejected.
@@ -46,16 +48,22 @@ _REDACT = re.compile(
 )
 
 LOGIN_SCOPES = ("openid", "email", "profile")
+# Core owner connect. A grant of these three is enough to store the mailbox.
 CONNECT_SCOPES = (
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/calendar.events",
+)
+# Lead-sheet sync only. Requested incrementally, never on sign-in or on a
+# person's own Google, and not required for the core mailbox connect.
+SHEET_SCOPES = (
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive.file",
 )
 _MAILBOX = ("gmail", "calendar", "spreadsheets", "drive.file", "drive")
 assert not any(any(m in s for m in _MAILBOX) for s in LOGIN_SCOPES)
-assert all("googleapis.com/auth/" in s for s in CONNECT_SCOPES)
+assert all("googleapis.com/auth/" in s for s in CONNECT_SCOPES + SHEET_SCOPES)
+assert not (set(SHEET_SCOPES) & set(CONNECT_SCOPES))
 
 PURPOSE_LOGIN = "login"
 PURPOSE_CONNECT = "connect"
@@ -74,7 +82,9 @@ _AUTH_TIME_CLAIM = json.dumps({"id_token": {"auth_time": {"essential": True}}}, 
 _SCOPES_FOR = {PURPOSE_CONNECT: CONNECT_SCOPES, PURPOSE_CONNECT_PERSON: PERSON_SCOPES}
 _GENERIC = "That sign-in did not work."
 _STATE_SALT = "jarvis-oauth-state-v1"
-_PARTIAL_MSG = "all five permissions are required"
+_PARTIAL_MSG = "the requested mailbox permissions are required"
+# Cookie and mock-authorize flag: this owner connect also asked for Sheets and Drive.
+_SHEETS_FLAG = "sheets"
 _SIGNIN_AGAIN = "sign in again then connect"
 GMAIL_PROFILE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
 
@@ -168,8 +178,9 @@ def _partial_grant_page() -> HTMLResponse:
         "<!doctype html><meta charset=utf-8><title>Google connection incomplete</title>"
         "<body style='font-family:sans-serif;max-width:36em;margin:4em auto'>"
         f"<h1>{_PARTIAL_MSG}</h1>"
-        "<p>Google did not grant every mailbox permission this connection needs. "
-        "Nothing was stored.</p>"
+        "<p>Google did not grant every permission this connection asked for. "
+        "Nothing was stored. Gmail, sending, and Calendar are always required. "
+        "Sheets and Drive are required only when this team syncs a lead sheet.</p>"
         "<p><a href='/'>Back</a></p>",
         status_code=403,
     )
@@ -412,7 +423,8 @@ def start_reauth(request: Request, person: str, confirm: str, redirect: str, ema
 
 
 def start_connect(request: Request, response: Response, sess: dict, purpose: str = PURPOSE_CONNECT):
-    """PURPOSE_CONNECT: five-scope assistant mailbox (caller required owner/admin).
+    """PURPOSE_CONNECT: assistant mailbox (caller required owner/admin).
+    Gmail and Calendar always; Sheets and Drive only when lead-sheet sync is on.
     PURPOSE_CONNECT_PERSON: the signed-in person's own Google (caller required a person)."""
     return _connect_redirect(purpose, person=auth.person_of(sess) if purpose == PURPOSE_CONNECT_PERSON else None)
 
@@ -439,9 +451,75 @@ def start_connect_by_google(request: Request):
     return _connect_redirect(PURPOSE_CONNECT_PERSON, extra={"by": BY_GOOGLE})
 
 
+def lead_sheet_flags(get) -> bool:
+    """True when this tenant imports or exports a lead spreadsheet.
+
+    `get` is tenant_config.get: (key, default) -> value. Export is the
+    switch. A sheet id, for import or for export, is the same sync.
+    """
+    if bool(get("skills.leads.export_enabled", False)):
+        return True
+    for key in ("skills.lead-reply.sheet_id", "skills.leads.export_sheet_id"):
+        if str(get(key, "") or "").strip():
+            return True
+    return False
+
+
+def lead_sheet_sync_on() -> bool:
+    """Whether owner connect should also ask for Sheets and Drive.
+
+    Unreadable settings are announced and treated as off, so a missing
+    config cannot widen the grant.
+    """
+    try:
+        if str(config.SHARED) not in sys.path:
+            sys.path.insert(0, str(config.SHARED))
+        import tenant_config as tc  # noqa: PLC0415
+        return lead_sheet_flags(tc.get)
+    except Exception:
+        log.warning(
+            "google connect: lead-sheet sync setting unreadable; "
+            "requesting the core mailbox scopes only"
+        )
+        return False
+
+
+def connect_scopes(purpose: str) -> tuple:
+    """Scopes for this connect start. Person connect never includes Sheets."""
+    if purpose == PURPOSE_CONNECT and lead_sheet_sync_on():
+        return CONNECT_SCOPES + SHEET_SCOPES
+    return _SCOPES_FOR[purpose]
+
+
+def sheets_requested(scopes: tuple) -> bool:
+    return set(SHEET_SCOPES) <= set(scopes)
+
+
+def required_connect_scopes(cookie: Optional[dict]) -> tuple:
+    """What this owner-connect callback must have been granted.
+
+    The cookie records the ask. A settings change between start and
+    callback does not change the check.
+    """
+    if cookie and str(cookie.get(_SHEETS_FLAG) or "") == "1":
+        return CONNECT_SCOPES + SHEET_SCOPES
+    return CONNECT_SCOPES
+
+
+def mint_scopes(purpose: str, grant: Optional[str], sheets: bool) -> tuple:
+    """What the local mock consent returns. grant=partial drops the last scope."""
+    if purpose not in _SCOPES_FOR:
+        return LOGIN_SCOPES
+    want = CONNECT_SCOPES + SHEET_SCOPES if purpose == PURPOSE_CONNECT and sheets else _SCOPES_FOR[purpose]
+    if (grant or "full").strip().lower() == "partial":
+        return want[:-1]
+    return want
+
+
 def _connect_redirect(purpose: str, person: Optional[str] = None,
                       extra: Optional[Dict[str, str]] = None):
-    scopes = _SCOPES_FOR[purpose]
+    scopes = connect_scopes(purpose)
+    incremental = purpose == PURPOSE_CONNECT and sheets_requested(scopes)
     if config.google_off():
         return _google_off_page()
     origin = _origin_or_page()
@@ -456,11 +534,15 @@ def _connect_redirect(purpose: str, person: Optional[str] = None,
     nonce, expires_at = _begin_state(purpose)
     redirect_uri = config.oauth_redirect_uri()
     verifier = None
+    query = {"state": nonce, "purpose": purpose}
+    cookie_extra = dict(extra or {})
+    if incremental:
+        # The mock mints the same set the callback will require. The cookie
+        # is that record, so the check does not re-read tenant config.
+        query[_SHEETS_FLAG] = "1"
+        cookie_extra[_SHEETS_FLAG] = "1"
     if mock:
-        loc = (
-            f"{origin}/api/auth/google/mock/authorize?"
-            + urlencode({"state": nonce, "purpose": purpose})
-        )
+        loc = f"{origin}/api/auth/google/mock/authorize?" + urlencode(query)
     else:
         from google_auth_oauthlib.flow import Flow
         flow = Flow.from_client_secrets_file(
@@ -468,16 +550,21 @@ def _connect_redirect(purpose: str, person: Optional[str] = None,
             scopes=list(scopes),
             redirect_uri=redirect_uri,
         )
+        # include_granted_scopes keeps an existing Gmail and Calendar grant
+        # when this request adds Sheets and Drive. A core connect asks only
+        # for those three and does not pull a previous Sheets grant along.
         loc, _ = flow.authorization_url(
             state=nonce,
             access_type="offline",
             prompt="select_account consent",
-            include_granted_scopes="false",
+            include_granted_scopes="true" if incremental else "false",
         )
         verifier = flow.code_verifier
         if not verifier:
             log.error("google connect: Flow produced no code_verifier")
-    token = _sign_state_cookie(nonce, purpose, expires_at, verifier, person=person, extra=extra)
+    token = _sign_state_cookie(
+        nonce, purpose, expires_at, verifier, person=person, extra=cookie_extra or None,
+    )
     redir = RedirectResponse(loc, status_code=302)
     _set_state_cookie(redir, token)
     return redir
@@ -490,11 +577,13 @@ def mock_authorize(
     purpose: Optional[str] = None,
     grant: Optional[str] = None,
     auth_time: Optional[str] = None,
+    sheets: Optional[str] = None,
 ):
     """Local fake consent. Exists only when APP_GOOGLE_OAUTH_MOCK is on.
 
-    grant=partial mints 4 of 5 connect scopes. grant=full (default for connect)
-    mints all five. Login ignores grant.
+    grant=partial drops the last scope that was requested. grant=full (the
+    default) mints that set: the three mailbox scopes, plus Sheets and Drive
+    when the start URL carried sheets=1. Login ignores grant and sheets.
 
     purpose=reauth answers like a sign-in and adds auth_time: now by default,
     the epoch seconds given, or none at all for auth_time=none (a Google app
@@ -511,11 +600,7 @@ def mock_authorize(
     purpose = (purpose or PURPOSE_LOGIN).strip() or PURPOSE_LOGIN
     if purpose not in (PURPOSE_LOGIN, PURPOSE_CONNECT, PURPOSE_CONNECT_PERSON, PURPOSE_REAUTH):
         raise HTTPException(status_code=400, detail=_GENERIC)
-    if purpose in _SCOPES_FOR:
-        want = _SCOPES_FOR[purpose]
-        scopes = want[:-1] if (grant or "full").strip().lower() == "partial" else want
-    else:
-        scopes = LOGIN_SCOPES
+    scopes = mint_scopes(purpose, grant, str(sheets or "") == "1")
     code = secrets.token_urlsafe(24)
     access_token = "mock-access-" + secrets.token_urlsafe(8)
     rec: Dict[str, Any] = {
@@ -722,10 +807,6 @@ def _scope_set(raw: str) -> set:
     return out
 
 
-def granted_all_five(granted: str) -> bool:
-    return granted_all(granted, CONNECT_SCOPES)
-
-
 def granted_all(granted: str, scopes: tuple) -> bool:
     have = _scope_set(granted)
     return all(s in have for s in scopes)
@@ -872,9 +953,10 @@ def _callback_connect(
         return _fail_response(request, status_code=400)
 
     verifier = (cookie.get("code_verifier") or "").strip() or None
+    required = required_connect_scopes(cookie)
     try:
         payload = _exchange_google_connect(
-            code, origin, code_verifier=verifier,
+            code, origin, code_verifier=verifier, scopes=required,
         )
         granted = payload.get("scopes") or ""
     except GmailProfileError as exc:
@@ -901,7 +983,7 @@ def _callback_connect(
     expected = _assistant_address()
     granted = (payload.get("scopes") or granted or "").strip()
 
-    if not granted_all_five(granted):
+    if not granted_all(granted, required):
         _log_connect_refusal(
             "partial_grant",
             google_email=email,
