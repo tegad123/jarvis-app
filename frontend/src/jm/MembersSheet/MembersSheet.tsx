@@ -29,6 +29,8 @@ export interface MembersSheetProps {
   inline?: boolean
   /** Right after creating a channel: a Done button that closes the step. */
   onDone?: () => void
+  /** The add list shows everyone, with people already in the channel marked Added. */
+  showAdded?: boolean
 }
 
 export function MembersSheet(p: MembersSheetProps) {
@@ -36,6 +38,7 @@ export function MembersSheet(p: MembersSheetProps) {
   const nameOf = (key: string) => p.people.find((x) => x.id === key)?.name ?? key
   const inChannel = new Set(p.members)
   const candidates = p.people.filter((x) => !inChannel.has(x.id))
+  const choices = p.showAdded ? p.people : candidates
 
   return (
     <Sheet title="Members" subtitle={p.channelName} onClose={p.onClose} inline={p.inline}>
@@ -58,6 +61,9 @@ export function MembersSheet(p: MembersSheetProps) {
         ))}
       </ul>
 
+      {p.canManage && p.showAdded && candidates.length === 0 && (
+        <p className="m-0 text-jm-body-sm text-jm-fg-secondary">Everyone on the team is already in this channel.</p>
+      )}
       {p.canManage &&
         candidates.length > 0 &&
         (!adding ? (
@@ -70,11 +76,14 @@ export function MembersSheet(p: MembersSheetProps) {
               They will see this channel’s full history, including everything said before they joined.
             </p>
             <ul className="m-0 grid list-none gap-jm-1 p-0">
-              {candidates.map((c) => (
+              {choices.map((c) => {
+                const added = inChannel.has(c.id)
+                return (
                 <li key={c.id}>
                   <button
                     type="button"
-                    disabled={p.busy}
+                    disabled={p.busy || added}
+                    aria-disabled={added || undefined}
                     onClick={() => p.onAdd?.(c.id)}
                     className={cx(
                       'box-border flex min-h-jm-touch w-full cursor-pointer appearance-none items-center gap-jm-3 rounded-jm-md border border-jm-border bg-transparent px-jm-3 py-jm-2 text-left font-jm text-jm-fg',
@@ -88,13 +97,23 @@ export function MembersSheet(p: MembersSheetProps) {
                       <span className={cx('text-jm-label text-jm-fg', truncate)}>{c.name}</span>
                       {c.title && <span className={cx('text-jm-caption text-jm-fg-secondary', truncate)}>{c.title}</span>}
                     </span>
-                    <span className="text-jm-fg-secondary">
-                      <Icon name="plus" size={18} />
-                    </span>
-                    <span className={srOnly}>Add to the channel</span>
+                    {added ? (
+                      <span className="flex items-center gap-jm-1 text-jm-caption text-jm-fg-secondary">
+                        <Icon name="check" size={16} />
+                        Added
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-jm-fg-secondary">
+                          <Icon name="plus" size={18} />
+                        </span>
+                        <span className={srOnly}>Add to the channel</span>
+                      </>
+                    )}
                   </button>
                 </li>
-              ))}
+                )
+              })}
             </ul>
           </div>
         ))}

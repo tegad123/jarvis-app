@@ -153,6 +153,8 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, ca
   const [emails, setEmails] = useState<string[]>([])
   const [members, setMembers] = useState<ThreadMember[] | null>(null)
   const [membersOpen, setMembersOpen] = useState(!!startAdding)
+  // Opened from the header's Add members: the picker is showing straight away.
+  const [membersAdding, setMembersAdding] = useState(false)
   const [membersBusy, setMembersBusy] = useState(false)
   const [membersError, setMembersError] = useState<string | null>(null)
   const [browserHidden, setBrowserHidden] = useState(false)
@@ -299,11 +301,14 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, ca
       } catch (err) {
         if (err instanceof Unauthorized) return onUnauthorizedRef.current()
         setMembersError(err instanceof ApiError ? err.message : failure)
+        // Someone else may have changed the channel first (a 409 or 404):
+        // show who is in it now, not what this screen last knew.
+        void getThreadMembers(thread.thread_id).then(setMembers).catch(() => {})
       } finally {
         setMembersBusy(false)
       }
     },
-    [onThreadsChanged],
+    [onThreadsChanged, thread.thread_id],
   )
 
   const send = useCallback(
@@ -534,6 +539,19 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, ca
             {members === null ? '—' : members.length}
           </Button>
         )}
+        {!thread.is_direct && canManageMembers && (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="plus"
+            onClick={() => {
+              setMembersAdding(true)
+              setMembersOpen(true)
+            }}
+          >
+            Add members
+          </Button>
+        )}
       </header>
 
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
@@ -671,11 +689,13 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, ca
           people={people.map((p) => ({ id: p.person_key, name: p.name, title: p.title }))}
           personKey={personKey}
           canManage={canManageMembers}
-          defaultAdding={!!startAdding}
+          defaultAdding={!!startAdding || membersAdding}
+          showAdded={!startAdding}
           onDone={
             startAdding
               ? () => {
                   setMembersOpen(false)
+                  setMembersAdding(false)
                   setMembersError(null)
                   onAddingDone?.()
                 }
@@ -687,6 +707,7 @@ export default function Ask({ thread, role, personKey, people, jarvisReplies, ca
           onRemove={(k) => void changeMembers(() => removeThreadMember(thread.thread_id, k), 'Could not remove them.')}
           onClose={() => {
             setMembersOpen(false)
+            setMembersAdding(false)
             setMembersError(null)
           }}
         />
