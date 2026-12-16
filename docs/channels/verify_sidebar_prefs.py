@@ -159,7 +159,7 @@ ck("web nav: Members and Approvals first for managers",
    "...(manager ? [{ id: 'members', label: 'Members', icon: 'members' as const }, approvalsItem] : [])," in web["App.tsx"])
 ck("web: a new channel opens on add-people with Done; Team moved to Members",
    "setJustCreated(created.thread_id)" in web["App.tsx"] and "onDone" in web["jm/MembersSheet/MembersSheet.tsx"]
-   and "defaultAdding={!!startAdding}" in web["screens/Ask.tsx"] and "<Team role" not in web["screens/Settings.tsx"]
+   and "defaultAdding={!!startAdding || membersAdding}" in web["screens/Ask.tsx"] and "<Team role" not in web["screens/Settings.tsx"]
    and "<Team role" in web["App.tsx"])
 shell = (env.APP / "ios/JarvisApp/JarvisApp/Screens/ShellView.swift").read_text(encoding="utf-8")
 chat = (env.APP / "ios/JarvisApp/JarvisApp/Screens/ChatScreen.swift").read_text(encoding="utf-8")
