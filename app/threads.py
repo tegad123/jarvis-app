@@ -726,7 +726,8 @@ def add_member(thread_id: str, person_key: str, added_by: Optional[str] = None) 
         # added is not a pile of unread messages someone else already handled.
         if added:
             _set_read(conn, thread_id, person_key)
-    return {"thread_id": thread_id, "person_key": person_key, "members": members(thread_id)}
+    return {"thread_id": thread_id, "person_key": person_key, "added": bool(added),
+            "members": members(thread_id)}
 
 
 # Shown where a row has to stay so a reply still has a parent. Not used when
@@ -1028,11 +1029,11 @@ def remove_member(thread_id: str, person_key: str) -> Dict[str, Any]:
     """
     conn = _ensure()
     with conn:
-        conn.execute(
+        removed = conn.execute(
             "DELETE FROM thread_members WHERE thread_id = ? AND person_key = ?",
             (thread_id, person_key),
-        )
-    return {"thread_id": thread_id, "members": members(thread_id)}
+        ).rowcount
+    return {"thread_id": thread_id, "removed": bool(removed), "members": members(thread_id)}
 
 
 def ensure_direct(person_key: str) -> Dict[str, Any]:
