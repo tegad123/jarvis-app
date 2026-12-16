@@ -16,8 +16,8 @@ Proves:
   real Message-ID; the state file records the slot as sent by the app;
 - a second tick in the same slot sends nothing (presence twin: a later slot sends);
 - a slot the old timer already recorded in the shared state file is skipped;
-- what is listed: the owner's open team tasks; a private (texts) task, someone
-  else's task and a finished task are left off;
+- what is listed: the owner's digest is the team's, her block first; her own
+  texts task and someone else's task are in it, a finished task is not;
 - mailbox not connected: nothing sent, the slot is NOT used up, one feed alert
   per slot however many ticks fail, a counter per tick; once connected the
   same slot goes out;
@@ -30,6 +30,11 @@ Proves:
   rest only as counts; a task the person kept from their texts is in it (and
   in the full format), one still waiting for review and an unreviewed texts
   task are not; the reply commands stay;
+- team-wide: the owner's (and an admin's) list is exactly their Tasks list,
+  so another person's texts task stays out; a member's stays their own; both
+  formats group by assignee (recipient first, unassigned last), number every
+  listed task 1..N across the blocks in the positions' order, and the full
+  format lists every task (no cap);
 - the provisioner's digest block: off by default, in_app maps to app.digest,
   format full|short, bad values refused.
 
@@ -38,6 +43,8 @@ check must FAIL.
 --canary-reauth: the old _oauth_client marking; the OAuth check must FAIL.
 --canary-no-new: the short digest forgets the last digest; the new-section
 check must FAIL.
+--canary-member-only: send() treats the owner as a member again; the
+grouped-send check must FAIL.
 
 No network, no tenant, never :8700/:8710.
 """
@@ -204,7 +211,8 @@ try:
        f"{msg.get('From')} -> {msg.get('To')}")
     from email.header import decode_header, make_header
     subject = str(make_header(decode_header(str(msg.get("Subject") or ""))))
-    ck("subject is the digest's", subject.startswith("[JARVIS] 3 Open Tasks \u2014 5AM"), subject)
+    ck("subject is the digest's: the owner's digest counts the team",
+       subject.startswith("[JARVIS] 5 Open Tasks \u2014 5AM"), subject)
     led = sql("SELECT outcome, reason FROM actions WHERE skill='task-manager' AND source_kind='digest' ORDER BY id")
     ck("ledger: allowed then executed, through gate_google's rules",
        [r["outcome"] for r in led] == ["allowed", "executed"]
@@ -212,13 +220,15 @@ try:
        [dict(r) for r in led])
     conn = tasks_store._ensure()
     rows = conn.execute("SELECT position, task_id, rfc_message_id FROM digest_map ORDER BY position").fetchall()
-    ck("positions recorded for the three listed tasks, high first",
-       [r["task_id"] for r in rows] == [t["task_id"] for t in mine], [tuple(r) for r in rows])
+    # Inside a priority the list's own order holds: newest first.
+    ck("positions recorded for every listed task: the owner's block first, high first, then Omar's",
+       [r["task_id"] for r in rows] == [mine[0]["task_id"], texts["task_id"], mine[1]["task_id"],
+                                        mine[2]["task_id"], theirs["task_id"]], [tuple(r) for r in rows])
     ck("keyed on the real Message-ID", rows and rows[0]["rfc_message_id"] == "<gm1@mail.gmail.com>")
     body = msg.get_payload()[0].get_payload(decode=True).decode() if raw else ""
-    ck("listed: the owner's open team tasks", all(t["title"] in body for t in mine))
-    ck("left off: texts task, someone else's, finished",
-       not any(t["title"] in body for t in (texts, theirs, finished)))
+    ck("listed: the owner's open tasks, her own texts task, and Omar's",
+       all(t["title"] in body for t in mine + [texts, theirs]))
+    ck("left off: the finished task", finished["title"] not in body)
     ck("reply commands kept", "done 9" in body and "priority 7 high" in body)
     st = digest.load_state()
     ck("state: slot recorded as sent by the app", st.get("last_slot", "").endswith("T05:00") and st.get("by") == "app", st)
@@ -390,6 +400,76 @@ print(json.dumps([r['status'], r['last_error']]))
     ck("full format: the kept texts task is listed too; the unreviewed ones are not",
        "Text Jena the HOA docs" in full["plain"] and "Meet Rita at the bank" not in full["plain"]
        and "Ask Tony about the deposit" not in full["plain"])
+
+    print("team-wide: the owner's digest, one block per person")
+    loose = tasks_store.create("Water the staging plants", "jarvis", priority="medium")
+    team = dg.tasks_for("dana", "owner")
+    ids = {t["task_id"] for t in team}
+    ck("the owner's list is the team's: Omar's work and an unassigned task are in it",
+       theirs["task_id"] in ids and short["rest1"]["task_id"] in ids and loose["task_id"] in ids)
+    ck("her own texts task is in it; Omar's texts tasks are not, even the one he kept",
+       texts["task_id"] in ids and not ids & {kept["task_id"], unreviewed["task_id"], waiting["task_id"]})
+    ck("it is exactly her Tasks list",
+       ids == {t["task_id"] for t in tasks_store.query_page(status=tasks_store.ACTIVE, person="dana",
+                                                            role="owner", limit=None)[0]})
+    ck("an admin's digest is the team's too, without someone else's texts task",
+       theirs["task_id"] in {t["task_id"] for t in dg.tasks_for("omar", "admin")}
+       and texts["task_id"] not in {t["task_id"] for t in dg.tasks_for("omar", "admin")})
+    ck("a member's digest is still only the work given to them",
+       {t["assignee"] for t in dg.tasks_for("omar", "member")} == {"omar"})
+    if "--canary-member-only" in sys.argv:
+        dg.team_wide = lambda role: False
+    now_utc = datetime.now(timezone.utc)
+    for fmt in ("full", "short"):
+        b = (dg.build(team, "3PM", now_utc, me="dana", grouped=True) if fmt == "full"
+             else dg.build_short(team, "3PM", now_utc, dg.last_sent(OMAR), me="dana", grouped=True))
+        lines = b["plain"].splitlines()
+        heads = [line for line in lines if line.startswith("=== ")]
+        numbered = [int(line.split("#")[1].split()[0]) for line in lines if line.startswith("  #")]
+        block_of = {}
+        current = None
+        for line in lines:
+            if line.startswith("=== "):
+                current = line
+            elif line.startswith("  #"):
+                block_of[int(line.split("#")[1].split()[0])] = current
+        ck(f"{fmt}: blocks are the recipient, then the others by name, unassigned last",
+           len(heads) == 3 and "DANA" in heads[0].upper() and "OMAR" in heads[1].upper()
+           and heads[2].startswith("=== UNASSIGNED"), heads)
+        ck(f"{fmt}: every listed task has a number, 1..N without gaps, matching the positions",
+           numbered == list(range(1, len(numbered) + 1)) and [p for p, _ in b["positions"]] == numbered
+           and len(numbered) == b["counts"]["listed"] > 0, [numbered, b["counts"]])
+        assignee_of = {t["task_id"]: t.get("assignee") or "" for t in team}
+        ck(f"{fmt}: each number sits in its assignee's block",
+           all(("DANA" if assignee_of[tid] == "dana" else "OMAR" if assignee_of[tid] == "omar" else "UNASSIGNED")
+               in block_of[p].upper() for p, tid in b["positions"]), b["positions"][:6])
+        ck(f"{fmt}: per-person counts add up to the total",
+           sum(v["open"] for v in b["people"].values()) == b["counts"]["total"] == len(team), b["people"])
+    full_team = dg.build(team, "3PM", now_utc, me="dana", grouped=True)
+    ck("full: every open task the owner can see is listed (no cap)",
+       full_team["counts"]["listed"] == sum(1 for t in team if t.get("priority") in dg.PRIORITIES) == len(team),
+       full_team["counts"])
+    short_team = dg.build_short(team, "3PM", now_utc, dg.last_sent(OMAR), me="dana", grouped=True)
+    ck("short: Omar's block keeps its sections and counts its rest",
+       "Plus" in short_team["plain"] and "more open for" in short_team["plain"]
+       and "Update the CMA" not in short_team["plain"], short_team["plain"][-600:])
+    # Dana is at the three-a-day limit; Omar has had two today. As an admin
+    # his digest is the team's, his own block first.
+    accounts.add("omar", "admin")
+    n0 = len(sends())
+    setting({"enabled": True, "format": "short", "to": OMAR})
+    out = dg.send("3PM", now_utc)
+    raw = sends()[-1][2]["body"]["raw"] if len(sends()) == n0 + 1 else ""
+    sent_body = (message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+                 .get_payload()[0].get_payload(decode=True).decode()) if raw else ""
+    sent_heads = [line for line in sent_body.splitlines() if line.startswith("=== ")]
+    ck("send(): an admin's short digest goes out grouped, his block first, Dana's work in it",
+       out.get("result") == "sent" and len(sent_heads) >= 2 and "OMAR" in sent_heads[0].upper()
+       and "Call the title company" in sent_body and "Meet with Tony" not in sent_body,
+       [out.get("result"), sent_heads])
+    accounts.add("omar", "member")
+    if out.get("result") != "sent":
+        print("   (send refused:", out, ")")
 
     print("provisioner")
     spec = importlib.util.spec_from_file_location("prov", env.APP / "scripts" / "provision_tenant.py")
