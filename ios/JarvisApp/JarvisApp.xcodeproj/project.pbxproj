@@ -7,6 +7,8 @@
 	objects = {
 
 		F10000000000000000000001 /* JarvisKit in Frameworks */ = {isa = PBXBuildFile; productRef = D10000000000000000000001 /* JarvisKit */; };
+		F20000000000000000000001 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F30000000000000000000001 /* JarvisKit in Frameworks */ = {isa = PBXBuildFile; productRef = D20000000000000000000001 /* JarvisKit */; };
 
 		S30000000000000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
@@ -17,16 +19,46 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 
+		S60000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F30000000000000000000001 /* JarvisKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		S70000000000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				F20000000000000000000001 /* ShareExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
 		A10000000000000000000001 /* JarvisApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = JarvisApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000001 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 
 		E10000000000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		E20000000000000000000001 /* JarvisApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = JarvisApp.entitlements; sourceTree = "<group>"; };
+		E40000000000000000000001 /* ShareExtension.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShareExtension.xcconfig; sourceTree = "<group>"; };
+		E50000000000000000000001 /* ShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShareExtension.entitlements; sourceTree = "<group>"; };
+		E60000000000000000000001 /* JarvisApp-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "JarvisApp-Info.plist"; sourceTree = "<group>"; };
+		E70000000000000000000001 /* ShareExtension-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "ShareExtension-Info.plist"; sourceTree = "<group>"; };
 
 		E30000000000000000000001 /* Config */ = {
 			isa = PBXGroup;
 			children = (
 				E10000000000000000000001 /* Signing.xcconfig */,
 				E20000000000000000000001 /* JarvisApp.entitlements */,
+				E60000000000000000000001 /* JarvisApp-Info.plist */,
+				E40000000000000000000001 /* ShareExtension.xcconfig */,
+				E50000000000000000000001 /* ShareExtension.entitlements */,
+				E70000000000000000000001 /* ShareExtension-Info.plist */,
 			);
 			path = Config;
 			sourceTree = "<group>";
@@ -38,10 +70,17 @@
 			sourceTree = "<group>";
 		};
 
+		G20000000000000000000001 /* ShareExtension */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ShareExtension;
+			sourceTree = "<group>";
+		};
+
 		P10000000000000000000001 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000001 /* JarvisApp.app */,
+				A20000000000000000000001 /* ShareExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -51,6 +90,7 @@
 			isa = PBXGroup;
 			children = (
 				G10000000000000000000001 /* JarvisApp */,
+				G20000000000000000000001 /* ShareExtension */,
 				E30000000000000000000001 /* Config */,
 				P10000000000000000000001 /* Products */,
 			);
@@ -64,10 +104,12 @@
 				S10000000000000000000001 /* Sources */,
 				S30000000000000000000001 /* Frameworks */,
 				S20000000000000000000001 /* Resources */,
+				S70000000000000000000001 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				X20000000000000000000001 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				G10000000000000000000001 /* JarvisApp */,
@@ -81,6 +123,44 @@
 			productType = "com.apple.product-type.application";
 		};
 
+		T20000000000000000000001 /* ShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C30000000000000000000001 /* Build configuration list for PBXNativeTarget "ShareExtension" */;
+			buildPhases = (
+				S40000000000000000000001 /* Sources */,
+				S60000000000000000000001 /* Frameworks */,
+				S50000000000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				G20000000000000000000001 /* ShareExtension */,
+			);
+			name = ShareExtension;
+			packageProductDependencies = (
+				D20000000000000000000001 /* JarvisKit */,
+			);
+			productName = ShareExtension;
+			productReference = A20000000000000000000001 /* ShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+
+		X10000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = PR0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T20000000000000000000001;
+			remoteInfo = ShareExtension;
+		};
+
+		X20000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T20000000000000000000001 /* ShareExtension */;
+			targetProxy = X10000000000000000000001 /* PBXContainerItemProxy */;
+		};
+
 		S10000000000000000000001 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -90,6 +170,22 @@
 		};
 
 		S20000000000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		S40000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		S50000000000000000000001 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -120,6 +216,7 @@
 			projectRoot = "";
 			targets = (
 				T10000000000000000000001 /* JarvisApp */,
+				T20000000000000000000001 /* ShareExtension */,
 			);
 		};
 
@@ -129,6 +226,12 @@
 		};
 
 		D10000000000000000000001 /* JarvisKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = L10000000000000000000001 /* XCLocalSwiftPackageReference "../JarvisKit" */;
+			productName = JarvisKit;
+		};
+
+		D20000000000000000000001 /* JarvisKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = L10000000000000000000001 /* XCLocalSwiftPackageReference "../JarvisKit" */;
 			productName = JarvisKit;
@@ -149,6 +252,16 @@
 			buildConfigurations = (
 				B30000000000000000000001 /* Debug */,
 				B40000000000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		C30000000000000000000001 /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B50000000000000000000001 /* Debug */,
+				B60000000000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -193,8 +306,9 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/JarvisApp-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Yamin;
 				INFOPLIST_KEY_CFBundleName = Yamin;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
@@ -207,7 +321,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
@@ -222,8 +336,9 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/JarvisApp-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Yamin;
 				INFOPLIST_KEY_CFBundleName = Yamin;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
@@ -236,8 +351,56 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+
+		B50000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = E40000000000000000000001 /* ShareExtension.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CURRENT_PROJECT_VERSION = 13;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/ShareExtension-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.3;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+
+		B60000000000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = E40000000000000000000001 /* ShareExtension.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CURRENT_PROJECT_VERSION = 13;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/ShareExtension-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.3;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;

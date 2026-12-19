@@ -15,6 +15,8 @@ struct ChatScreen: View {
     var callNames: [String] = ["yamin"]
     var openingLine = ""
     var sendOpening = false
+    /// Photos handed over by a Share Extension, uploaded into the composer.
+    var openingFiles: [PickedFile] = []
     var pendingApprovals = 0
     var onRead: () -> Void
     var onThreadsChanged: () -> Void
@@ -262,6 +264,12 @@ struct ChatScreen: View {
             } else if !openingLine.isEmpty {
                 draft = openingLine
                 onConsumeOpening()
+            }
+            if !openingFiles.isEmpty {
+                for file in openingFiles {
+                    await upload(file)
+                }
+                if openingLine.isEmpty { onConsumeOpening() }
             }
             await load()
             if model.isManager, let queue = try? await model.client.approvals() {

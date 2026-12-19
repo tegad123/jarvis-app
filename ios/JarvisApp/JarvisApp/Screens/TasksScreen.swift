@@ -34,10 +34,12 @@ struct TasksScreen: View {
     @State private var newPriority = "medium"
     @State private var newDeadline = ""
 
-    /// Previews open with the new-task form showing.
-    init(people: [PersonChoice], composing: Bool = false) {
+    /// Previews open with the new-task form showing. A share can open it
+    /// already filled in.
+    init(people: [PersonChoice], composing: Bool = false, openingTitle: String = "") {
         self.people = people
-        _composing = State(initialValue: composing)
+        _composing = State(initialValue: composing || !openingTitle.isEmpty)
+        _newTitle = State(initialValue: openingTitle)
     }
 
     private var store: Bool { data?.source == "store" }

@@ -57,6 +57,12 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertEqual(settings(config, "CODE_SIGN_STYLE"), ["Automatic"])
         XCTAssertEqual(settings(config, "CODE_SIGN_ENTITLEMENTS"), ["Config/JarvisApp.entitlements"])
 
+        let share = try text("Config/ShareExtension.xcconfig")
+        XCTAssertEqual(settings(share, "DEVELOPMENT_TEAM"), ["HN5S652G6D"])
+        XCTAssertEqual(settings(share, "PRODUCT_BUNDLE_IDENTIFIER"), ["com.34dev.jarvis.ShareExtension"])
+        XCTAssertEqual(settings(share, "CODE_SIGN_STYLE"), ["Automatic"])
+        XCTAssertEqual(settings(share, "CODE_SIGN_ENTITLEMENTS"), ["Config/ShareExtension.entitlements"])
+
         // The project file must not repeat them: a target setting would win
         // over the xcconfig and the one obvious place would be a decoy.
         let pbx = try text("JarvisApp.xcodeproj/project.pbxproj")
@@ -66,8 +72,9 @@ final class AppStoreReadinessTests: XCTestCase {
         }
         // Both configurations of the app target read the file.
         XCTAssertEqual(pbx.components(separatedBy: "baseConfigurationReference = E10000000000000000000001").count - 1, 2)
+        XCTAssertEqual(pbx.components(separatedBy: "baseConfigurationReference = E40000000000000000000001").count - 1, 2)
         // Companion: the same reader does find a setting that is in the project file.
-        XCTAssertEqual(settings(pbx, "TARGETED_DEVICE_FAMILY"), ["1", "1"])
+        XCTAssertEqual(settings(pbx, "TARGETED_DEVICE_FAMILY"), ["1", "1", "1", "1"])
     }
 
     func testNoPlaceholderBundleIDIsLeft() throws {
@@ -85,10 +92,19 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertFalse(files(under: Self.ios, suffixes: [".xcconfig"]).isEmpty)
     }
 
-    func testTheOnlyEntitlementIsSignInWithApple() throws {
+    func testTheAppEntitlementsKeepPushAppleAndTheAppGroup() throws {
         let entitlements = try plist("Config/JarvisApp.entitlements")
-        XCTAssertEqual(Array(entitlements.keys), ["com.apple.developer.applesignin"])
+        XCTAssertEqual(Set(entitlements.keys), [
+            "aps-environment",
+            "com.apple.developer.applesignin",
+            "com.apple.security.application-groups",
+        ])
         XCTAssertEqual(entitlements["com.apple.developer.applesignin"] as? [String], ["Default"])
+        XCTAssertEqual(entitlements["aps-environment"] as? String, "development")
+        XCTAssertEqual(entitlements["com.apple.security.application-groups"] as? [String], ["group.com.34dev.jarvis"])
+        let share = try plist("Config/ShareExtension.entitlements")
+        XCTAssertEqual(Array(share.keys), ["com.apple.security.application-groups"])
+        XCTAssertEqual(share["com.apple.security.application-groups"] as? [String], ["group.com.34dev.jarvis"])
     }
 
     func testThereIsNoInAppPurchaseCode() {
@@ -103,22 +119,22 @@ final class AppStoreReadinessTests: XCTestCase {
     func testVersionBuildAndExportCompliance() throws {
         let pbx = try text("JarvisApp.xcodeproj/project.pbxproj")
         let versions = settings(pbx, "MARKETING_VERSION")
-        XCTAssertEqual(versions.count, 2)
+        XCTAssertEqual(versions.count, 4)
         XCTAssertEqual(Set(versions).count, 1, "Debug and Release disagree on the version")
-        // Written the way the App Store Connect record writes it: 1.0.
+        // Written the way the App Store Connect record writes it: 1.0.3.
         let parts = versions[0].split(separator: ".", omittingEmptySubsequences: false)
-        XCTAssertEqual(parts.count, 2)
+        XCTAssertTrue((2...3).contains(parts.count))
         XCTAssertTrue(parts.allSatisfy { Int($0) != nil })
         XCTAssertGreaterThanOrEqual(Int(parts[0]) ?? 0, 1, "the App Store version starts at 1.0")
         let builds = settings(pbx, "CURRENT_PROJECT_VERSION")
-        XCTAssertEqual(builds.count, 2)
+        XCTAssertEqual(builds.count, 4)
         XCTAssertTrue(builds.allSatisfy { (Int($0) ?? 0) >= 1 })
         // HTTPS and the Keychain only: no export paperwork per upload.
         XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption"), ["NO", "NO"])
         XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_CFBundleDisplayName"), ["Yamin", "Yamin"])
         XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_CFBundleName"), ["Yamin", "Yamin"])
-        XCTAssertEqual(settings(pbx, "CURRENT_PROJECT_VERSION"), ["3", "3"])
-        XCTAssertEqual(settings(pbx, "MARKETING_VERSION"), ["1.0", "1.0"])
+        XCTAssertEqual(settings(pbx, "CURRENT_PROJECT_VERSION"), ["13", "13", "13", "13"])
+        XCTAssertEqual(settings(pbx, "MARKETING_VERSION"), ["1.0.3", "1.0.3", "1.0.3", "1.0.3"])
     }
 
     func testUsageStringsMatchWhatTheAppTouches() throws {
@@ -345,13 +361,17 @@ final class AppStoreReadinessTests: XCTestCase {
         let version = try XCTUnwrap(settings(pbx, "MARKETING_VERSION").first)
         XCTAssertTrue(notes.contains("| Apple team ID | `\(team)` |"))
         XCTAssertTrue(notes.contains("| Bundle ID | `\(bundle)` "))
-        XCTAssertTrue(notes.contains("| Version / build | \(version) / "))
+        let build = try XCTUnwrap(settings(pbx, "CURRENT_PROJECT_VERSION").first)
+        XCTAssertTrue(notes.contains("| Version / build | \(version) / \(build) "))
         // Two names: the store's, and the one under the icon.
         let display = try XCTUnwrap(settings(pbx, "INFOPLIST_KEY_CFBundleDisplayName").first)
         XCTAssertEqual(display, "Yamin")
         XCTAssertTrue(notes.contains("| App Store name | Yamin |"))
         XCTAssertTrue(notes.contains("| Name on the home screen | \(display) "))
         XCTAssertTrue(notes.contains("\nYamin is the iPhone app"), "the reviewer notes open with the store name")
+        XCTAssertTrue(notes.contains("com.34dev.jarvis.ShareExtension"))
+        XCTAssertTrue(notes.contains("group.com.34dev.jarvis"))
+        XCTAssertTrue(notes.contains("ShareExtension.appex"))
         XCTAssertTrue(notes.contains("ios/JarvisApp/Config/Signing.xcconfig"))
         // The address the app opens is the one the notes give App Store Connect.
         let models = try String(
@@ -368,7 +388,8 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(chat.contains("Message \\(title) · @yamin to ask Yamin"))
         XCTAssertTrue(chat.contains("Type @yamin when you want Yamin to answer."))
         XCTAssertTrue(chat.contains("name: \"yamin\""))
-        XCTAssertTrue(chat.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
+        let shell = try text("JarvisApp/Screens/ShellView.swift")
+        XCTAssertTrue(shell.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
         XCTAssertFalse(chat.contains("@jarvis"))
         XCTAssertTrue(settings.contains("Only when someone types @yamin"))
         XCTAssertFalse(settings.contains("@jarvis"))
@@ -394,5 +415,29 @@ final class AppStoreReadinessTests: XCTestCase {
         let contents = try text(folder + "Contents.json")
         XCTAssertTrue(contents.contains("\"size\" : \"1024x1024\""))
         XCTAssertTrue(contents.contains("\"platform\" : \"ios\""))
+    }
+
+    // MARK: Share Extension
+
+    func testTheShareExtensionDeclaresABoundedActivationRuleAndTheYaminScheme() throws {
+        let shareInfo = try plist("Config/ShareExtension-Info.plist")
+        XCTAssertEqual(shareInfo["CFBundleDisplayName"] as? String, "Yamin")
+        let extensionDict = try XCTUnwrap(shareInfo["NSExtension"] as? [String: Any])
+        XCTAssertEqual(extensionDict["NSExtensionPointIdentifier"] as? String, "com.apple.share-services")
+        let attributes = try XCTUnwrap(extensionDict["NSExtensionAttributes"] as? [String: Any])
+        let rule = try XCTUnwrap(attributes["NSExtensionActivationRule"] as? [String: Any])
+        XCTAssertEqual(rule["NSExtensionActivationSupportsWebURLWithMaxCount"] as? Int, 1)
+        XCTAssertEqual(rule["NSExtensionActivationSupportsText"] as? Bool, true)
+        XCTAssertEqual(rule["NSExtensionActivationSupportsImageWithMaxCount"] as? Int, 5)
+        let raw = try text("Config/ShareExtension-Info.plist")
+        XCTAssertFalse(raw.contains("TRUEPREDICATE"))
+
+        let appInfo = try plist("Config/JarvisApp-Info.plist")
+        let types = try XCTUnwrap(appInfo["CFBundleURLTypes"] as? [[String: Any]])
+        let schemes = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        XCTAssertTrue(schemes.contains("jarvis"), "the sign-in callback scheme stays registered")
+        XCTAssertTrue(schemes.contains("yamin"))
+        // Companion: a scheme the app does not use is not listed.
+        XCTAssertFalse(schemes.contains("https"))
     }
 }

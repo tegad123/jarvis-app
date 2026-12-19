@@ -11,23 +11,26 @@ the submission itself are done in App Store Connect, not here.
 | Seller | 34 DEV, LLC |
 | Apple team ID | `HN5S652G6D` |
 | Bundle ID | `com.34dev.jarvis` (explicit App ID, Sign in with Apple enabled as primary) |
+| Share Extension bundle ID | `com.34dev.jarvis.ShareExtension` (embedded `.appex`, display name Yamin) |
+| App Group | `group.com.34dev.jarvis` (main app and Share Extension) |
 | App Store name | Yamin |
 | Name on the home screen | Yamin (`INFOPLIST_KEY_CFBundleDisplayName` and `INFOPLIST_KEY_CFBundleName`) |
 | App Store Connect Apple ID | `6840402671` |
 | SKU | `JARVIS-IOS-001` |
-| Version / build | 1.0 / 3 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
+| Version / build | 1.0.3 / 13 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
 | Devices | iPhone only, portrait, iOS 17.0 or later |
 | Signing | Automatic. No certificate, key or profile is in the repo, and none may be added. |
-| Capabilities | Sign in with Apple and Push Notifications (`aps-environment`). Nothing else: no In-App Purchase code, no background modes, no associated domains. |
+| Capabilities | Sign in with Apple, Push Notifications (`aps-environment`), and the App Group `group.com.34dev.jarvis`. The Share Extension uses the same App Group. Nothing else: no In-App Purchase code, no background modes, no associated domains. |
 
 **Where the team ID is set:** `ios/JarvisApp/Config/Signing.xcconfig`, one
-line, `DEVELOPMENT_TEAM`. The bundle ID is the line under it. The project
-file does not repeat either, and a test fails if it ever does
+line, `DEVELOPMENT_TEAM`. The bundle ID is the line under it. The Share
+Extension’s team and bundle ID are in `Config/ShareExtension.xcconfig`. The
+project file does not repeat either, and a test fails if it ever does
 (`reference/typecheck/Tests/AppStoreReadinessTests.swift`).
 
 The App Store Connect record exists, with the values above. The project
-says `1.0`, written the way the record writes it, so the uploaded build lands
-under that version.
+says `1.0.3`, written the way the record writes it, so the uploaded build lands
+under that version. App Store Connect currently has `1.0.2` build `12` live.
 
 **Each upload needs a new build number.** Raise `CURRENT_PROJECT_VERSION`
 (both configurations) before every archive after the first.
@@ -37,8 +40,9 @@ under that version.
 The store name and the name under the icon are both **Yamin**. Tega approved
 the rename. "Jarvis" was taken on the App Store and is also a Marvel
 character's name (guideline 5.2.1). The bundle ID stays `com.34dev.jarvis`,
-the Xcode target and scheme stay `JarvisApp`, and the URL scheme stays
+the Xcode target and scheme stay `JarvisApp`, and the sign-in URL scheme stays
 `jarvis://auth`, so signing and the server's redirect allowlist keep working.
+The Share Extension opens the app with `yamin://share`.
 
 The web app, the server, and the Mac helper still say Jarvis. Screens that
 show a name the server sent (a channel the server named, the feature label
@@ -668,7 +672,7 @@ yes: `docs/accounts/PIN_COLUMNS_MIGRATION.md`.
 Do these in App Store Connect. Nothing here submits, merges, or deploys.
 
 1. Confirm the app record is bundle ID `com.34dev.jarvis`, Apple ID `6840402671`, SKU `JARVIS-IOS-001`.
-2. Version 1.0, build 3, once the archive below is uploaded. `manageAppVersionAndBuildNumber` is false, so the project’s 1.0 / 3 is what uploads.
+2. Version 1.0.3, build 13, once the archive below is uploaded. `manageAppVersionAndBuildNumber` is false, so the project’s 1.0.3 / 13 is what uploads.
 3. Name **Yamin**. Subtitle **AI admin for your team** (25 characters).
 4. Paste the description, keywords, support URL and privacy URL below.
 5. Privacy nutrition labels, matching `PrivacyInfo.xcprivacy` and the table below. Data used to track you: none.
@@ -735,6 +739,10 @@ xcodebuild -project ios/JarvisApp/JarvisApp.xcodeproj -scheme JarvisApp \
   -archivePath build/Yamin.xcarchive archive CODE_SIGNING_ALLOWED=NO
 
 # 2. Ad-hoc signature with the app’s entitlements, so export has a signature to replace.
+#    Sign the embedded Share Extension first, with its own entitlements, then the app.
+codesign --force --sign - \
+  --entitlements ios/JarvisApp/Config/ShareExtension.entitlements \
+  build/Yamin.xcarchive/Products/Applications/JarvisApp.app/PlugIns/ShareExtension.appex
 codesign --force --sign - \
   --entitlements ios/JarvisApp/Config/JarvisApp.entitlements \
   build/Yamin.xcarchive/Products/Applications/JarvisApp.app

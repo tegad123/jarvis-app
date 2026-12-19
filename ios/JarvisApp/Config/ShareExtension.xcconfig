@@ -1,0 +1,6 @@
+// The Share Extension's signing. The main app's team and bundle id stay in
+// Signing.xcconfig; this file is the one place the extension's values live.
+DEVELOPMENT_TEAM = HN5S652G6D
+PRODUCT_BUNDLE_IDENTIFIER = com.34dev.jarvis.ShareExtension
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_ENTITLEMENTS = Config/ShareExtension.entitlements
