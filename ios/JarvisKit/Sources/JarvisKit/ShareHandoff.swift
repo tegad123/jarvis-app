@@ -87,6 +87,22 @@ public enum ShareWording {
         return parts.joined(separator: "\n")
     }
 
+    /// Tasks and leads have no image field. The share sheet says so, and the
+    /// prefilled text keeps a mention so the photos are not dropped silently.
+    public static func photosStayInChat(count: Int) -> String {
+        guard count > 0 else { return "" }
+        let noun = count == 1 ? "photo" : "photos"
+        return "\(count) \(noun) shared. Photos attach in Ask Yamin or a group chat."
+    }
+
+    public static func textKeepingPhotoMention(_ text: String, imageCount: Int) -> String {
+        let mention = photosStayInChat(count: imageCount)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mention.isEmpty { return trimmed }
+        if trimmed.isEmpty { return mention }
+        return trimmed + "\n" + mention
+    }
+
     /// A short first line that is not a URL becomes the lead's name; the rest
     /// goes in notes. A URL-only share leaves the name empty for the person.
     public static func leadPrefill(_ text: String) -> (name: String, notes: String) {

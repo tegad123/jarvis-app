@@ -409,20 +409,19 @@ struct ShellView: View {
                 pickingShareChannel = true
             }
         case .task:
-            shareTaskTitle = payload.composerText
-            if shareTaskTitle.isEmpty, !payload.imagePaths.isEmpty {
-                shareTaskTitle = "Shared photo"
-            }
+            // POST /api/tasks takes a title, not files. Keep a mention so the
+            // photos are not dropped without a word.
+            shareTaskTitle = ShareWording.textKeepingPhotoMention(
+                payload.composerText, imageCount: payload.imagePaths.count)
             shareFiles = []
             select(.tasks)
             model.finishShare()
         case .lead:
             let prefill = ShareWording.leadPrefill(payload.composerText)
             shareLeadName = prefill.name
-            shareLeadNotes = prefill.notes.isEmpty ? payload.composerText : prefill.notes
-            if shareLeadName.isEmpty && shareLeadNotes.isEmpty, !payload.imagePaths.isEmpty {
-                shareLeadNotes = "Shared photo"
-            }
+            let notes = prefill.notes.isEmpty && prefill.name.isEmpty ? payload.composerText : prefill.notes
+            shareLeadNotes = ShareWording.textKeepingPhotoMention(
+                notes, imageCount: payload.imagePaths.count)
             shareFiles = []
             select(.leads)
             model.finishShare()

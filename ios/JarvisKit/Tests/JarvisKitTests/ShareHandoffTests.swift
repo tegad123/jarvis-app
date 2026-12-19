@@ -23,6 +23,20 @@ final class ShareHandoffTests: XCTestCase {
         XCTAssertFalse(ShareWording.isShareURL(URL(string: "yamin://auth")!))
     }
 
+    func testPhotoMentionIsKeptWhenTasksOrLeadsCannotAttachImages() {
+        XCTAssertEqual(ShareWording.photosStayInChat(count: 0), "")
+        XCTAssertEqual(
+            ShareWording.photosStayInChat(count: 1),
+            "1 photo shared. Photos attach in Ask Yamin or a group chat.")
+        XCTAssertEqual(
+            ShareWording.textKeepingPhotoMention("Look at this", imageCount: 2),
+            "Look at this\n2 photos shared. Photos attach in Ask Yamin or a group chat.")
+        XCTAssertEqual(
+            ShareWording.textKeepingPhotoMention("  ", imageCount: 3),
+            "3 photos shared. Photos attach in Ask Yamin or a group chat.")
+        XCTAssertEqual(ShareWording.textKeepingPhotoMention("Just text", imageCount: 0), "Just text")
+    }
+
     func testLeadPrefillUsesAShortFirstLineAsTheName() {
         let named = ShareWording.leadPrefill("Dana Cole\nhttps://example.com/listing")
         XCTAssertEqual(named.name, "Dana Cole")

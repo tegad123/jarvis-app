@@ -57,6 +57,10 @@ struct ShareSheetView: View {
         return !text.isEmpty || !draft.imageFiles.isEmpty
     }
 
+    private var photosNeedChatDestination: Bool {
+        !draft.imageFiles.isEmpty && (destination == .task || destination == .lead)
+    }
+
     private var form: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -89,6 +93,11 @@ struct ShareSheetView: View {
                         destination = .lead
                         channelId = nil
                     }
+                }
+                if photosNeedChatDestination {
+                    Text("Photos attach to Ask Yamin and group chats. New Task and New Lead keep the text, and a note that photos were shared.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 if let problem {
                     Text(problem)

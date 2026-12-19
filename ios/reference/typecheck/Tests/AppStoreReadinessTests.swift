@@ -431,6 +431,10 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertEqual(rule["NSExtensionActivationSupportsImageWithMaxCount"] as? Int, 5)
         let raw = try text("Config/ShareExtension-Info.plist")
         XCTAssertFalse(raw.contains("TRUEPREDICATE"))
+        let pbx = try text("JarvisApp.xcodeproj/project.pbxproj")
+        XCTAssertEqual(settings(pbx, "ASSETCATALOG_COMPILER_APPICON_NAME"), ["AppIcon", "AppIcon", "AppIcon", "AppIcon"])
+        XCTAssertTrue(pbx.contains("Assets.xcassets in Resources"))
+        XCTAssertTrue(pbx.contains("path = JarvisApp/Assets.xcassets"))
 
         let appInfo = try plist("Config/JarvisApp-Info.plist")
         let types = try XCTUnwrap(appInfo["CFBundleURLTypes"] as? [[String: Any]])
