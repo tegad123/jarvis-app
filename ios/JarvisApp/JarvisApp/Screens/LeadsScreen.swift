@@ -40,10 +40,19 @@ struct LeadsScreen: View {
     @State private var open: String?
 
     /// Previews open with the new-lead form or one lead's sheet showing.
-    init(people: [PersonChoice], composing: Bool = false, open: String? = nil) {
+    /// A share can open the form with the shared text already in it.
+    init(
+        people: [PersonChoice], composing: Bool = false, open: String? = nil,
+        openingName: String = "", openingNotes: String = ""
+    ) {
         self.people = people
-        _composing = State(initialValue: composing)
+        let filled = composing || !openingName.isEmpty || !openingNotes.isEmpty
+        _composing = State(initialValue: filled)
         _open = State(initialValue: open)
+        var draft = LeadDraft()
+        draft.name = openingName
+        draft.notes = openingNotes
+        _draft = State(initialValue: draft)
     }
 
     // Two conditions, and they fail for different reasons. Source: writes
