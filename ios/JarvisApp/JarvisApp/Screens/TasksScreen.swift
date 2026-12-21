@@ -246,9 +246,12 @@ struct TasksScreen: View {
                                     }
                                 }
                             })
-                            .padding(.leading, 6)
-                            .padding(.trailing, 16)
+                            .padding(.leading, 8)
+                            .padding(.trailing, 12)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .warmCard(radius: 16)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
                             .onAppear {
                                 if task.id == visible.last?.id {
                                     Task { await loadMore() }
@@ -488,6 +491,14 @@ struct TaskRow: View {
         return .cfF2
     }
 
+    private var priorityColor: Color {
+        switch task.priority {
+        case "high": return .cfDg
+        case "medium": return .jmAccent
+        default: return .cfF3
+        }
+    }
+
     private var who: String {
         let name = task.assigneeName ?? ""
         if name.isEmpty { return "Unassigned" }
@@ -504,6 +515,12 @@ struct TaskRow: View {
                     .foregroundStyle(settled ? Color.cfF2 : Color.cfFg)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
+                    Text(TaskWording.priorityLabel(task.priority))
+                        .font(WarmEditorial.sans(11, weight: .semibold))
+                        .foregroundStyle(priorityColor)
+                    Text("·")
+                        .font(WarmEditorial.sans(11))
+                        .foregroundStyle(WarmEditorial.taupeLight)
                     Text(Wording.initials(task.assigneeName))
                         .font(CFType.font(10, .semibold))
                         .foregroundStyle(Color.cfFg)
@@ -585,7 +602,6 @@ struct TaskRow: View {
             .padding(.top, 10)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.cfBd).frame(height: 1) }
         }
         .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive, action: onDelete)

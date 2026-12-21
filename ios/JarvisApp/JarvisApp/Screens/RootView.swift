@@ -21,7 +21,7 @@ struct RootView: View {
                 SignInScreen()
             }
         }
-        .preferredColorScheme(model.light ? .light : .dark)
+        .preferredColorScheme(.light)
         .tint(Color.jmAccent)
         .task { await model.resume() }
         .onChange(of: scenePhase) { _, phase in
@@ -41,20 +41,23 @@ struct ConnectScreen: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: JM.Space.s3) {
-                VStack(spacing: JM.Space.s2) {
-                    Text("Yamin")
-                        .jmText(.display)
-                        .foregroundStyle(Color.jmFg)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Enter your team’s Yamin address to continue.")
-                        .jmText(.bodySm)
-                        .foregroundStyle(Color.jmFgSecondary)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(.bottom, JM.Space.s5)
-
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(spacing: 12) {
+                WarmMark(size: 18)
+                    .padding(.bottom, 4)
+                Text("Yamin")
+                    .jmText(.wordmark)
+                    .foregroundStyle(WarmEditorial.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Enter your team’s Yamin address to continue.")
+                    .font(WarmEditorial.sans(13.5))
+                    .foregroundStyle(WarmEditorial.taupe)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .frame(maxWidth: 276)
+            }
+            VStack(spacing: 12) {
                 JMField("https://", text: $model.originText, large: true) {
                     model.saveOrigin()
                 }
@@ -75,29 +78,30 @@ struct ConnectScreen: View {
                 }
 
                 Text("This phone talks to one Yamin at a time. Nothing is filled in for you.")
-                    .jmText(.caption)
-                    .foregroundStyle(Color.jmFgSecondary)
+                    .font(WarmEditorial.sans(11.5))
+                    .foregroundStyle(WarmEditorial.taupe)
                     .multilineTextAlignment(.center)
-                    .padding(.top, JM.Space.s4)
-
-                Button {
-                    Platform.open(AppLinks.privacyPolicy)
-                } label: {
-                    Text("Privacy policy")
-                        .jmText(.caption)
-                        .foregroundStyle(Color.jmFgSecondary)
-                        .padding(.horizontal, JM.Space.s1)
-                        .padding(.vertical, 2)
-                }
-                .buttonStyle(JMPlainStyle())
+                    .lineSpacing(2)
+                    .padding(.top, 2)
+                    .padding(.horizontal, 10)
             }
-            .frame(maxWidth: JM.Size.signIn)
-            .padding(.horizontal, JM.Space.s4)
-            .padding(.vertical, JM.Space.s12)
-            .frame(maxWidth: .infinity)
+            .padding(.top, 40)
+            Spacer(minLength: 0)
+            Button {
+                Platform.open(AppLinks.privacyPolicy)
+            } label: {
+                Text("Privacy policy")
+                    .font(WarmEditorial.sans(12))
+                    .underline(true, color: WarmEditorial.taupe.opacity(0.45))
+                    .foregroundStyle(WarmEditorial.taupe)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(JMPlainStyle())
+            .padding(.bottom, 8)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollDismissesKeyboard(.interactively)
-        .background(Color.jmBg.ignoresSafeArea())
+        .padding(.horizontal, 28)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WarmEditorial.canvas.ignoresSafeArea())
     }
 }

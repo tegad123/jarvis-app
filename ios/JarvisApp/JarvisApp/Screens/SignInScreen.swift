@@ -26,7 +26,7 @@ struct SignInScreen: View {
     var body: some View {
         column
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.cfBg.ignoresSafeArea())
+            .background(WarmEditorial.canvas.ignoresSafeArea())
             .task { await load() }
     }
 
@@ -34,25 +34,25 @@ struct SignInScreen: View {
     private var column: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
-            VStack(spacing: 18) {
-                CFIcon(name: .sparkle, size: 56)
-                    .foregroundStyle(Color.cfFg)
+            VStack(spacing: 12) {
+                WarmMark(size: 18)
+                    .padding(.bottom, 4)
                     .accessibilityLabel("Yamin")
                 Text("Yamin")
-                    .font(CFType.font(40, .semibold))
-                    .tracking(-1.2)
-                    .foregroundStyle(Color.cfFg)
+                    .jmText(.wordmark)
+                    .foregroundStyle(WarmEditorial.ink)
                     .accessibilityAddTraits(.isHeader)
                 Text("The AI admin for your real-estate team. It drafts, you approve.")
-                    .font(CFType.font(17, .regular))
-                    .foregroundStyle(Color.cfF2)
+                    .font(WarmEditorial.sans(13.5))
+                    .foregroundStyle(WarmEditorial.taupe)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 280)
+                    .lineSpacing(3)
+                    .frame(maxWidth: 276)
             }
             Spacer(minLength: 0)
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 if choices.apple {
-                    AppleSignInButton(light: model.light) {
+                    AppleSignInButton(light: true) {
                         Task { await apple() }
                     }
                     .disabled(busy)
@@ -66,37 +66,40 @@ struct SignInScreen: View {
                 }
                 if choices.google {
                     Text("You'll choose which Google account to use.")
-                        .font(CFType.font(13, .regular))
-                        .foregroundStyle(Color.cfF2)
+                        .font(WarmEditorial.sans(11.5))
+                        .foregroundStyle(WarmEditorial.taupe)
                         .multilineTextAlignment(.center)
-                        .padding(.top, 6)
+                        .padding(.top, 2)
                 }
                 if let error {
                     ErrorLine(error)
                 }
-                HStack(spacing: 4) {
-                    link("Use a different address") {
-                        Task { await model.forgetOrigin() }
-                    }
-                    Text("·").font(CFType.font(13, .regular)).foregroundStyle(Color.cfF2)
-                    link("Privacy policy") {
-                        Platform.open(AppLinks.privacyPolicy)
-                    }
+            }
+            .padding(.bottom, 28)
+            HStack(spacing: 8) {
+                link("Use a different address") {
+                    Task { await model.forgetOrigin() }
+                }
+                Text("·")
+                    .font(WarmEditorial.sans(12))
+                    .foregroundStyle(WarmEditorial.taupeLight)
+                link("Privacy policy") {
+                    Platform.open(AppLinks.privacyPolicy)
                 }
             }
+            .padding(.bottom, 6)
         }
-        .padding(.top, 54)
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 28)
         .padding(.bottom, 34)
     }
 
     private func link(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(CFType.font(13, .regular))
-                .underline()
-                .foregroundStyle(Color.cfF2)
-                .padding(.horizontal, 8)
+                .font(WarmEditorial.sans(12))
+                .underline(true, color: WarmEditorial.taupe.opacity(0.45))
+                .foregroundStyle(WarmEditorial.taupe)
+                .padding(.horizontal, 4)
                 .frame(minHeight: 44)
         }
         .buttonStyle(JMPlainStyle())

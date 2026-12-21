@@ -434,7 +434,8 @@ struct LeadRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .warmCard(radius: 16)
+        .padding(.bottom, 10)
         .contextMenu {
             if canEdit {
                 Button("Archive", role: .destructive, action: onArchive)

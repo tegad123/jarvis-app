@@ -38,7 +38,7 @@ struct Stage<Screen: View>: View {
             screen
         }
         .environmentObject(model)
-        .preferredColorScheme(model.light ? .light : .dark)
+        .preferredColorScheme(.light)
         .tint(Color.jmAccent)
     }
 }

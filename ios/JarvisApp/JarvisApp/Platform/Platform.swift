@@ -197,7 +197,8 @@ struct AppleSignInButton: View {
     var body: some View {
         AppleIDButton(style: light ? .black : .white, action: action)
             .frame(maxWidth: .infinity)
-            .frame(height: JM.Size.touch)
+            .frame(height: 52)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             // The style is fixed when the control is made.
             .id(light)
             .accessibilityLabel("Continue with Apple")

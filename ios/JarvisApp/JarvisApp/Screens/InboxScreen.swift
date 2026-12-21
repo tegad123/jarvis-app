@@ -66,12 +66,12 @@ struct InboxScreen: View {
             if !messages.isEmpty {
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                     InboxRow(message: message, onDraft: { openNav?(.approvals) })
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(Color.cfBd).frame(height: 1)
-                        }
+                        .warmCard(radius: 16)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
                 }
             }
             }

@@ -1,9 +1,10 @@
 import SwiftUI
 import JarvisKit
 
-/// The signed-in app. Home is a new chat. The menu drawer, over a scrim,
-/// holds search, Ask Yamin, the nav, and the channels. There is no tab bar.
-/// A screen still replaces home and can come back.
+/// The signed-in app. Home is Ask Yamin. The bottom pill dock switches
+/// Tasks, Leads, Ask, Inbox, and Approvals. Approvals and Inbox stay
+/// owner and admin only. The initials button opens the account menu:
+/// Members, Activity, Settings, and the channels.
 enum NavID: String, Equatable {
     case members, feed, approvals, inbox, tasks, leads, settings
 }
@@ -89,11 +90,20 @@ struct ShellView: View {
         select(id)
     }
 
-    var body: some View {
-        ZStack(alignment: .leading) {
+    /// The screen under the dock: Ask when nothing else is open, otherwise
+    /// the conversation or the destination the dock or the menu chose.
+    @ViewBuilder
+    private var shell: some View {
+        if let route {
+            screen(route)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(WarmEditorial.canvas.ignoresSafeArea())
+                .environment(\.jmBack, { self.route = nil })
+                .overlay(alignment: .leading) { backSwipe }
+        } else {
             ChatHome(
                 name: personName,
-                approvalCount: pending,
+                approvalCount: manager ? pending : 0,
                 unreadCount: inboxUnread,
                 followUpCount: leadsDue,
                 showInbox: seesInbox,
@@ -109,17 +119,61 @@ struct ShellView: View {
                     if let direct { route = .thread(direct.threadId) }
                 }
             )
-            .accessibilityHidden(route != nil || menuOpen)
+            .accessibilityHidden(menuOpen)
+        }
+    }
 
-            if let route {
-                screen(route)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.jmBg.ignoresSafeArea())
-                    .environment(\.jmBack, { self.route = nil })
-                    .overlay(alignment: .leading) { backSwipe }
-                    .transition(.move(edge: .trailing))
-                    .zIndex(1)
-            }
+    /// Concept order when the person can see every tab. A member has no
+    /// Inbox and no Approvals, so Ask sits in the middle of what remains.
+    private var dockTabs: [WarmTab] {
+        var left: [WarmTab] = []
+        if model.session?.allows("tasks") != false { left.append(.tasks) }
+        if model.session?.allows("leads") != false { left.append(.leads) }
+        var right: [WarmTab] = []
+        if seesInbox { right.append(.inbox) }
+        if manager { right.append(.approvals) }
+        if right.isEmpty, left.count == 2 {
+            return [left[0], .ask, left[1]]
+        }
+        return left + [.ask] + right
+    }
+
+    private var dockSelection: WarmTab? {
+        switch route {
+        case nil, .thread: return .ask
+        case .nav(.tasks): return .tasks
+        case .nav(.leads): return .leads
+        case .nav(.inbox): return .inbox
+        case .nav(.approvals): return .approvals
+        case .nav: return nil
+        }
+    }
+
+    private func openDock(_ tab: WarmTab) {
+        menuOpen = false
+        switch tab {
+        case .ask:
+            openAsk("")
+        case .tasks:
+            select(.tasks)
+        case .leads:
+            select(.leads)
+        case .inbox:
+            select(.inbox)
+        case .approvals:
+            select(.approvals)
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            shell
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    WarmDock(tabs: dockTabs, selected: dockSelection, approvalCount: pending) { tab in
+                        openDock(tab)
+                    }
+                }
+                .background(WarmEditorial.canvas.ignoresSafeArea())
 
             if menuOpen {
                 Color.cfScrim
@@ -129,7 +183,7 @@ struct ShellView: View {
                     .accessibilityAddTraits(.isButton)
                     .zIndex(2)
                 HomeView(
-                nav: nav,
+                nav: menuNav,
                 direct: direct,
                 sections: sections,
                 ungrouped: ungrouped,
@@ -287,23 +341,12 @@ struct ShellView: View {
         }
     }
 
-    /// Members and Approvals lead the menu for owners and admins, and only for
-    /// them: a member never has either, even when something of theirs waits.
-    private var nav: [NavItem] {
-        let approvals = NavItem(id: .approvals, label: "Approvals", icon: .approvals, count: pending, attention: pending > 0)
+    /// The initials menu. Tasks, Leads, Ask, Inbox, and Approvals live on the
+    /// dock. Members stay owner and admin only; a member never sees them.
+    private var menuNav: [NavItem] {
         var items: [NavItem] = []
         if manager {
             items.append(NavItem(id: .members, label: "Members", icon: .members))
-            items.append(approvals)
-        }
-        if seesInbox {
-            items.append(NavItem(id: .inbox, label: "Inbox", icon: .inbox, count: inboxUnread, attention: inboxUnread > 0))
-        }
-        if model.session?.allows("tasks") != false {
-            items.append(NavItem(id: .tasks, label: "Tasks", icon: .tasks))
-        }
-        if model.session?.allows("leads") != false {
-            items.append(NavItem(id: .leads, label: "Leads", icon: .leads))
         }
         items.append(NavItem(id: .feed, label: "Activity", icon: .activity))
         if Roles.canSeeSettings(role) {

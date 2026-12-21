@@ -74,8 +74,11 @@ struct JMButtonLabel: View {
             }
             if let title {
                 if cfSignIn {
+                    Text("G")
+                        .font(WarmEditorial.sans(16, weight: .bold))
+                        .foregroundStyle(Color.jmAccent)
                     Text(title)
-                        .font(CFType.font(17, .semibold))
+                        .font(WarmEditorial.sans(14, weight: .medium))
                         .lineLimit(1)
                 } else {
                     Text(title)
@@ -113,9 +116,12 @@ private struct JMButtonChrome<Label: View>: View {
     var cfSignIn: Bool
     @Environment(\.isEnabled) private var isEnabled
 
-    private var height: CGFloat { cfSignIn ? 52 : (tall ? JM.Size.touch : size.height) }
+    private var height: CGFloat { cfSignIn ? 52 : (tall ? 50 : size.height) }
+    private var radius: CGFloat { iconOnly ? height / 2 : 14 }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
 
     private var foreground: Color {
+        if !isEnabled && (kind == .primary || tall) && !cfSignIn { return .jmFgSecondary }
         if cfSignIn { return .cfFg }
         switch kind {
         case .primary: return .jmOnAccent
@@ -125,6 +131,7 @@ private struct JMButtonChrome<Label: View>: View {
     }
 
     private var fill: Color {
+        if !isEnabled && (kind == .primary || tall) && !cfSignIn { return .jmPanelRaised }
         if cfSignIn { return .cfSf }
         switch kind {
         case .primary: return pressed ? .jmAccentPressed : .jmAccent
@@ -134,7 +141,8 @@ private struct JMButtonChrome<Label: View>: View {
     }
 
     private var edge: Color {
-        if cfSignIn { return .cfBd }
+        if cfSignIn { return .jmBorderStrong }
+        if !isEnabled && (kind == .primary || tall) { return .jmBorder }
         guard kind == .secondary else { return .clear }
         return pressed ? .jmBorderStrong : .jmBorder
     }
@@ -142,13 +150,13 @@ private struct JMButtonChrome<Label: View>: View {
     var body: some View {
         label
             .foregroundStyle(foreground)
-            .padding(.horizontal, iconOnly ? 0 : size.padding)
+            .padding(.horizontal, iconOnly ? 0 : (cfSignIn ? 16 : size.padding))
             .frame(minWidth: iconOnly ? height : nil, maxWidth: wide ? .infinity : nil, minHeight: height)
             .frame(width: iconOnly ? height : nil)
-            .background(fill, in: Capsule())
-            .overlay(Capsule().strokeBorder(edge, lineWidth: 1))
-            .contentShape(Capsule())
-            .opacity(isEnabled ? 1 : JM.disabledOpacity)
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(edge, lineWidth: 1))
+            .contentShape(shape)
+            .opacity(isEnabled || kind == .primary || tall ? 1 : JM.disabledOpacity)
             .animation(JM.Motion.easeOut(JM.Motion.press), value: pressed)
     }
 }
@@ -337,17 +345,19 @@ struct JMField: View {
                 TextField("", text: $text, prompt: prompt)
             }
         }
-        .font(style.font())
+        .font(large ? WarmEditorial.sans(14) : style.font())
         .foregroundStyle(Color.jmFg)
         .multilineTextAlignment(.leading)
         .focused($focused)
         .onSubmit(onSubmit)
-        .padding(.horizontal, large ? JM.Space.s5 : JM.Space.s4)
-        .frame(height: large ? JM.Size.touch : JM.Size.control)
+        .padding(.horizontal, large ? 16 : JM.Space.s4)
+        .frame(height: large ? 50 : JM.Size.control)
         .frame(maxWidth: .infinity)
-        .background(Color.jmBg, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.jmBorderStrong, lineWidth: 1))
-        .jmFocusRing(focused, in: Capsule())
+        .background(Color.jmPanel, in: RoundedRectangle(cornerRadius: large ? 14 : JM.Radius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: large ? 14 : JM.Radius.lg, style: .continuous)
+                .strokeBorder(focused && large ? Color.jmAccent : Color.jmBorderStrong, lineWidth: 1))
+        .jmFocusRing(focused && !large, in: RoundedRectangle(cornerRadius: JM.Radius.lg, style: .continuous))
         .accessibilityLabel(placeholder)
     }
 }
