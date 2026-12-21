@@ -568,7 +568,8 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertGreaterThan(other.sessionStoreFailures, 0)
         XCTAssertEqual(other.sessionStoreError, "Keychain delete failed (status -25308)")
 
-        // And a read that fails leaves the person signed out, not half in.
+        // A read that fails leaves the person signed out for this launch,
+        // and leaves the saved session in place so the next launch can try.
         let blind = RefusingStore()
         try blind.inner.save(kept())
         blind.refuseLoad = true
@@ -576,7 +577,14 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertFalse(third.restoreSession())
         XCTAssertFalse(third.hasSession)
         XCTAssertEqual(third.sessionStoreFailures, 1)
-        XCTAssertNil(blind.inner.saved)
+        XCTAssertNotNil(blind.inner.saved, "a refused read must not wipe a still-valid session")
+        XCTAssertEqual(blind.inner.clears, 0)
+
+        // The canary: once the store can be read again, the same record signs in.
+        blind.refuseLoad = false
+        let fourth = try launch(server, blind)
+        XCTAssertTrue(fourth.restoreSession())
+        XCTAssertTrue(fourth.hasSession)
     }
 
     func testASavedSessionNeverPrintsACredential() throws {

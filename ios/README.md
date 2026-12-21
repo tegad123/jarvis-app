@@ -316,9 +316,11 @@ reached), when the address changes, when the account or team is deleted,
 and on any 401 other than a deletion confirmation the server turned away.
 A saved record with no tokens in it, which is what a session kept as a web
 cookie looks like to this build, is deleted at launch and the sign-in
-screen shows. If the server can't be reached at launch the sign-in screen
-shows and the session is kept; it is tried again when the app comes back to
-the front.
+screen shows. If the server can't be reached at launch the saved tokens
+stay, and the shell opens on who those tokens name; a 401 is what signs
+the phone out. Launch and a return to the front share one session check,
+and overlapping token refreshes share one trade, so a spent refresh token
+is never offered twice.
 
 How long that lasts is the server's rule: a sign-in lasts as long as the
 server keeps accepting the device's refresh token (`app/devices.py`).
