@@ -2,8 +2,8 @@
 
 A native SwiftUI app for one tenant's existing Jarvis API. It draws the web
 app's screens and copy natively, in the Warm Editorial layout: ivory surfaces,
-serif titles, and a bottom pill dock. Accents are Yamin's brand blue
-(`#2563EB` from `frontend/src/jm/tokens/tokens.css`). It is not a web view.
+serif titles, and a bottom pill dock. Accents are the midnight navy
+sampled from the app icon (`#101C38`). It is not a web view.
 The one thing the server gained for it is Sign in with Apple
 (`app/apple_signin.py`); see Sign-in below.
 
@@ -24,7 +24,7 @@ The one thing the server gained for it is Sign in with Apple
 | `JarvisApp/JarvisApp/Preview/Previews.swift` | A `#Preview` per reference screenshot, on the same invented rows, with times in America/Chicago whatever the Mac's zone. |
 | `JarvisApp/JarvisApp/Preview/LaunchPreview.swift` | Debug builds only: `-JarvisPreview <nn>` opens the app on that preview. |
 | `JarvisApp/JarvisApp/Fonts/` | Geist Regular, Medium and SemiBold (SIL Open Font License, `OFL.txt`), the web's typeface. |
-| `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (brand blue `#2563EB`) and `AppIcon`. |
+| `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (logo navy `#101C38`) and `AppIcon`. |
 | `reference/web/` | A stub server and a headless-Chrome capture of every web screen at phone size; `screens/` holds the pictures. |
 | `reference/typecheck/` | A Linux type-check of the app's sources against a hand-written copy of the SwiftUI declarations they use, and tests of the app's layout arithmetic. |
 

@@ -3,9 +3,9 @@ import SwiftUI
 import UIKit
 #endif
 
-// Warm Editorial surfaces, with Yamin's brand blue from
-// frontend/src/jm/tokens/tokens.css (--jm-accent #2563EB). Both the light
-// and the dark branch are the same warm palette: this redesign is light only.
+// Warm Editorial surfaces. The accent is the midnight navy sampled from
+// AppIcon-1024.png (#101C38). Both branches are the same warm palette:
+// this redesign is light only.
 
 // MARK: - Colour
 
@@ -26,18 +26,18 @@ extension Color {
     static let jmFgSecondary = Color.jm(dark: 0x7A7367, light: 0x7A7367)
     /// Ink on a dark fill. Kept for marks that sit on ink.
     static let jmOnFg = Color.jm(dark: 0xFFFDF9, light: 0xFFFDF9)
-    /// --jm-accent #2563EB
-    static let jmAccent = Color.jm(dark: 0x2563EB, light: 0x2563EB)
-    /// --jm-accent-hover #1D4ED8
-    static let jmAccentPressed = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
-    /// --jm-on-accent
+    /// Logo navy #101C38, sampled from AppIcon-1024.png.
+    static let jmAccent = Color.jm(dark: 0x101C38, light: 0x101C38)
+    /// Pressed navy #0C152A: #101C38 at 75% (25% toward black).
+    static let jmAccentPressed = Color.jm(dark: 0x0C152A, light: 0x0C152A)
+    /// White on the navy fill.
     static let jmOnAccent = Color.jm(dark: 0xFFFFFF, light: 0xFFFFFF)
-    /// --jm-accent-text, light
-    static let jmAccentText = Color.jm(dark: 0x2563EB, light: 0x2563EB)
-    /// --jm-accent-soft, light: #2563EB at 12%.
-    static let jmAccentSoft = Color.jm(dark: 0x2563EB, light: 0x2563EB, darkAlpha: 0.12, lightAlpha: 0.12)
-    /// --jm-accent-soft-text, light
-    static let jmAccentSoftText = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
+    /// Navy used as text on the ivory canvas.
+    static let jmAccentText = Color.jm(dark: 0x101C38, light: 0x101C38)
+    /// 12% wash of #101C38.
+    static let jmAccentSoft = Color.jm(dark: 0x101C38, light: 0x101C38, darkAlpha: 0.12, lightAlpha: 0.12)
+    /// Navy text on that wash.
+    static let jmAccentSoftText = Color.jm(dark: 0x101C38, light: 0x101C38)
     /// --jm-error
     static let jmError = Color.jm(dark: 0xEF4444, light: 0xEF4444)
     /// --jm-scrim

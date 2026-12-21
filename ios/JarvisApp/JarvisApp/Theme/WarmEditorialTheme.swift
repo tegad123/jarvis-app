@@ -5,10 +5,10 @@ import JarvisKit
 //
 // Surfaces, type and spacing follow the approved mock: ivory canvas, white
 // cards, hairline borders, editorial serif headings, a solid pill dock.
-// Accents are Yamin's existing brand blue, not the mock's brass:
-// frontend/src/jm/tokens/tokens.css and design/jarvis-mono/brand-book.md.
-//   fill #2563EB, pressed #1D4ED8, on-accent #FFFFFF,
-//   text #2563EB, soft text #1D4ED8, soft wash 12%.
+// Accents are the midnight navy sampled from the app icon
+// (AppIcon-1024.png, every corner and the flat background: #101C38).
+//   fill #101C38, pressed #0C152A (that navy at 75%, 25% toward black),
+//   on-accent #FFFFFF, text #101C38, soft wash 12%.
 // No Liquid Glass, no frosted blur, no dark canvas.
 
 enum WarmEditorial {
@@ -21,16 +21,16 @@ enum WarmEditorial {
     static let taupeLight = Color(hex: 0x9A9285)
     static let border = Color(hex: 0x2A2823, alpha: 0.09)
     static let borderStrong = Color(hex: 0x2A2823, alpha: 0.14)
-    /// --jm-accent, the same blue in light and dark on the web.
-    static let blue = Color(hex: 0x2563EB)
-    /// --jm-accent-hover
-    static let bluePressed = Color(hex: 0x1D4ED8)
-    /// --jm-on-accent
+    /// Logo navy, sampled from AppIcon-1024.png.
+    static let blue = Color(hex: 0x101C38)
+    /// Same navy mixed 25% toward black: 16,28,56 × 0.75 → #0C152A.
+    static let bluePressed = Color(hex: 0x0C152A)
+    /// Ink on the navy fill.
     static let onBlue = Color(hex: 0xFFFFFF)
-    /// --jm-accent-soft, light
-    static let blueSoft = Color(hex: 0x2563EB, alpha: 0.12)
-    /// --jm-accent-soft-text, light
-    static let blueSoftText = Color(hex: 0x1D4ED8)
+    /// 12% wash of the logo navy, for chips and quiet highlights.
+    static let blueSoft = Color(hex: 0x101C38, alpha: 0.12)
+    /// Navy text on the ivory canvas and on the soft wash.
+    static let blueSoftText = Color(hex: 0x101C38)
     /// --jm-error
     static let error = Color(hex: 0xEF4444)
 
@@ -214,7 +214,7 @@ struct WarmDock: View {
                     .background(selected ? WarmEditorial.blue : WarmEditorial.surface, in: Circle())
                     .overlay(Circle().strokeBorder(selected ? WarmEditorial.blue : WarmEditorial.borderStrong, lineWidth: 1))
                     .shadow(
-                        color: Color(hex: selected ? 0x2563EB : 0x2A2823, alpha: selected ? 0.28 : 0.12),
+                        color: Color(hex: selected ? 0x101C38 : 0x2A2823, alpha: selected ? 0.28 : 0.12),
                         radius: 8, x: 0, y: 4)
                     .offset(y: -10)
                 Text("Ask")

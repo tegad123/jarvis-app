@@ -13,20 +13,20 @@ extension Color {
     static let cfFg = Color.jm(dark: 0x2A2823, light: 0x2A2823)
     static let cfF2 = Color.jm(dark: 0x7A7367, light: 0x7A7367)
     static let cfF3 = Color.jm(dark: 0x9A9285, light: 0x9A9285)
-    /// Brand blue, --jm-accent #2563EB.
-    static let cfAc = Color.jm(dark: 0x2563EB, light: 0x2563EB)
-    /// Text on the brand blue.
+    /// Logo navy #101C38, sampled from AppIcon-1024.png.
+    static let cfAc = Color.jm(dark: 0x101C38, light: 0x101C38)
+    /// White on the navy fill.
     static let cfOn = Color.jm(dark: 0xFFFFFF, light: 0xFFFFFF)
-    /// Done. The brand book draws the done check in the accent.
-    static let cfOk = Color.jm(dark: 0x2563EB, light: 0x2563EB)
-    /// Needs you: the pressed blue, not a gold warning.
-    static let cfWn = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
+    /// Done checks use the logo navy.
+    static let cfOk = Color.jm(dark: 0x101C38, light: 0x101C38)
+    /// Needs you: the same navy, not a gold warning.
+    static let cfWn = Color.jm(dark: 0x101C38, light: 0x101C38)
     static let cfDg = Color.jm(dark: 0xEF4444, light: 0xEF4444)
     static let cfScrim = Color.jm(dark: 0x2A2823, light: 0x2A2823, darkAlpha: 0.32, lightAlpha: 0.32)
     static let cfHot = Color.jm(dark: 0xEF4444, light: 0xEF4444)
-    static let cfWarm = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
-    /// Cold leads use the brand blue.
-    static let cfCold = Color.jm(dark: 0x2563EB, light: 0x2563EB)
+    static let cfWarm = Color.jm(dark: 0x101C38, light: 0x101C38)
+    /// Cold leads use the logo navy.
+    static let cfCold = Color.jm(dark: 0x101C38, light: 0x101C38)
 }
 
 enum CFType {
