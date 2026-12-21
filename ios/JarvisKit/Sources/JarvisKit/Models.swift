@@ -13,6 +13,18 @@ public struct SessionInfo: Decodable, Equatable {
     public var displayName: String?
     public var features: [String: Bool]?
 
+    public init(
+        ok: Bool? = nil, authenticated: Bool? = nil, personKey: String? = nil,
+        role: String? = nil, displayName: String? = nil, features: [String: Bool]? = nil
+    ) {
+        self.ok = ok
+        self.authenticated = authenticated
+        self.personKey = personKey
+        self.role = role
+        self.displayName = displayName
+        self.features = features
+    }
+
     enum CodingKeys: String, CodingKey {
         case ok, authenticated, role, features
         case personKey = "person_key"

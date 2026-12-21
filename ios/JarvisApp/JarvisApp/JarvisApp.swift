@@ -52,6 +52,9 @@ final class AppModel: ObservableObject {
     /// property is the retain; the sheet itself lives on the coordinator
     /// this owner holds.
     let webSignIn: WebSignInOwner
+    /// Launch and a return to the front can both ask to resume. They share
+    /// one check so two refreshes cannot spend the same token.
+    private var resumeInFlight: Task<Void, Never>?
 
     init() {
         webSignIn = .shared
@@ -145,14 +148,34 @@ final class AppModel: ObservableObject {
 
     /// Asks the server about a session restored from the Keychain, as the
     /// web asks about its cookie on load. A 401 removes it (JarvisKit does
-    /// that) and shows sign-in. If the server cannot be reached the session
-    /// is kept and sign-in is shown, as on the web; it is asked about again
-    /// the next time the app comes to the front.
+    /// that) and shows sign-in. If the server cannot be reached the saved
+    /// tokens stay, and the shell opens on who those tokens name; the next
+    /// successful call fills in the rest. A second resume while one is in
+    /// flight waits for that check rather than starting another.
     func resume() async {
+        if let resumeInFlight {
+            await resumeInFlight.value
+            return
+        }
+        let task = Task { await self.finishResume() }
+        resumeInFlight = task
+        await task.value
+        resumeInFlight = nil
+    }
+
+    private func finishResume() async {
         defer { checking = false }
         guard session == nil, client.hasSession else { return }
-        if let restored = try? await client.session() {
-            session = restored
+        do {
+            session = try await client.session()
+        } catch let error as JarvisError where error.isUnauthorized {
+            session = nil
+        } catch {
+            // Offline, a timeout, or a reply that could not be read: the
+            // Keychain copy is still good until the server says otherwise.
+            if client.hasSession {
+                session = client.restoredSession()
+            }
         }
     }
 

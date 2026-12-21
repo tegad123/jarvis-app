@@ -168,6 +168,10 @@ struct NDJSONParser {
 /// puts it back on the next launch, and it is removed on sign-out, when the
 /// address changes, and the moment the server answers 401. Without a store
 /// the session lasts as long as the process.
+///
+/// Refresh is serialised: the server spends a refresh token once, so two
+/// overlapping launch checks must share one trade rather than racing and
+/// signing the phone out.
 public final class JarvisClient {
     /// Where /app/start sends the one-time code. The server's default
     /// APP_MOBILE_REDIRECTS, and the app's URL scheme.
@@ -178,6 +182,7 @@ public final class JarvisClient {
     private var tokens: AppTokens?
     private var tokensExpire: Date?
     private let store: SessionStore?
+    private let refreshSerializer = RefreshSerializer()
     /// What the store holds, as far as this client knows, so an answer that
     /// changes nothing is not written again.
     private var stored: SavedSession?
@@ -220,6 +225,16 @@ public final class JarvisClient {
     /// the server still honours them is only known by asking (`session()`).
     public var hasSession: Bool { tokens != nil }
 
+    /// Who the restored tokens say is signed in, before `/api/session`
+    /// answers. Used when launch cannot reach the server: the shell can
+    /// open on this rather than treating a network failure as a sign-out.
+    public func restoredSession() -> SessionInfo? {
+        guard let tokens else { return nil }
+        return SessionInfo(
+            ok: true, authenticated: true, personKey: tokens.personKey,
+            role: tokens.role, displayName: nil, features: nil)
+    }
+
     // MARK: Staying signed in
 
     /// Puts back the session the store kept, if it belongs to this address.
@@ -235,8 +250,13 @@ public final class JarvisClient {
             saved = try store.load()
         } catch {
             storeFailed(error)
-            // Unreadable is as good as absent, and must not be read again.
-            do { try store.clear() } catch { storeFailed(error) }
+            // Unreadable data cannot sign a request, and must not be read
+            // again. A Keychain read that failed for another reason (the
+            // item was briefly unavailable) leaves the saved session alone
+            // so the next launch can try it.
+            if (error as? SessionStoreError) == .unreadable {
+                do { try store.clear() } catch { storeFailed(error) }
+            }
             return false
         }
         guard let saved else { return false }
@@ -1050,15 +1070,24 @@ public final class JarvisClient {
     }
 
     /// False when there is nothing to refresh. Throws 401 when the server
-    /// says this phone has to sign in again.
+    /// says this phone has to sign in again. Overlapping callers share one
+    /// trade: the server spends a refresh token on the first use.
     private func refreshTokens() async throws -> Bool {
+        try await refreshSerializer.run { try await self.performRefresh() }
+    }
+
+    private func performRefresh() async throws -> Bool {
         guard let current = tokens else { return false }
         let body = try Self.json(["device_id": current.deviceId, "refresh_token": current.refreshToken])
         var request = try makeRequest(method: "POST", path: "/api/app/refresh", body: body)
         request.setValue(nil, forHTTPHeaderField: "Authorization")
         let (data, response) = try await transport.send(request)
         guard (200..<300).contains(response.statusCode) else {
-            if response.statusCode == 401 { endSession() }
+            // A 401 for a token another caller already rotated is not a
+            // dead session: the newer pair is the one to keep.
+            if response.statusCode == 401, tokens?.refreshToken == current.refreshToken {
+                endSession()
+            }
             throw JarvisError.http(response.statusCode, APIDecoding.message(from: data, status: response.statusCode))
         }
         adopt(try APIDecoding.decode(AppTokens.self, from: data))
@@ -1146,6 +1175,20 @@ public final class JarvisClient {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         return id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
+    }
+}
+
+/// One refresh at a time. A second caller waits for the trade already in
+/// flight and then uses whatever tokens that trade left behind.
+private actor RefreshSerializer {
+    private var task: Task<Bool, Error>?
+
+    func run(_ work: @escaping () async throws -> Bool) async throws -> Bool {
+        if let task { return try await task.value }
+        let task = Task { try await work() }
+        self.task = task
+        defer { self.task = nil }
+        return try await task.value
     }
 }
 
