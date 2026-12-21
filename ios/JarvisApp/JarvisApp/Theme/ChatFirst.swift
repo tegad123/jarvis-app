@@ -5,25 +5,28 @@ import JarvisKit
 // The Jarvis Mono scale (JM, Geist) stays for the bubble wrap measurements.
 
 extension Color {
-    static let cfBg = Color.jm(dark: 0x0A0A0A, light: 0xFFFFFF)
-    static let cfSf = Color.jm(dark: 0x161616, light: 0xF4F4F4)
-    static let cfRs = Color.jm(dark: 0x222222, light: 0xE9E9E9)
-    static let cfBd = Color.jm(dark: 0x2C2C2C, light: 0xE0E0E0)
-    static let cfFg = Color.jm(dark: 0xF5F5F5, light: 0x0D0D0D)
-    static let cfF2 = Color.jm(dark: 0xA6A6A6, light: 0x5D5D5D)
-    static let cfF3 = Color.jm(dark: 0x8C8C8C, light: 0x6B6B6B)
-    /// Brand accent: white in dark mode, navy #101C38 in light mode.
-    static let cfAc = Color.jm(dark: 0xFFFFFF, light: 0x101C38)
-    /// Ink on the accent: navy on a white control, white on navy.
-    static let cfOn = Color.jm(dark: 0x101C38, light: 0xFFFFFF)
-    static let cfOk = Color.jm(dark: 0x4ADE80, light: 0x15803D)
-    static let cfWn = Color.jm(dark: 0xFBBF24, light: 0xB45309)
-    static let cfDg = Color.jm(dark: 0xF87171, light: 0xDC2626)
-    static let cfScrim = Color.jm(dark: 0x000000, light: 0x000000, darkAlpha: 0.60, lightAlpha: 0.35)
-    static let cfHot = Color.jm(dark: 0xF87171, light: 0xDC2626)
-    static let cfWarm = Color.jm(dark: 0xFBBF24, light: 0xB45309)
-    /// Cold leads. Navy in light mode, a light slate in dark mode, not royal blue.
-    static let cfCold = Color.jm(dark: 0xC5D0E6, light: 0x101C38)
+    /// Warm Editorial canvas. Both branches match: the app is light only.
+    static let cfBg = Color.jm(dark: 0xF6F1E9, light: 0xF6F1E9)
+    static let cfSf = Color.jm(dark: 0xFFFDF9, light: 0xFFFDF9)
+    static let cfRs = Color.jm(dark: 0xEFE8DC, light: 0xEFE8DC)
+    static let cfBd = Color.jm(dark: 0x2A2823, light: 0x2A2823, darkAlpha: 0.09, lightAlpha: 0.09)
+    static let cfFg = Color.jm(dark: 0x2A2823, light: 0x2A2823)
+    static let cfF2 = Color.jm(dark: 0x7A7367, light: 0x7A7367)
+    static let cfF3 = Color.jm(dark: 0x9A9285, light: 0x9A9285)
+    /// Brand blue, --jm-accent #2563EB.
+    static let cfAc = Color.jm(dark: 0x2563EB, light: 0x2563EB)
+    /// Text on the brand blue.
+    static let cfOn = Color.jm(dark: 0xFFFFFF, light: 0xFFFFFF)
+    /// Done. The brand book draws the done check in the accent.
+    static let cfOk = Color.jm(dark: 0x2563EB, light: 0x2563EB)
+    /// Needs you: the pressed blue, not a gold warning.
+    static let cfWn = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
+    static let cfDg = Color.jm(dark: 0xEF4444, light: 0xEF4444)
+    static let cfScrim = Color.jm(dark: 0x2A2823, light: 0x2A2823, darkAlpha: 0.32, lightAlpha: 0.32)
+    static let cfHot = Color.jm(dark: 0xEF4444, light: 0xEF4444)
+    static let cfWarm = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
+    /// Cold leads use the brand blue.
+    static let cfCold = Color.jm(dark: 0x2563EB, light: 0x2563EB)
 }
 
 enum CFType {
@@ -149,17 +152,53 @@ struct CFBar<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
+        if leading == .menu {
+            editorial
+        } else {
+            compact
+        }
+    }
+
+    /// Destination screens: initials on the left, the editorial title under them.
+    private var editorial: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 0) {
+                WarmAvatarButton(action: onLeading)
+                Spacer(minLength: 0)
+                trailing()
+            }
+            Text(title)
+                .font(WarmEditorial.serif(32))
+                .tracking(-0.64)
+                .foregroundStyle(Color.cfFg)
+                .lineLimit(2)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(WarmEditorial.sans(13))
+                    .foregroundStyle(Color.cfF2)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+    }
+
+    /// A conversation: back on the left, the channel name in the middle.
+    private var compact: some View {
         HStack(spacing: 0) {
             CFIconButton(name: leading, label: leadingLabel, action: onLeading)
             VStack(spacing: 0) {
                 Text(title)
-                    .font(CFType.font(subtitle == nil ? 17 : 16, .semibold))
+                    .font(WarmEditorial.serif(subtitle == nil ? 22 : 20))
                     .tracking(titleTracking)
                     .foregroundStyle(Color.cfFg)
                     .lineLimit(1)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(CFType.font(12, .regular))
+                        .font(WarmEditorial.sans(12))
                         .foregroundStyle(Color.cfF2)
                         .lineLimit(1)
                 }
@@ -264,16 +303,17 @@ struct CFSegment: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 36)
                         .background(
-                            on ? Color.cfRs : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            on ? WarmEditorial.surface : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .shadow(color: on ? Color(hex: 0x2A2823, alpha: 0.08) : .clear, radius: 3, x: 0, y: 1)
                 }
                 .buttonStyle(JMPlainStyle())
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(4)
+        .padding(3)
         .frame(height: 44)
-        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(WarmEditorial.stone, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 

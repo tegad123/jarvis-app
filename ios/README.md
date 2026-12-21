@@ -1,8 +1,9 @@
 # Jarvis iPhone client
 
-A native SwiftUI app for one tenant's existing Jarvis API. It is the web app
-(`frontend/`), screen for screen, drawn natively: the same navigation, layout,
-colours, type, icons and copy as the web's phone layout. It is not a web view.
+A native SwiftUI app for one tenant's existing Jarvis API. It draws the web
+app's screens and copy natively, in the Warm Editorial layout: ivory surfaces,
+serif titles, and a bottom pill dock. Accents are Yamin's brand blue
+(`#2563EB` from `frontend/src/jm/tokens/tokens.css`). It is not a web view.
 The one thing the server gained for it is Sign in with Apple
 (`app/apple_signin.py`); see Sign-in below.
 
@@ -11,7 +12,8 @@ The one thing the server gained for it is Sign in with Apple
 | Path | What it holds |
 | --- | --- |
 | `JarvisKit/` | The API client, models, wording and icon paths. Builds and tests on Linux. |
-| `JarvisApp/JarvisApp/Theme/JarvisTheme.swift` | The one theme file: every colour, space, radius, size, type step and motion value, copied from `frontend/src/jm/tokens/tokens.css`. |
+| `JarvisApp/JarvisApp/Theme/WarmEditorialTheme.swift` | Warm Editorial surfaces, the serif scale, the initials button, and the bottom dock. Accents are the brand blue. |
+| `JarvisApp/JarvisApp/Theme/JarvisTheme.swift` | Space, radius, size, type steps and motion, plus the warm palette mapped onto the old `jm` names. |
 | `JarvisApp/JarvisApp/Theme/IconView.swift` | Draws the web's own icon paths (`frontend/src/jm/shared/Icon.tsx`). |
 | `JarvisApp/JarvisApp/Components/` | Jarvis Mono components (`frontend/src/jm/*`) in SwiftUI. |
 | `JarvisApp/JarvisApp/Screens/` | One file per web screen. |
@@ -22,7 +24,7 @@ The one thing the server gained for it is Sign in with Apple
 | `JarvisApp/JarvisApp/Preview/Previews.swift` | A `#Preview` per reference screenshot, on the same invented rows, with times in America/Chicago whatever the Mac's zone. |
 | `JarvisApp/JarvisApp/Preview/LaunchPreview.swift` | Debug builds only: `-JarvisPreview <nn>` opens the app on that preview. |
 | `JarvisApp/JarvisApp/Fonts/` | Geist Regular, Medium and SemiBold (SIL Open Font License, `OFL.txt`), the web's typeface. |
-| `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (navy `#101C38` in light, white in dark) and `AppIcon`. |
+| `JarvisApp/JarvisApp/Assets.xcassets` | `AccentColor` (brand blue `#2563EB`) and `AppIcon`. |
 | `reference/web/` | A stub server and a headless-Chrome capture of every web screen at phone size; `screens/` holds the pictures. |
 | `reference/typecheck/` | A Linux type-check of the app's sources against a hand-written copy of the SwiftUI declarations they use, and tests of the app's layout arithmetic. |
 
@@ -43,7 +45,7 @@ preview named in the last column against the web picture in
 | Screen | Web source | SwiftUI source | Web picture | Preview |
 | --- | --- | --- | --- | --- |
 | Sign in | `frontend/src/screens/Login.tsx`, `jm/SignIn/SignIn.tsx` | `Screens/SignInScreen.swift` | `01-signin` | 01 |
-| Home (the sidebar, full width on a phone) | `frontend/src/components/Shell.tsx`, `jm/Sidebar/Sidebar.tsx`, `jm/ConversationRow` | `Screens/ShellView.swift` | `04-home`, `20-home-light`, `23-home-member` | 04, 20, 23 |
+| Ask home, and the initials menu (channels, Members, Activity, Settings) | `frontend/src/components/Shell.tsx`, `jm/Sidebar/Sidebar.tsx`, `jm/ConversationRow` | `Screens/ShellView.swift`, `Screens/ChatHome.swift` | `04-home`, `20-home-light`, `23-home-member` | 04, 20, 23 |
 | New channel, rename channel | `jm/NewChannelSheet/NewChannelSheet.tsx` | `Screens/ShellView.swift` (`NewChannelSheet`) | `05-new-channel-sheet` | 05 |
 | New category, rename, move a channel | `frontend/src/components/CategorySheet.tsx` | `Screens/ShellView.swift` (`CategorySheet`) | none | 05b |
 | Ask Jarvis and channels | `frontend/src/screens/Ask.tsx`, `jm/MessageBubble`, `jm/Composer`, `jm/StepList`, `jm/SystemLine`, `jm/FileChip` | `Screens/ChatScreen.swift` | `06-ask-direct`, `06b-ask-direct-empty`, `07-channel`, `09-channel-empty`, `21-ask-direct-light` | 06, 06b, 07, 09, 21 |

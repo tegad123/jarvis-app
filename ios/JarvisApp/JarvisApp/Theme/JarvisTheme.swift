@@ -3,47 +3,47 @@ import SwiftUI
 import UIKit
 #endif
 
-// Jarvis Mono, the web app's design system, as SwiftUI values. Every number
-// here is copied from frontend/src/jm/tokens/tokens.css; when a token changes
-// there, change it here and nowhere else.
+// Warm Editorial surfaces, with Yamin's brand blue from
+// frontend/src/jm/tokens/tokens.css (--jm-accent #2563EB). Both the light
+// and the dark branch are the same warm palette: this redesign is light only.
 
 // MARK: - Colour
 
 extension Color {
-    /// --jm-bg
-    static let jmBg = Color.jm(dark: 0x0A0A0A, light: 0xFFFFFF)
-    /// --jm-panel
-    static let jmPanel = Color.jm(dark: 0x161616, light: 0xF5F5F5)
-    /// --jm-panel-raised
-    static let jmPanelRaised = Color.jm(dark: 0x1F1F1F, light: 0xEBEBEB)
-    /// --jm-border
-    static let jmBorder = Color.jm(dark: 0x262626, light: 0xE5E5E5)
-    /// --jm-border-strong
-    static let jmBorderStrong = Color.jm(dark: 0x666666, light: 0x8A8A8A)
-    /// --jm-fg
-    static let jmFg = Color.jm(dark: 0xFFFFFF, light: 0x0A0A0A)
-    /// --jm-fg-secondary
-    static let jmFgSecondary = Color.jm(dark: 0x8A8A8A, light: 0x666666)
-    /// --jm-on-fg
-    static let jmOnFg = Color.jm(dark: 0x0A0A0A, light: 0xFFFFFF)
-    /// Brand accent. Light is navy #101C38; dark is white. Not the old royal blue.
-    static let jmAccent = Color.jm(dark: 0xFFFFFF, light: 0x101C38)
-    /// Pressed accent. Dark dims the white; light deepens the navy.
-    static let jmAccentPressed = Color.jm(dark: 0xE6E6E6, light: 0x0A1426)
-    /// Ink on the accent. Navy on the white dark-mode accent, white on navy.
-    static let jmOnAccent = Color.jm(dark: 0x101C38, light: 0xFFFFFF)
-    /// Accent used as text on the canvas.
-    static let jmAccentText = Color.jm(dark: 0xFFFFFF, light: 0x101C38)
-    /// A quiet wash of the accent.
-    static let jmAccentSoft = Color.jm(dark: 0xFFFFFF, light: 0x101C38, darkAlpha: 0.16, lightAlpha: 0.12)
-    /// Text on that wash. White on near-black, navy on near-white.
-    static let jmAccentSoftText = Color.jm(dark: 0xFFFFFF, light: 0x101C38)
+    /// Canvas. Ivory, not white and not black.
+    static let jmBg = Color.jm(dark: 0xF6F1E9, light: 0xF6F1E9)
+    /// Cards and assistant bubbles.
+    static let jmPanel = Color.jm(dark: 0xFFFDF9, light: 0xFFFDF9)
+    /// Stone wells, secondary fills.
+    static let jmPanelRaised = Color.jm(dark: 0xEFE8DC, light: 0xEFE8DC)
+    /// Hairline, rgba(42, 40, 35, 0.09).
+    static let jmBorder = Color.jm(dark: 0x2A2823, light: 0x2A2823, darkAlpha: 0.09, lightAlpha: 0.09)
+    /// Stronger hairline, rgba(42, 40, 35, 0.14).
+    static let jmBorderStrong = Color.jm(dark: 0x2A2823, light: 0x2A2823, darkAlpha: 0.14, lightAlpha: 0.14)
+    /// Ink.
+    static let jmFg = Color.jm(dark: 0x2A2823, light: 0x2A2823)
+    /// Taupe.
+    static let jmFgSecondary = Color.jm(dark: 0x7A7367, light: 0x7A7367)
+    /// Ink on a dark fill. Kept for marks that sit on ink.
+    static let jmOnFg = Color.jm(dark: 0xFFFDF9, light: 0xFFFDF9)
+    /// --jm-accent #2563EB
+    static let jmAccent = Color.jm(dark: 0x2563EB, light: 0x2563EB)
+    /// --jm-accent-hover #1D4ED8
+    static let jmAccentPressed = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
+    /// --jm-on-accent
+    static let jmOnAccent = Color.jm(dark: 0xFFFFFF, light: 0xFFFFFF)
+    /// --jm-accent-text, light
+    static let jmAccentText = Color.jm(dark: 0x2563EB, light: 0x2563EB)
+    /// --jm-accent-soft, light: #2563EB at 12%.
+    static let jmAccentSoft = Color.jm(dark: 0x2563EB, light: 0x2563EB, darkAlpha: 0.12, lightAlpha: 0.12)
+    /// --jm-accent-soft-text, light
+    static let jmAccentSoftText = Color.jm(dark: 0x1D4ED8, light: 0x1D4ED8)
     /// --jm-error
     static let jmError = Color.jm(dark: 0xEF4444, light: 0xEF4444)
     /// --jm-scrim
-    static let jmScrim = Color.jm(dark: 0x000000, light: 0x0A0A0A, darkAlpha: 0.6, lightAlpha: 0.32)
-    /// The colour of --jm-shadow-float
-    static let jmShadow = Color.jm(dark: 0x000000, light: 0x0A0A0A, darkAlpha: 0.6, lightAlpha: 0.12)
+    static let jmScrim = Color.jm(dark: 0x2A2823, light: 0x2A2823, darkAlpha: 0.32, lightAlpha: 0.32)
+    /// Soft warm shadow.
+    static let jmShadow = Color.jm(dark: 0x2A2823, light: 0x2A2823, darkAlpha: 0.12, lightAlpha: 0.12)
 
     /// The open-house tracker's own temperature swatches (jm/LeadRow).
     static let jmHot = Color(hex: 0xFFC7CE)
@@ -156,11 +156,17 @@ struct JMTextStyle {
     var line: CGFloat
     var weight: JMWeight
     var tracking: CGFloat = 0
+    /// Editorial headings use the system serif. Body and UI stay sans.
+    var serif = false
 
     /// --jm-type-display
     static let display = JMTextStyle(size: 28, line: 34, weight: .semibold, tracking: -0.02)
     /// --jm-type-title
     static let title = JMTextStyle(size: 20, line: 26, weight: .semibold, tracking: -0.01)
+    /// Screen titles in the Warm Editorial scale.
+    static let editorial = JMTextStyle(size: 32, line: 36, weight: .medium, tracking: -0.02, serif: true)
+    /// The Yamin wordmark on Connect and Sign In.
+    static let wordmark = JMTextStyle(size: 46, line: 50, weight: .medium, tracking: -0.02, serif: true)
     /// --jm-type-heading
     static let heading = JMTextStyle(size: 16, line: 22, weight: .semibold, tracking: -0.005)
     /// --jm-type-body
@@ -178,7 +184,10 @@ struct JMTextStyle {
     private static let naturalLine: CGFloat = 1.3
 
     func font(_ override: JMWeight? = nil) -> Font {
-        Font.custom((override ?? weight).fontName, size: size)
+        if serif {
+            return .system(size: size, weight: .medium, design: .serif)
+        }
+        return Font.custom((override ?? weight).fontName, size: size)
     }
 
     /// What has to be added to the font's own line to reach the token's.

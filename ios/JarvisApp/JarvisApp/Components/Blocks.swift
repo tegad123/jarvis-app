@@ -54,14 +54,7 @@ struct MenuButton: View {
 
     var body: some View {
         if let menu {
-            Button(action: menu) {
-                CFIcon(name: .menu, size: 22)
-                    .foregroundStyle(Color.cfFg)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(JMPlainStyle())
-            .accessibilityLabel("Menu")
+            WarmAvatarButton(action: menu)
         }
     }
 }
@@ -95,9 +88,9 @@ struct Page<Actions: View, Content: View>: View {
                         MenuButton()
                         BackButton()
                         Text(title)
-                            .jmText(.title)
+                            .jmText(.editorial)
                             .foregroundStyle(Color.jmFg)
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityAddTraits(.isHeader)
                         actions()
@@ -136,9 +129,9 @@ struct PageHeader<Actions: View>: View {
                 MenuButton()
                 BackButton()
                 Text(title)
-                    .jmText(.title)
+                    .jmText(.editorial)
                     .foregroundStyle(Color.jmFg)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                 actions()

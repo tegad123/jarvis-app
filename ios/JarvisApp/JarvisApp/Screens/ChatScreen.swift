@@ -6,6 +6,7 @@ import JarvisKit
 struct ChatScreen: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.jmMenu) private var menu
+    @Environment(\.jmBack) private var back
 
     var thread: ThreadItem
     var people: [PersonChoice]
@@ -210,7 +211,7 @@ struct ChatScreen: View {
                 )
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
-                .padding(.bottom, 30)
+                .padding(.bottom, 8)
                 .frame(maxWidth: .infinity)
             }
         }
@@ -290,10 +291,11 @@ struct ChatScreen: View {
             hairline: channel,
             leading: channel ? .back : .menu,
             leadingLabel: channel ? "Back" : "Menu",
-            onLeading: { menu?() }
+            onLeading: { channel ? back?() : menu?() }
         ) {
             if channel {
                 HStack(spacing: 0) {
+                    CFIconButton(name: .folder, label: "Channels") { menu?() }
                     if canManageMembers {
                         CFIconButton(name: .plus, label: "Add members") {
                             membersAdding = true
@@ -303,7 +305,10 @@ struct ChatScreen: View {
                     CFIconButton(name: .members, label: "Members of \(thread.name)") { membersOpen = true }
                 }
             } else {
-                CFIconButton(name: .compose, label: "New chat", action: onNewChat)
+                HStack(spacing: 0) {
+                    CFIconButton(name: .folder, label: "Channels") { menu?() }
+                    CFIconButton(name: .compose, label: "New chat", action: onNewChat)
+                }
             }
         }
     }
@@ -971,12 +976,28 @@ struct MessageBubble: View {
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .foregroundStyle(Color.cfFg)
-                .padding(.horizontal, mine ? 16 : 0)
-                .padding(.vertical, mine ? 11 : 0)
+                .foregroundStyle(mine ? Color.cfOn : Color.cfFg)
+                .padding(.horizontal, mine ? 14 : 14)
+                .padding(.vertical, mine ? 11 : 11)
                 .background {
                     if mine {
-                        RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.cfRs)
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 18, bottomLeadingRadius: 18,
+                            bottomTrailingRadius: 6, topTrailingRadius: 18, style: .continuous)
+                            .fill(Color.cfAc)
+                    } else {
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 18, bottomLeadingRadius: 6,
+                            bottomTrailingRadius: 18, topTrailingRadius: 18, style: .continuous)
+                            .fill(Color.cfSf)
+                    }
+                }
+                .overlay {
+                    if !mine {
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 18, bottomLeadingRadius: 6,
+                            bottomTrailingRadius: 18, topTrailingRadius: 18, style: .continuous)
+                            .strokeBorder(Color.cfBd, lineWidth: 1)
                     }
                 }
                 .frame(maxWidth: mine ? 280 : .infinity, alignment: side)
@@ -1520,8 +1541,8 @@ struct Composer: View {
             }
         }
         .padding(5)
-        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Color.cfBd, lineWidth: 1))
+        .background(WarmEditorial.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(WarmEditorial.borderStrong, lineWidth: 1))
         .animation(JM.Motion.easeOut(JM.Motion.press), value: focused)
         .overlay(alignment: .topLeading) {
             if !options.isEmpty {

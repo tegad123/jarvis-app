@@ -308,7 +308,7 @@ struct ApprovalCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .warmCard(radius: 16)
     }
 }
 
@@ -357,7 +357,7 @@ private struct ReviewTaskCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.cfSf, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .warmCard(radius: 16)
     }
 }
 

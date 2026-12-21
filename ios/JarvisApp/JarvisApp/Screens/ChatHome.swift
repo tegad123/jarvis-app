@@ -3,6 +3,8 @@ import JarvisKit
 
 /// New-chat home from the chat-first mockup. A tapped suggestion is sent.
 struct ChatHome: View {
+    @EnvironmentObject private var model: AppModel
+
     var name: String
     var approvalCount: Int
     var unreadCount: Int
@@ -28,18 +30,6 @@ struct ChatHome: View {
         return "\(hello), \(first)"
     }
 
-    private var needing: Int {
-        (approvalCount > 0 ? 1 : 0) + (showInbox && unreadCount > 0 ? 1 : 0) + (showLeads && followUpCount > 0 ? 1 : 0)
-    }
-
-    private var subline: String {
-        switch needing {
-        case 0: return "Nothing needs you right now."
-        case 1: return "One thing needs you today."
-        default: return "\(needing == 2 ? "Two" : "\(needing)") things need you today."
-        }
-    }
-
     /// SF Symbols that exist on iOS 17. The lead row is a paper plane, not the
     /// compose pencil: that pencil is the new-chat control.
     private var suggestions: [(String, String)] {
@@ -50,79 +40,112 @@ struct ChatHome: View {
         ]
     }
 
+    private var todayLine: String? {
+        var parts: [String] = []
+        if approvalCount > 0 {
+            parts.append("\(approvalCount) approval\(approvalCount == 1 ? "" : "s") waiting")
+        }
+        if showLeads && followUpCount > 0 {
+            parts.append("\(followUpCount) follow-up\(followUpCount == 1 ? "" : "s") due")
+        }
+        if showInbox && unreadCount > 0 {
+            parts.append("\(unreadCount) unread")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "  ·  ")
+    }
+
+    private func openToday() {
+        if approvalCount > 0 { onOpen(.approvals) }
+        else if showLeads && followUpCount > 0 { onOpen(.leads) }
+        else if showInbox && unreadCount > 0 { onOpen(.inbox) }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            CFBar(title: "Yamin", titleTracking: -0.17, onLeading: onMenu) {
+            HStack(spacing: 0) {
+                WarmAvatarButton(action: onMenu)
+                Spacer(minLength: 0)
+                WarmTeamTag(title: WarmEditorial.teamTag(host: model.client.origin?.host), action: onMenu)
                 Button(action: onCompose) {
                     Image(systemName: "square.and.pencil")
-                        .font(.system(size: 20, weight: .regular))
-                        .foregroundStyle(Color.cfFg)
+                        .font(.system(size: 18, weight: .regular))
+                        .foregroundStyle(WarmEditorial.ink)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(JMPlainStyle())
                 .accessibilityLabel("New chat")
             }
-            VStack(spacing: 14) {
-                Spacer(minLength: 0)
-                CFIcon(name: .sparkle, size: 40)
-                    .foregroundStyle(Color.cfFg)
-                    .accessibilityHidden(true)
-                Text(greeting)
-                    .font(CFType.font(28, .semibold))
-                    .tracking(-0.56)
-                    .foregroundStyle(Color.cfFg)
-                    .multilineTextAlignment(.center)
-                Text(subline)
-                    .font(CFType.font(16, .regular))
-                    .foregroundStyle(Color.cfF2)
-                    .multilineTextAlignment(.center)
-                FlowLayout(spacing: 8, lineSpacing: 8) {
-                    if approvalCount > 0 {
-                        chip("\(approvalCount) approval\(approvalCount == 1 ? "" : "s")", dot: true) { onOpen(.approvals) }
-                    }
-                    if showInbox && unreadCount > 0 {
-                        chip("\(unreadCount) unread", dot: true) { onOpen(.inbox) }
-                    }
-                    if showLeads && followUpCount > 0 {
-                        chip("\(followUpCount) follow-up\(followUpCount == 1 ? "" : "s")", dot: false) { onOpen(.leads) }
-                    }
-                }
-                .padding(.top, 6)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            VStack(spacing: 0) {
-                ForEach(suggestions, id: \.1) { symbol, line in
-                    Button {
-                        onSend(line)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: symbol)
-                                .font(.system(size: 18, weight: .regular))
-                                .frame(width: 18, height: 18)
-                            Text(line)
-                                .font(CFType.font(15, .regular))
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .foregroundStyle(Color.cfF2)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 48)
-                        .overlay(alignment: .top) { Rectangle().fill(Color.cfBd).frame(height: 1) }
-                    }
-                    .buttonStyle(JMPlainStyle())
-                }
-            }
             .padding(.horizontal, 12)
-            .padding(.bottom, 4)
+            .padding(.top, 2)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(greeting)
+                        .font(WarmEditorial.serif(31))
+                        .tracking(-0.62)
+                        .foregroundStyle(WarmEditorial.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if let todayLine {
+                        Button(action: openToday) {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("TODAY")
+                                        .font(WarmEditorial.sans(11, weight: .medium))
+                                        .tracking(0.7)
+                                        .foregroundStyle(WarmEditorial.blue)
+                                    Text(todayLine)
+                                        .font(WarmEditorial.sans(13))
+                                        .foregroundStyle(WarmEditorial.ink)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(WarmEditorial.taupeLight)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .warmCard(radius: 18)
+                        }
+                        .buttonStyle(JMPlainStyle())
+                    }
+                    VStack(spacing: 0) {
+                        ForEach(suggestions, id: \.1) { symbol, line in
+                            Button {
+                                onSend(line)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: symbol)
+                                        .font(.system(size: 16, weight: .regular))
+                                        .foregroundStyle(WarmEditorial.blue)
+                                        .frame(width: 18, height: 18)
+                                    Text(line)
+                                        .font(WarmEditorial.sans(15))
+                                        .foregroundStyle(WarmEditorial.taupe)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 48)
+                            }
+                            .buttonStyle(JMPlainStyle())
+                        }
+                    }
+                    .warmCard(radius: 16)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
 
             Composer(
                 text: $draft,
-                placeholder: "Ask anything",
+                placeholder: "Ask Yamin...",
                 label: "Ask Yamin",
                 fieldSize: 16,
                 attachments: [],
@@ -135,30 +158,11 @@ struct ChatHome: View {
                 onProblem: { _ in },
                 onRemove: { _ in }
             )
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 30)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
         }
-        .background(Color.cfBg.ignoresSafeArea())
-    }
-
-    private func chip(_ title: String, dot: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                if dot {
-                    Circle().fill(Color.cfAc).frame(width: 7, height: 7)
-                }
-                Text(title)
-                    .font(CFType.font(14, .medium))
-                    .foregroundStyle(Color.cfFg)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .overlay(Capsule().strokeBorder(Color.cfBd, lineWidth: 1))
-        }
-        .buttonStyle(JMPlainStyle())
+        .background(WarmEditorial.canvas.ignoresSafeArea())
     }
 }
 
