@@ -55,6 +55,7 @@ enum LaunchPreview {
         case "10": Stage { ShellView(route: .nav(.feed)) }
         case "11": Stage { ShellView(route: .nav(.approvals)) }
         case "12": Stage { ShellView(route: .nav(.inbox)) }
+        case "12b": Stage { ShellView(route: .nav(.channels)) }
         case "13": Stage { ShellView(route: .nav(.tasks)) }
         case "14": Stage { TasksScreen(people: previewPeople, composing: true) }
         case "15": Stage { ShellView(route: .nav(.leads)) }
@@ -67,6 +68,8 @@ enum LaunchPreview {
         case "22": Stage(light: true) { ShellView(route: .nav(.leads)) }
         case "22b": Stage(light: true) { ShellView(route: .nav(.settings)) }
         case "23": Stage(.member) { ShellView() }
+        case "23b": Stage(.member) { ShellView(route: .nav(.channels)) }
+        case "23c": Stage(.member) { ShellView(menu: true) }
         default:
             // Never another screen in its place: a picture of the wrong
             // screen would pass for the one that was asked for.

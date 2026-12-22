@@ -114,7 +114,7 @@ struct WarmTeamTag: View {
 }
 
 enum WarmTab: String, Identifiable, Equatable {
-    case tasks, leads, ask, inbox, approvals
+    case tasks, leads, ask, channels, approvals
 
     var id: String { rawValue }
 
@@ -123,7 +123,7 @@ enum WarmTab: String, Identifiable, Equatable {
         case .tasks: return "Tasks"
         case .leads: return "Leads"
         case .ask: return "Ask"
-        case .inbox: return "Inbox"
+        case .channels: return "Channels"
         case .approvals: return "Approvals"
         }
     }
@@ -134,7 +134,7 @@ enum WarmTab: String, Identifiable, Equatable {
         case .tasks: return "checkmark.square"
         case .leads: return "person"
         case .ask: return "bubble.left"
-        case .inbox: return "envelope"
+        case .channels: return "bubble.left.and.bubble.right"
         case .approvals: return "doc.text"
         }
     }
@@ -145,6 +145,7 @@ struct WarmDock: View {
     var tabs: [WarmTab]
     var selected: WarmTab?
     var approvalCount: Int
+    var channelCount: Int = 0
     var onSelect: (WarmTab) -> Void
 
     var body: some View {
@@ -176,8 +177,8 @@ struct WarmDock: View {
                     Image(systemName: tab.symbol)
                         .font(.system(size: 18, weight: on ? .semibold : .regular))
                         .frame(width: 24, height: 22)
-                    if tab == .approvals && approvalCount > 0 {
-                        Text(approvalCount > 99 ? "99" : "\(approvalCount)")
+                    if let badge = tabBadge(tab) {
+                        Text(badge > 99 ? "99" : "\(badge)")
                             .font(WarmEditorial.sans(10, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(WarmEditorial.onBlue)
@@ -199,9 +200,24 @@ struct WarmDock: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(JMPlainStyle())
-        .accessibilityLabel(tab == .approvals && approvalCount > 0
-            ? "Approvals, \(approvalCount) waiting" : tab.label)
+        .accessibilityLabel(tabAccessibility(tab))
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func tabBadge(_ tab: WarmTab) -> Int? {
+        if tab == .approvals && approvalCount > 0 { return approvalCount }
+        if tab == .channels && channelCount > 0 { return channelCount }
+        return nil
+    }
+
+    private func tabAccessibility(_ tab: WarmTab) -> String {
+        if tab == .approvals && approvalCount > 0 {
+            return "Approvals, \(approvalCount) waiting"
+        }
+        if tab == .channels && channelCount > 0 {
+            return "Channels, \(channelCount) unread"
+        }
+        return tab.label
     }
 
     private func askButton(selected: Bool) -> some View {
