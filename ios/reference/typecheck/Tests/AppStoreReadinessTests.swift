@@ -87,8 +87,13 @@ final class AppStoreReadinessTests: XCTestCase {
 
     func testTheOnlyEntitlementIsSignInWithApple() throws {
         let entitlements = try plist("Config/JarvisApp.entitlements")
-        XCTAssertEqual(Array(entitlements.keys), ["com.apple.developer.applesignin"])
+        // Push is the other capability APP_STORE.md lists. Dictionary key
+        // order is not stable, so this compares a set.
+        XCTAssertEqual(
+            Set(entitlements.keys),
+            Set(["com.apple.developer.applesignin", "aps-environment"]))
         XCTAssertEqual(entitlements["com.apple.developer.applesignin"] as? [String], ["Default"])
+        XCTAssertEqual(entitlements["aps-environment"] as? String, "development")
     }
 
     func testThereIsNoInAppPurchaseCode() {
@@ -363,12 +368,15 @@ final class AppStoreReadinessTests: XCTestCase {
     func testTheChannelMentionAPersonSeesIsYamin() throws {
         let chat = try text("JarvisApp/Screens/ChatScreen.swift")
         let settings = try text("JarvisApp/Screens/SettingsScreen.swift")
+        let shell = try text("JarvisApp/Screens/ShellView.swift")
         let fixtures = try String(
             contentsOf: Self.ios.appendingPathComponent("JarvisKit/Sources/JarvisKit/PreviewFixtures.swift"), encoding: .utf8)
         XCTAssertTrue(chat.contains("Message \\(title) · @yamin to ask Yamin"))
         XCTAssertTrue(chat.contains("Type @yamin when you want Yamin to answer."))
         XCTAssertTrue(chat.contains("name: \"yamin\""))
-        XCTAssertTrue(chat.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
+        // The fallback call-name list lives on the shell, which loads the
+        // server's names; ChatScreen only defaults to yamin.
+        XCTAssertTrue(shell.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
         XCTAssertFalse(chat.contains("@jarvis"))
         XCTAssertTrue(settings.contains("Only when someone types @yamin"))
         XCTAssertFalse(settings.contains("@jarvis"))

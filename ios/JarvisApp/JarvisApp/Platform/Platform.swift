@@ -17,13 +17,26 @@ struct PickedFile {
     var data: Data
 }
 
+/// Why a pick never became a `PickedFile`. Shown in the composer.
+enum PhotoPickProblem: Error {
+    case message(String)
+
+    var text: String {
+        switch self {
+        case .message(let text): return text
+        }
+    }
+}
+
 /// Matches the server's per-file cap, so the app can refuse before uploading.
-let maxUploadBytes = 10 * 1024 * 1024
+let maxUploadBytes = ChatPhoto.maxUploadBytes
 
 #if canImport(UIKit)
 import UIKit
 import CoreText
 import AuthenticationServices
+import CoreTransferable
+import ImageIO
 import PhotosUI
 import QuickLook
 import UniformTypeIdentifiers
@@ -54,12 +67,16 @@ enum Platform {
     /// The web re-encodes every photo to a JPEG no longer than 2000px on its
     /// long edge (lib/attachments.ts); so does the phone. Nil when the data
     /// is not an image the phone can read.
+    ///
+    /// `UIImage(data:)` reads JPEG, PNG and screenshots. HEIC from the
+    /// library sometimes fails that path, so ImageIO is the fallback and
+    /// applies the EXIF transform while it thumbnails.
     static func preparedPhoto(_ data: Data, maxEdge: CGFloat = 2000, quality: CGFloat = 0.85) -> Data? {
-        guard let image = UIImage(data: data) else { return nil }
+        guard let image = UIImage(data: data) ?? imageIOPhoto(data, maxEdge: maxEdge) else { return nil }
         let longest = max(image.size.width, image.size.height)
         guard longest > 0 else { return nil }
         let scale = min(1, maxEdge / longest)
-        let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
+        let size = CGSize(width: max(1, (image.size.width * scale).rounded()), height: max(1, (image.size.height * scale).rounded()))
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true
@@ -67,6 +84,36 @@ enum Platform {
         return renderer.jpegData(withCompressionQuality: quality) { _ in
             image.draw(in: CGRect(origin: .zero, size: size))
         }
+    }
+
+    /// Decodes HEIC and other ImageIO types, honouring orientation, at most
+    /// `maxEdge` on the long side.
+    static func imageIOPhoto(_ data: Data, maxEdge: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
+    /// Turns a library pick into a JPEG the upload endpoint accepts.
+    /// HEIC is re-encoded; a JPEG/PNG/GIF/WebP that will not re-encode is
+    /// kept when the server already allows that type.
+    static func pickedPhoto(from raw: Data, filename: String = ChatPhoto.defaultFilename) -> Result<PickedFile, PhotoPickProblem> {
+        if raw.isEmpty { return .failure(.message(ChatPhoto.emptyMessage)) }
+        if let jpeg = preparedPhoto(raw) {
+            if let reason = ChatPhoto.refuseReason(byteCount: jpeg.count) {
+                return .failure(.message(reason))
+            }
+            return .success(PickedFile(filename: filename, mime: ChatPhoto.jpegMIME, data: jpeg))
+        }
+        if let original = ChatPhoto.originalIfServerAccepts(raw) {
+            return .success(PickedFile(filename: original.filename, mime: original.mime, data: raw))
+        }
+        return .failure(.message(ChatPhoto.unreadableMessage))
     }
 
     /// Opens the tenant's own sign-in page in the system sheet and waits for
@@ -385,6 +432,25 @@ private final class HeldSession {
     var session: ASWebAuthenticationSession?
 }
 
+/// Bytes from the photo library. `Data.self` asks for `public.data`, which
+/// a HEIC or Live Photo item often does not advertise, so the load returns
+/// nil and the pick vanishes. These representations match the image types
+/// the library actually provides.
+private struct LibraryPhoto: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(importedContentType: .image) { LibraryPhoto(data: $0) }
+        DataRepresentation(importedContentType: .jpeg) { LibraryPhoto(data: $0) }
+        DataRepresentation(importedContentType: .png) { LibraryPhoto(data: $0) }
+        DataRepresentation(importedContentType: .heic) { LibraryPhoto(data: $0) }
+        DataRepresentation(importedContentType: .gif) { LibraryPhoto(data: $0) }
+        DataRepresentation(importedContentType: .webP) { LibraryPhoto(data: $0) }
+        DataRepresentation(importedContentType: .tiff) { LibraryPhoto(data: $0) }
+        DataRepresentation(importedContentType: .bmp) { LibraryPhoto(data: $0) }
+    }
+}
+
 /// The composer's plus button: a photo from the library or a file.
 struct AttachmentPicker<Label: View>: View {
     var disabled: Bool
@@ -409,45 +475,108 @@ struct AttachmentPicker<Label: View>: View {
 
     var body: some View {
         Menu {
-            Button("Photo library") { showPhotos = true }
-            Button("Choose a file") { showFiles = true }
+            Button("Photo library") { presentPhotos() }
+            Button("Choose a file") { presentFiles() }
         } label: {
             label()
         }
         .disabled(disabled)
         .accessibilityLabel("Add a photo or file")
-        .photosPicker(isPresented: $showPhotos, selection: $photo, matching: .images)
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.fileTypes) { result in
-            guard case .success(let url) = result else { return }
-            readFile(url)
-        }
-        .onChange(of: photo) { _, item in
-            guard let item else { return }
-            photo = nil
-            Task { await readPhoto(item) }
+        // Present from a sibling, not from the Menu: the menu's dismissal
+        // otherwise cancels the picker on the same turn and the pick is lost.
+        .background {
+            Color.clear
+                .photosPicker(
+                    isPresented: $showPhotos, selection: $photo, matching: .images,
+                    preferredItemEncoding: .compatible)
+                .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.fileTypes) { result in
+                    switch result {
+                    case .success(let url):
+                        readFile(url)
+                    case .failure(let error):
+                        let cancelled = (error as NSError).code == NSUserCancelledError
+                        if !cancelled { onProblem("That file could not be read.") }
+                    }
+                }
+                .onChange(of: photo) { _, item in
+                    guard let item else { return }
+                    photo = nil
+                    Task { await readPhoto(item) }
+                }
         }
     }
 
-    private func readPhoto(_ item: PhotosPickerItem) async {
-        guard let raw = try? await item.loadTransferable(type: Data.self),
-              let jpeg = Platform.preparedPhoto(raw) else {
-            onProblem("That photo could not be read.")
-            return
+    /// The menu is still dismissing on the turn the button fires. Opening
+    /// the picker then makes it flash and close with nothing selected.
+    private func presentPhotos() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            showPhotos = true
         }
-        deliver(PickedFile(filename: "photo.jpg", mime: "image/jpeg", data: jpeg))
+    }
+
+    private func presentFiles() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            showFiles = true
+        }
+    }
+
+    @MainActor
+    private func readPhoto(_ item: PhotosPickerItem) async {
+        do {
+            let raw = try await loadPhotoBytes(item)
+            switch Platform.pickedPhoto(from: raw) {
+            case .success(let file):
+                deliver(file)
+            case .failure(let problem):
+                onProblem(problem.text)
+            }
+        } catch {
+            onProblem(ChatPhoto.unreadableMessage)
+        }
+    }
+
+    private func loadPhotoBytes(_ item: PhotosPickerItem) async throws -> Data {
+        // A type the item does not advertise throws or returns nil. Try the
+        // image representations first, then a last Data fallback, and only
+        // then fail so the composer can say so.
+        do {
+            if let picked = try await item.loadTransferable(type: LibraryPhoto.self), !picked.data.isEmpty {
+                return picked.data
+            }
+        } catch {
+            // Fall through to Data.self.
+        }
+        do {
+            if let raw = try await item.loadTransferable(type: Data.self), !raw.isEmpty {
+                return raw
+            }
+        } catch {
+            // Reported below.
+        }
+        throw PhotoPickProblem.message(ChatPhoto.unreadableMessage)
     }
 
     private func readFile(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let raw = try? Data(contentsOf: url) else {
+        let raw: Data
+        do {
+            raw = try Data(contentsOf: url)
+        } catch {
             onProblem("That file could not be read.")
             return
         }
         let type = UTType(filenameExtension: url.pathExtension)
-        if type?.conforms(to: .image) == true, let jpeg = Platform.preparedPhoto(raw) {
-            let base = url.deletingPathExtension().lastPathComponent
-            deliver(PickedFile(filename: "\(base).jpg", mime: "image/jpeg", data: jpeg))
+        if type?.conforms(to: .image) == true || ChatPhoto.sniffMIME(raw) != nil {
+            let name = ChatPhoto.jpegFilename(from: url.lastPathComponent)
+            switch Platform.pickedPhoto(from: raw, filename: name) {
+            case .success(let file):
+                deliver(file)
+            case .failure(let problem):
+                onProblem(problem.text)
+            }
             return
         }
         deliver(PickedFile(
@@ -457,8 +586,8 @@ struct AttachmentPicker<Label: View>: View {
     }
 
     private func deliver(_ file: PickedFile) {
-        if file.data.count > maxUploadBytes {
-            onProblem("That file is over 10 MB.")
+        if let reason = ChatPhoto.refuseReason(byteCount: file.data.count) {
+            onProblem(reason)
         } else {
             onPick(file)
         }

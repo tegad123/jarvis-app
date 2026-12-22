@@ -12,10 +12,16 @@ struct ChatHome: View {
     var showInbox: Bool
     var showLeads: Bool
     @Binding var draft: String
+    @Binding var pending: [AttachmentItem]
+    /// The private Ask Yamin thread photos upload to. Nil until threads load.
+    var directThreadID: String?
     var onMenu: () -> Void
     var onCompose: () -> Void
     var onOpen: (NavID) -> Void
     var onSend: (String) -> Void
+
+    @State private var uploading = false
+    @State private var problem: String?
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
@@ -132,6 +138,7 @@ struct ChatHome: View {
                                 .frame(minHeight: 48)
                             }
                             .buttonStyle(JMPlainStyle())
+                            .disabled(uploading)
                         }
                     }
                     .warmCard(radius: 16)
@@ -148,21 +155,44 @@ struct ChatHome: View {
                 placeholder: "Ask Yamin...",
                 label: "Ask Yamin",
                 fieldSize: 16,
-                attachments: [],
-                uploading: false,
+                attachments: pending,
+                uploading: uploading,
                 streaming: false,
                 mentionables: [],
-                onSubmit: onSend,
+                problem: problem,
+                onSubmit: { text in
+                    problem = nil
+                    onSend(text)
+                },
                 onStop: {},
-                onPick: { _ in },
-                onProblem: { _ in },
-                onRemove: { _ in }
+                onPick: { file in Task { await upload(file) } },
+                onProblem: { problem = $0 },
+                onRemove: { removed in pending.removeAll { $0.id == removed.id } }
             )
             .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, 8)
         }
         .background(WarmEditorial.canvas.ignoresSafeArea())
+    }
+
+    private func upload(_ file: PickedFile) async {
+        problem = nil
+        guard let threadID = directThreadID, !threadID.isEmpty else {
+            problem = ChatPhoto.loadingMessage
+            return
+        }
+        uploading = true
+        defer { uploading = false }
+        do {
+            let stored = try await model.client.uploadAttachment(
+                threadID: threadID, filename: file.filename, mime: file.mime, data: file.data)
+            pending.append(stored)
+        } catch {
+            if let words = model.words(for: error, fallback: "\(file.filename) could not be uploaded.") {
+                problem = words
+            }
+        }
     }
 }
 

@@ -42,6 +42,7 @@ struct ShellView: View {
     @State private var route: Route?
     @State private var menuOpen: Bool
     @State private var homeDraft = ""
+    @State private var homePending: [AttachmentItem] = []
     @State private var sendHomeLine = false
     @State private var openTasks = 0
     @State private var leadsDue = 0
@@ -109,8 +110,10 @@ struct ShellView: View {
                 showInbox: seesInbox,
                 showLeads: model.session?.allows("leads") != false,
                 draft: $homeDraft,
+                pending: $homePending,
+                directThreadID: direct?.threadId,
                 onMenu: { menuOpen = true },
-                onCompose: { homeDraft = ""; sendHomeLine = false },
+                onCompose: { homeDraft = ""; homePending = []; sendHomeLine = false },
                 onOpen: open,
                 onSend: { text in
                     homeDraft = text
@@ -199,6 +202,7 @@ struct ShellView: View {
                 onOpen: { thread in
                     menuOpen = false
                     homeDraft = ""
+                    homePending = []
                     route = .thread(thread.threadId)
                 },
                 onNewChannel: {
@@ -222,7 +226,7 @@ struct ShellView: View {
                     categorySheet = .move(threadID: thread.threadId, threadName: thread.name, current: thread.categoryId ?? "")
                 },
                 onArchive: { thread in Task { await archive(thread) } },
-                onCompose: { homeDraft = ""; sendHomeLine = false; menuOpen = false; route = nil },
+                onCompose: { homeDraft = ""; homePending = []; sendHomeLine = false; menuOpen = false; route = nil },
                 askSelected: askSelected,
                 selectedNav: selectedNav,
                 onAsk: { openAsk("") },
@@ -390,12 +394,13 @@ struct ShellView: View {
                     thread: thread, people: people, jarvisReplies: jarvisReplies, callNames: callNames,
                     openingLine: homeDraft,
                     sendOpening: sendHomeLine,
+                    openingAttachments: homePending,
                     pendingApprovals: manager ? pending : 0,
                     onRead: { markRead(id) },
                     onThreadsChanged: { Task { await loadThreads() } },
-                    onConsumeOpening: { homeDraft = ""; sendHomeLine = false },
+                    onConsumeOpening: { homeDraft = ""; homePending = []; sendHomeLine = false },
                     onApprovals: { open(.approvals) },
-                    onNewChat: { homeDraft = ""; sendHomeLine = false; self.route = nil },
+                    onNewChat: { homeDraft = ""; homePending = []; sendHomeLine = false; self.route = nil },
                     startAdding: manager && justCreated == thread.threadId,
                     onAddingDone: { justCreated = nil })
                 .id(thread.threadId)
