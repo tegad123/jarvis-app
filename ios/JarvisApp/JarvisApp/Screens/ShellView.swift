@@ -43,6 +43,7 @@ struct ShellView: View {
     @State private var route: Route?
     @State private var menuOpen: Bool
     @State private var homeDraft = ""
+    @State private var homePending: [AttachmentItem] = []
     @State private var sendHomeLine = false
     @State private var openTasks = 0
     @State private var leadsDue = 0
@@ -117,9 +118,11 @@ struct ShellView: View {
                 showInbox: seesInbox,
                 showLeads: model.session?.allows("leads") != false,
                 draft: $homeDraft,
+                pending: $homePending,
+                directThreadID: direct?.threadId,
                 onMenu: { menuOpen = true },
                 onChannels: { open(.channels) },
-                onCompose: { homeDraft = ""; sendHomeLine = false },
+                onCompose: { homeDraft = ""; homePending = []; sendHomeLine = false },
                 onOpen: open,
                 onSend: { text in
                     homeDraft = text
@@ -214,6 +217,7 @@ struct ShellView: View {
                 onOpen: { thread in
                     menuOpen = false
                     homeDraft = ""
+                    homePending = []
                     route = .thread(thread.threadId)
                 },
                 onNewChannel: {
@@ -237,7 +241,7 @@ struct ShellView: View {
                     categorySheet = .move(threadID: thread.threadId, threadName: thread.name, current: thread.categoryId ?? "")
                 },
                 onArchive: { thread in Task { await archive(thread) } },
-                onCompose: { homeDraft = ""; sendHomeLine = false; menuOpen = false; route = nil },
+                onCompose: { homeDraft = ""; homePending = []; sendHomeLine = false; menuOpen = false; route = nil },
                 askSelected: askSelected,
                 selectedNav: selectedNav,
                 onAsk: { openAsk("") },
@@ -442,6 +446,7 @@ struct ShellView: View {
         case .ask:
             if threads == nil && threadsError == nil { return }
             shareFiles = model.shareFiles(for: payload)
+            homePending = []
             let line = payload.composerText
             if line.isEmpty && shareFiles.isEmpty {
                 model.finishShare()
@@ -485,6 +490,7 @@ struct ShellView: View {
 
     private func openSharedChat(threadID: String, payload: SharePayload) {
         shareFiles = model.shareFiles(for: payload)
+        homePending = []
         homeDraft = payload.composerText
         sendHomeLine = false
         route = .thread(threadID)
@@ -503,12 +509,13 @@ struct ShellView: View {
                     openingLine: homeDraft,
                     sendOpening: sendHomeLine,
                     openingFiles: shareFiles,
+                    openingAttachments: homePending,
                     pendingApprovals: manager ? pending : 0,
                     onRead: { markRead(id) },
                     onThreadsChanged: { Task { await loadThreads() } },
-                    onConsumeOpening: { homeDraft = ""; sendHomeLine = false; shareFiles = [] },
+                    onConsumeOpening: { homeDraft = ""; homePending = []; sendHomeLine = false; shareFiles = [] },
                     onApprovals: { open(.approvals) },
-                    onNewChat: { homeDraft = ""; sendHomeLine = false; shareFiles = []; self.route = nil },
+                    onNewChat: { homeDraft = ""; homePending = []; sendHomeLine = false; shareFiles = []; self.route = nil },
                     startAdding: manager && justCreated == thread.threadId,
                     onAddingDone: { justCreated = nil })
                 .id(thread.threadId)
@@ -549,6 +556,7 @@ struct ShellView: View {
                     onToggleSection: role == "operator" ? nil : { id in toggleSection(id) },
                     onOpen: { thread in
                         homeDraft = ""
+                        homePending = []
                         sendHomeLine = false
                         self.route = .thread(thread.threadId)
                     },

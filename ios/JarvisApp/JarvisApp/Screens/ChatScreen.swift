@@ -19,6 +19,8 @@ struct ChatScreen: View {
     var sendOpening = false
     /// Photos handed over by a Share Extension, uploaded into the composer.
     var openingFiles: [PickedFile] = []
+    /// Photos already uploaded on Ask Yamin home, waiting for this turn.
+    var openingAttachments: [AttachmentItem] = []
     var pendingApprovals = 0
     var onRead: () -> Void
     var onThreadsChanged: () -> Void
@@ -56,6 +58,9 @@ struct ChatScreen: View {
     @State private var notice: String?
     @State private var pending: [AttachmentItem] = []
     @State private var uploading = false
+    /// A photo that never made it into the composer. Shown on the composer,
+    /// not only in the transcript, so a failed pick is not a silent drop.
+    @State private var attachProblem: String?
     @State private var verified: Verified?
     @State private var chatActions: [String] = []
     /// Emails held this turn, drawn under the reply with Send and Edit.
@@ -206,10 +211,11 @@ struct ChatScreen: View {
                     uploading: uploading,
                     streaming: streaming,
                     mentionables: mentionables,
+                    problem: attachProblem,
                     onSubmit: send,
                     onStop: stop,
                     onPick: { file in Task { await upload(file) } },
-                    onProblem: { error = $0 },
+                    onProblem: { attachProblem = $0 },
                     onRemove: { removed in pending.removeAll { $0.id == removed.id } }
                 )
                 .padding(.horizontal, 12)
@@ -259,12 +265,19 @@ struct ChatScreen: View {
                 onClose: { consentDraft = nil })
         }
         .task {
-            if sendOpening, !openingLine.isEmpty {
+            if pending.isEmpty, !openingAttachments.isEmpty {
+                pending = openingAttachments
+            }
+            if ChatPhoto.shouldAutoSendOpening(
+                sendOpening: sendOpening, text: openingLine, attachmentCount: pending.count)
+            {
                 let line = openingLine
                 onConsumeOpening()
                 send(line)
             } else if !openingLine.isEmpty {
                 draft = openingLine
+                onConsumeOpening()
+            } else if !openingAttachments.isEmpty {
                 onConsumeOpening()
             }
             if !openingFiles.isEmpty {
@@ -697,7 +710,10 @@ struct ChatScreen: View {
     private func send(_ text: String) {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // An attachment with no caption is a legitimate turn.
-        if (message.isEmpty && pending.isEmpty) || streaming { return }
+        if !ChatPhoto.canSend(text: message, attachmentCount: pending.count, uploading: uploading, streaming: streaming) {
+            return
+        }
+        attachProblem = nil
         guard model.consent else {
             consentDraft = message
             return
@@ -862,6 +878,7 @@ struct ChatScreen: View {
     private func upload(_ file: PickedFile) async {
         error = nil
         notice = nil
+        attachProblem = nil
         uploading = true
         defer { uploading = false }
         do {
@@ -871,7 +888,7 @@ struct ChatScreen: View {
         } catch {
             // Server wording is written to be shown as it is. Never a silent drop.
             if let words = model.words(for: error, fallback: "\(file.filename) could not be uploaded.") {
-                self.error = words
+                attachProblem = words
             }
         }
     }
@@ -1472,6 +1489,8 @@ struct Composer: View {
     var streaming: Bool
     /// Channels: who an @ can reach. Typing @ opens the list.
     var mentionables: [Mentionable]
+    /// A pick or upload that failed. Drawn above the field so it is not missed.
+    var problem: String? = nil
     var onSubmit: (String) -> Void
     var onStop: () -> Void
     var onPick: (PickedFile) -> Void
@@ -1481,8 +1500,8 @@ struct Composer: View {
     @FocusState private var focused: Bool
 
     private var canSend: Bool {
-        !uploading && !streaming
-            && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+        ChatPhoto.canSend(
+            text: text, attachmentCount: attachments.count, uploading: uploading, streaming: streaming)
     }
 
     private var options: [Mentionable] {
@@ -1496,6 +1515,12 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: JM.Space.s2) {
+            if let problem, !problem.isEmpty {
+                ErrorLine(problem, small: true)
+                    .padding(.horizontal, JM.Space.s2)
+                    .padding(.top, JM.Space.s2)
+                    .accessibilityLabel(problem)
+            }
             if !attachments.isEmpty || uploading {
                 FlowLayout(spacing: JM.Space.s3, lineSpacing: JM.Space.s3) {
                     ForEach(attachments) { attachment in

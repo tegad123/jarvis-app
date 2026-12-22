@@ -383,6 +383,7 @@ final class AppStoreReadinessTests: XCTestCase {
     func testTheChannelMentionAPersonSeesIsYamin() throws {
         let chat = try text("JarvisApp/Screens/ChatScreen.swift")
         let settings = try text("JarvisApp/Screens/SettingsScreen.swift")
+        let shell = try text("JarvisApp/Screens/ShellView.swift")
         let fixtures = try String(
             contentsOf: Self.ios.appendingPathComponent("JarvisKit/Sources/JarvisKit/PreviewFixtures.swift"), encoding: .utf8)
         XCTAssertTrue(chat.contains("Message \\(title) · @yamin to ask Yamin"))
@@ -390,6 +391,8 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(chat.contains("name: \"yamin\""))
         XCTAssertTrue(chat.contains("callNames: [String] = [\"yamin\"]"))
         let shell = try text("JarvisApp/Screens/ShellView.swift")
+        // The fallback call-name list lives on the shell, which loads the
+        // server's names; ChatScreen only defaults to yamin.
         XCTAssertTrue(shell.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
         XCTAssertFalse(chat.contains("@jarvis"))
         XCTAssertTrue(settings.contains("Only when someone types @yamin"))
