@@ -2,11 +2,12 @@ import SwiftUI
 import JarvisKit
 
 /// The signed-in app. Home is Ask Yamin. The bottom pill dock switches
-/// Tasks, Leads, Ask, Inbox, and Approvals. Approvals and Inbox stay
-/// owner and admin only. The initials button opens the account menu:
-/// Members, Activity, Settings, and the channels.
+/// Tasks, Leads, Ask, Channels, and Approvals. Channels is for every
+/// signed-in person. Approvals stays owner and admin only. The initials
+/// button opens the account menu: Members, Inbox, Activity, and Settings.
+/// Inbox stays owner and admin only.
 enum NavID: String, Equatable {
-    case members, feed, approvals, inbox, tasks, leads, settings
+    case members, feed, approvals, inbox, tasks, leads, settings, channels
 }
 
 /// The ungrouped channel list's id in the folded-sections preference.
@@ -117,6 +118,7 @@ struct ShellView: View {
                 showLeads: model.session?.allows("leads") != false,
                 draft: $homeDraft,
                 onMenu: { menuOpen = true },
+                onChannels: { open(.channels) },
                 onCompose: { homeDraft = ""; sendHomeLine = false },
                 onOpen: open,
                 onSend: { text in
@@ -130,27 +132,30 @@ struct ShellView: View {
         }
     }
 
-    /// Concept order when the person can see every tab. A member has no
-    /// Inbox and no Approvals, so Ask sits in the middle of what remains.
+    /// Owners and admins: Tasks · Leads · Ask · Channels · Approvals.
+    /// A member has no Approvals: Tasks · Leads · Ask · Channels.
+    /// Channels is on the dock for every signed-in person.
     private var dockTabs: [WarmTab] {
         var left: [WarmTab] = []
         if model.session?.allows("tasks") != false { left.append(.tasks) }
         if model.session?.allows("leads") != false { left.append(.leads) }
-        var right: [WarmTab] = []
-        if seesInbox { right.append(.inbox) }
+        var right: [WarmTab] = [.channels]
         if manager { right.append(.approvals) }
-        if right.isEmpty, left.count == 2 {
-            return [left[0], .ask, left[1]]
-        }
         return left + [.ask] + right
+    }
+
+    private var channelUnread: Int {
+        channels.filter { $0.unread == true || ($0.mentions ?? 0) > 0 }.count
     }
 
     private var dockSelection: WarmTab? {
         switch route {
-        case nil, .thread: return .ask
+        case nil: return .ask
+        case .thread:
+            return openThread?.direct == false ? .channels : .ask
         case .nav(.tasks): return .tasks
         case .nav(.leads): return .leads
-        case .nav(.inbox): return .inbox
+        case .nav(.channels): return .channels
         case .nav(.approvals): return .approvals
         case .nav: return nil
         }
@@ -165,8 +170,8 @@ struct ShellView: View {
             select(.tasks)
         case .leads:
             select(.leads)
-        case .inbox:
-            select(.inbox)
+        case .channels:
+            select(.channels)
         case .approvals:
             select(.approvals)
         }
@@ -176,7 +181,10 @@ struct ShellView: View {
         ZStack(alignment: .leading) {
             shell
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    WarmDock(tabs: dockTabs, selected: dockSelection, approvalCount: pending) { tab in
+                    WarmDock(
+                        tabs: dockTabs, selected: dockSelection, approvalCount: pending,
+                        channelCount: channelUnread
+                    ) { tab in
                         openDock(tab)
                     }
                 }
@@ -381,12 +389,16 @@ struct ShellView: View {
         }
     }
 
-    /// The initials menu. Tasks, Leads, Ask, Inbox, and Approvals live on the
-    /// dock. Members stay owner and admin only; a member never sees them.
+    /// The initials menu. Tasks, Leads, Ask, Channels, and Approvals live on
+    /// the dock. Members and Inbox stay owner and admin only; a member never
+    /// sees them.
     private var menuNav: [NavItem] {
         var items: [NavItem] = []
         if manager {
             items.append(NavItem(id: .members, label: "Members", icon: .members))
+        }
+        if seesInbox {
+            items.append(NavItem(id: .inbox, label: "Inbox", icon: .inbox, count: inboxUnread, attention: inboxUnread > 0))
         }
         items.append(NavItem(id: .feed, label: "Activity", icon: .activity))
         if Roles.canSeeSettings(role) {
@@ -524,7 +536,43 @@ struct ShellView: View {
                     ApprovalsScreen(onDecided: { Task { await loadPending() } })
                 }
             case .inbox:
-                InboxScreen()
+                if seesInbox { InboxScreen() }
+            case .channels:
+                ChannelsScreen(
+                    sections: sections,
+                    ungrouped: ungrouped,
+                    loaded: threads != nil,
+                    error: threadsError,
+                    manager: manager,
+                    hasCategories: !categories.isEmpty,
+                    collapsed: collapsed,
+                    onToggleSection: role == "operator" ? nil : { id in toggleSection(id) },
+                    onOpen: { thread in
+                        homeDraft = ""
+                        sendHomeLine = false
+                        self.route = .thread(thread.threadId)
+                    },
+                    onNewChannel: {
+                        sheetError = nil
+                        channelSheet = .create
+                    },
+                    onNewCategory: {
+                        sheetError = nil
+                        categorySheet = .new
+                    },
+                    onEditCategory: { category in
+                        sheetError = nil
+                        categorySheet = .edit(id: category.categoryId, name: category.name)
+                    },
+                    onRename: { thread in
+                        sheetError = nil
+                        channelSheet = .rename(thread)
+                    },
+                    onMove: { thread in
+                        sheetError = nil
+                        categorySheet = .move(threadID: thread.threadId, threadName: thread.name, current: thread.categoryId ?? "")
+                    },
+                    onArchive: { thread in Task { await archive(thread) } })
             case .tasks:
                 TasksScreen(people: people, composing: !shareTaskTitle.isEmpty, openingTitle: shareTaskTitle)
             case .leads:
@@ -967,6 +1015,7 @@ struct HomeView: View {
         case .members: return .members
         case .approvals: return .checkCircle
         case .inbox: return .inbox
+        case .channels: return .folder
         case .tasks: return .tasks
         case .leads: return .person
         case .feed: return .clock

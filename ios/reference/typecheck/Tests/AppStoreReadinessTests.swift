@@ -388,6 +388,7 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(chat.contains("Message \\(title) · @yamin to ask Yamin"))
         XCTAssertTrue(chat.contains("Type @yamin when you want Yamin to answer."))
         XCTAssertTrue(chat.contains("name: \"yamin\""))
+        XCTAssertTrue(chat.contains("callNames: [String] = [\"yamin\"]"))
         let shell = try text("JarvisApp/Screens/ShellView.swift")
         XCTAssertTrue(shell.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
         XCTAssertFalse(chat.contains("@jarvis"))

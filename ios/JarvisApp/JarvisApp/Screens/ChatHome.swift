@@ -13,6 +13,7 @@ struct ChatHome: View {
     var showLeads: Bool
     @Binding var draft: String
     var onMenu: () -> Void
+    var onChannels: () -> Void
     var onCompose: () -> Void
     var onOpen: (NavID) -> Void
     var onSend: (String) -> Void
@@ -65,7 +66,7 @@ struct ChatHome: View {
             HStack(spacing: 0) {
                 WarmAvatarButton(action: onMenu)
                 Spacer(minLength: 0)
-                WarmTeamTag(title: WarmEditorial.teamTag(host: model.client.origin?.host), action: onMenu)
+                WarmTeamTag(title: WarmEditorial.teamTag(host: model.client.origin?.host), action: onChannels)
                 Button(action: onCompose) {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 18, weight: .regular))

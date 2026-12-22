@@ -636,6 +636,10 @@ From the human's first real test on tega: plain-language persona, honest capabil
   - Ledger: threads 6 → 6, messages 6 → 6, 0 with an author; `thread_reads` 6 rows, `thread_reads_seeded` +1; `channel_settings` empty (default: only on `@jarvis`). Reply reminders unchanged: "reply reminders on at 07:00, 17:00", today's 17:00 slot still `sent` with `text_followup_sent` 3 → 3 (the restart re-sent nothing). Mac synced 2 minutes after the restart; imessages 1216 → 1226.
 - **Rehearsal not yet:** it runs app 6d847b0 / skills 74c0fb1, 83 commits behind the others, with a real mailbox. Channels there means taking all of that, and a gateway restart onto the actor-reference Hermes (verify_hermes_actor_ref.py first). **Human, 2026-10-27: leave rehearsal as is.** It stays at 6d847b0 without team channels.
 
+## Decided 2026-12-22: iPhone dock puts Channels where Inbox was
+
+Spencer asked for an easier way into team channels, and for Yamin's inbox to leave the dock. The iPhone bottom pill is now Tasks · Leads · Ask · Channels for every signed-in person, plus Approvals for owners and admins. Inbox moved into the initials account menu, still owner and admin only. Regular agents never see Approvals or Inbox. The Channels screen reuses the shell's thread list, unread previews, and create/rename/archive sheets. Not deployed.
+
 ## Decided 2026-12-21: iPhone login survives relaunch; a failed launch check is not a sign-out
 
 The iPhone app keeps Google and Apple sessions in the Keychain and restores them at launch. Two launch checks (the first `.task` and the scene becoming active) could refresh the same token at once; the server spends a refresh token once, so the second trade answered 401 and the client deleted the saved session. Refresh is now one in-flight trade. A Keychain read that fails for a transient reason no longer deletes the item. If `/api/session` cannot be reached at launch, the saved tokens stay and the shell opens on the person those tokens name, rather than showing sign-in. A 401 still signs the phone out. No backend deploy: the server's refresh rule is unchanged. `jarvis://auth` is unchanged.

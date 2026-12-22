@@ -39,6 +39,8 @@ final class ListPerformanceTests: XCTestCase {
 
         let inbox = try source("Screens/InboxScreen.swift")
         XCTAssertTrue(inbox.contains("LazyVStack"))
+        let channels = try source("Screens/ChannelsScreen.swift")
+        XCTAssertTrue(channels.contains("LazyVStack"))
         let approvals = try source("Screens/ApprovalsScreen.swift")
         XCTAssertTrue(approvals.contains("LazyVStack"))
     }

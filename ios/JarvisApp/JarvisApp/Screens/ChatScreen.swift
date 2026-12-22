@@ -7,6 +7,7 @@ struct ChatScreen: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.jmMenu) private var menu
     @Environment(\.jmBack) private var back
+    @Environment(\.jmOpenNav) private var openNav
 
     var thread: ThreadItem
     var people: [PersonChoice]
@@ -303,7 +304,7 @@ struct ChatScreen: View {
         ) {
             if channel {
                 HStack(spacing: 0) {
-                    CFIconButton(name: .folder, label: "Channels") { menu?() }
+                    CFIconButton(name: .folder, label: "Channels") { openNav?(.channels) }
                     if canManageMembers {
                         CFIconButton(name: .plus, label: "Add members") {
                             membersAdding = true
@@ -314,7 +315,7 @@ struct ChatScreen: View {
                 }
             } else {
                 HStack(spacing: 0) {
-                    CFIconButton(name: .folder, label: "Channels") { menu?() }
+                    CFIconButton(name: .folder, label: "Channels") { openNav?(.channels) }
                     CFIconButton(name: .compose, label: "New chat", action: onNewChat)
                 }
             }
