@@ -246,8 +246,9 @@ struct TasksScreen: View {
                                     }
                                 }
                             })
-                            .padding(.leading, 8)
-                            .padding(.trailing, 12)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                            .padding(.bottom, 14)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .warmCard(radius: 16)
                             .padding(.horizontal, 16)
@@ -506,138 +507,103 @@ struct TaskRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 2) {
-            checkbox
-            VStack(alignment: .leading, spacing: 6) {
-                Text(task.title)
-                    .font(CFType.font(16, .medium))
-                    .strikethrough(settled)
-                    .foregroundStyle(settled ? Color.cfF2 : Color.cfFg)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Text(TaskWording.priorityLabel(task.priority))
-                        .font(WarmEditorial.sans(11, weight: .semibold))
-                        .foregroundStyle(priorityColor)
-                    Text("·")
-                        .font(WarmEditorial.sans(11))
-                        .foregroundStyle(WarmEditorial.taupeLight)
-                    Text(Wording.initials(task.assigneeName))
-                        .font(CFType.font(10, .semibold))
-                        .foregroundStyle(Color.cfFg)
-                        .frame(width: 22, height: 22)
-                        .background(Color.cfRs, in: Circle())
-                        .accessibilityHidden(true)
-                    Text(who)
-                        .font(CFType.font(13, .regular))
-                        .foregroundStyle(Color.cfF2)
-                        .lineLimit(1)
-                    if let due = task.dueLabel, !due.isEmpty {
-                        Text(due)
-                            .font(CFType.font(13, .semibold))
-                            .foregroundStyle(dueColor)
-                            .lineLimit(1)
-                    }
-                    if task.stale == true {
-                        Text("Gone quiet")
-                            .font(CFType.font(13, .semibold))
-                            .foregroundStyle(Color.cfWn)
-                            .lineLimit(1)
-                    }
-                }
-                if let detail = task.detail, !detail.isEmpty, detail.localizedCaseInsensitiveContains("approval") {
-                    HStack(spacing: 6) {
-                        CFIcon(name: .sparkle, size: 15)
-                        Text(detail)
-                            .font(CFType.font(14, .medium))
-                            .lineLimit(1)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            Text(task.title)
+                .font(CFType.font(16, .medium))
+                .strikethrough(settled)
+                .foregroundStyle(settled ? Color.cfF2 : Color.cfFg)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text(TaskWording.priorityLabel(task.priority))
+                    .font(WarmEditorial.sans(11, weight: .semibold))
+                    .foregroundStyle(priorityColor)
+                Text("·")
+                    .font(WarmEditorial.sans(11))
+                    .foregroundStyle(WarmEditorial.taupeLight)
+                Text(Wording.initials(task.assigneeName))
+                    .font(CFType.font(10, .semibold))
                     .foregroundStyle(Color.cfFg)
-                    .frame(minHeight: 32, alignment: .leading)
-                } else if let detail = task.detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(CFType.font(13, .regular))
-                        .foregroundStyle(Color.cfF2)
-                        .lineLimit(2)
+                    .frame(width: 22, height: 22)
+                    .background(Color.cfRs, in: Circle())
+                    .accessibilityHidden(true)
+                Text(who)
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
+                    .lineLimit(1)
+                if let due = task.dueLabel, !due.isEmpty {
+                    Text(due)
+                        .font(CFType.font(13, .semibold))
+                        .foregroundStyle(dueColor)
+                        .lineLimit(1)
                 }
-                if (canStatus && status != "archived") || canManage || canDelete {
-                    FlowLayout(spacing: JM.Space.s1, lineSpacing: JM.Space.s1) {
-                        if canStatus && status != "archived" {
-                            JMButton(status == "done" ? "Reopen" : "Complete", kind: .secondary, size: .sm) {
-                                onStatus(status == "done" ? "open" : "done")
-                            }
-                        }
-                        if canManage && status != "archived" {
-                            JMSelect(
-                                label: "Assign to", value: task.assignee ?? "",
-                                options: [SelectOption(value: "", label: "Unassigned")] + people,
-                                onChange: { onAssign($0.isEmpty ? nil : $0) })
-                            JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
-                        }
-                        if canDelete {
-                            JMButton("Delete", kind: .ghost, size: .sm) { confirmingDelete = true }
-                        }
-                    }
-                    .disabled(busy)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Task actions")
-                }
-                if (canManage && status != "archived") || showCalendar {
-                    HStack(spacing: JM.Space.s1) {
-                        if canManage && status != "archived" {
-                            JMSelect(
-                                label: "Priority", value: task.priority ?? "medium",
-                                options: Self.priorities,
-                                onChange: { onPriority($0) })
-                        }
-                        if showCalendar {
-                            JMButton(onCalendarNow ? "On calendar" : "Add to calendar", kind: .ghost, size: .sm) {
-                                onCalendar(!onCalendarNow)
-                            }
-                            .accessibilityValue(onCalendarNow ? "On" : "Off")
-                        }
-                    }
-                    .disabled(busy)
+                if task.stale == true {
+                    Text("Gone quiet")
+                        .font(CFType.font(13, .semibold))
+                        .foregroundStyle(Color.cfWn)
+                        .lineLimit(1)
                 }
             }
-            .padding(.top, 10)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if let detail = task.detail, !detail.isEmpty, detail.localizedCaseInsensitiveContains("approval") {
+                HStack(spacing: 6) {
+                    CFIcon(name: .sparkle, size: 15)
+                    Text(detail)
+                        .font(CFType.font(14, .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.cfFg)
+                .frame(minHeight: 32, alignment: .leading)
+            } else if let detail = task.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(CFType.font(13, .regular))
+                    .foregroundStyle(Color.cfF2)
+                    .lineLimit(2)
+            }
+            if (canStatus && status != "archived") || canManage || canDelete {
+                FlowLayout(spacing: JM.Space.s1, lineSpacing: JM.Space.s1) {
+                    if canStatus && status != "archived" {
+                        JMButton(status == "done" ? "Reopen" : "Complete", kind: .secondary, size: .sm) {
+                            onStatus(status == "done" ? "open" : "done")
+                        }
+                    }
+                    if canManage && status != "archived" {
+                        JMSelect(
+                            label: "Assign to", value: task.assignee ?? "",
+                            options: [SelectOption(value: "", label: "Unassigned")] + people,
+                            onChange: { onAssign($0.isEmpty ? nil : $0) })
+                        JMButton("Archive", kind: .ghost, size: .sm, action: onArchive)
+                    }
+                    if canDelete {
+                        JMButton("Delete", kind: .ghost, size: .sm) { confirmingDelete = true }
+                    }
+                }
+                .disabled(busy)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Task actions")
+            }
+            if (canManage && status != "archived") || showCalendar {
+                HStack(spacing: JM.Space.s1) {
+                    if canManage && status != "archived" {
+                        JMSelect(
+                            label: "Priority", value: task.priority ?? "medium",
+                            options: Self.priorities,
+                            onChange: { onPriority($0) })
+                    }
+                    if showCalendar {
+                        JMButton(onCalendarNow ? "On calendar" : "Add to calendar", kind: .ghost, size: .sm) {
+                            onCalendar(!onCalendarNow)
+                        }
+                        .accessibilityValue(onCalendarNow ? "On" : "Off")
+                    }
+                }
+                .disabled(busy)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive, action: onDelete)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("It leaves every list and the digest. You can restore it from Recently deleted.")
-        }
-    }
-
-    @ViewBuilder
-    private var checkbox: some View {
-        let done = status == "done"
-        let next = done ? "open" : "done"
-        let mark = ZStack {
-            Circle()
-                .strokeBorder(done ? Color.cfOk : Color.cfF3, lineWidth: 2)
-                .background(Circle().fill(done ? Color.cfOk : Color.clear))
-                .frame(width: 24, height: 24)
-            if done {
-                CFIcon(name: .check, size: 14, weight: 3)
-                    .foregroundStyle(Color.cfOn)
-            }
-        }
-        .frame(width: 44, height: 44)
-        if canStatus && status != "archived" {
-            Button {
-                onStatus(next)
-            } label: {
-                mark
-            }
-            .buttonStyle(JMPlainStyle())
-            .disabled(busy)
-            .opacity(busy ? JM.disabledOpacity : 1)
-            .accessibilityLabel(done ? "Reopen: \(task.title)" : "Mark done: \(task.title)")
-        } else {
-            mark.accessibilityLabel(TaskWording.statusLabel(status))
         }
     }
 }

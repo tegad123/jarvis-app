@@ -49,4 +49,15 @@ final class ListPerformanceTests: XCTestCase {
         XCTAssertFalse(tasks.contains("VStack(spacing: 0) {\n            ForEach(items)"))
         XCTAssertTrue(tasks.contains("ForEach(Array(visible.enumerated())"))
     }
+
+    /// Completing a task is the Complete / Reopen pill at the bottom of the
+    /// card. A circle at the top left was easy to tap while scrolling.
+    func testTaskCardsCompleteFromTheBottomActionsOnly() throws {
+        let tasks = try source("Screens/TasksScreen.swift")
+        XCTAssertFalse(tasks.contains("private var checkbox"))
+        XCTAssertFalse(tasks.contains("Mark done:"))
+        XCTAssertTrue(tasks.contains("status == \"done\" ? \"Reopen\" : \"Complete\""))
+        // Companion: the same scan still finds a bottom action that stayed.
+        XCTAssertTrue(tasks.contains("JMButton(\"Archive\""))
+    }
 }

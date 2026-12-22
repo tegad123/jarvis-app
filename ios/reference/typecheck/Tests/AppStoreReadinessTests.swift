@@ -85,10 +85,15 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertFalse(files(under: Self.ios, suffixes: [".xcconfig"]).isEmpty)
     }
 
-    func testTheOnlyEntitlementIsSignInWithApple() throws {
+    func testTheEntitlementsAreSignInWithAppleAndPush() throws {
         let entitlements = try plist("Config/JarvisApp.entitlements")
-        XCTAssertEqual(Array(entitlements.keys), ["com.apple.developer.applesignin"])
+        XCTAssertEqual(
+            Set(entitlements.keys),
+            ["com.apple.developer.applesignin", "aps-environment"])
         XCTAssertEqual(entitlements["com.apple.developer.applesignin"] as? [String], ["Default"])
+        XCTAssertEqual(entitlements["aps-environment"] as? String, "development")
+        // Companion: an entitlement the file does not have is not invented.
+        XCTAssertNil(entitlements["com.apple.developer.in-app-payments"])
     }
 
     func testThereIsNoInAppPurchaseCode() {
@@ -368,7 +373,7 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(chat.contains("Message \\(title) · @yamin to ask Yamin"))
         XCTAssertTrue(chat.contains("Type @yamin when you want Yamin to answer."))
         XCTAssertTrue(chat.contains("name: \"yamin\""))
-        XCTAssertTrue(chat.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))
+        XCTAssertTrue(chat.contains("callNames: [String] = [\"yamin\"]"))
         XCTAssertFalse(chat.contains("@jarvis"))
         XCTAssertTrue(settings.contains("Only when someone types @yamin"))
         XCTAssertFalse(settings.contains("@jarvis"))
