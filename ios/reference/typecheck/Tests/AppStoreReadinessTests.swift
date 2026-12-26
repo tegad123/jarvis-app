@@ -121,7 +121,7 @@ final class AppStoreReadinessTests: XCTestCase {
         let versions = settings(pbx, "MARKETING_VERSION")
         XCTAssertEqual(versions.count, 4)
         XCTAssertEqual(Set(versions).count, 1, "Debug and Release disagree on the version")
-        // Written the way the App Store Connect record writes it: 1.0.3.
+        // Written the way the App Store Connect record writes it: 1.0.4.
         let parts = versions[0].split(separator: ".", omittingEmptySubsequences: false)
         XCTAssertTrue((2...3).contains(parts.count))
         XCTAssertTrue(parts.allSatisfy { Int($0) != nil })
@@ -133,8 +133,8 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption"), ["NO", "NO"])
         XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_CFBundleDisplayName"), ["Yamin", "Yamin"])
         XCTAssertEqual(settings(pbx, "INFOPLIST_KEY_CFBundleName"), ["Yamin", "Yamin"])
-        XCTAssertEqual(settings(pbx, "CURRENT_PROJECT_VERSION"), ["13", "13", "13", "13"])
-        XCTAssertEqual(settings(pbx, "MARKETING_VERSION"), ["1.0.3", "1.0.3", "1.0.3", "1.0.3"])
+        XCTAssertEqual(settings(pbx, "CURRENT_PROJECT_VERSION"), ["14", "14", "14", "14"])
+        XCTAssertEqual(settings(pbx, "MARKETING_VERSION"), ["1.0.4", "1.0.4", "1.0.4", "1.0.4"])
     }
 
     func testUsageStringsMatchWhatTheAppTouches() throws {
@@ -390,7 +390,6 @@ final class AppStoreReadinessTests: XCTestCase {
         XCTAssertTrue(chat.contains("Type @yamin when you want Yamin to answer."))
         XCTAssertTrue(chat.contains("name: \"yamin\""))
         XCTAssertTrue(chat.contains("callNames: [String] = [\"yamin\"]"))
-        let shell = try text("JarvisApp/Screens/ShellView.swift")
         // The fallback call-name list lives on the shell, which loads the
         // server's names; ChatScreen only defaults to yamin.
         XCTAssertTrue(shell.contains("[\"yamin\", \"jarvis\", \"assistant\"]"))

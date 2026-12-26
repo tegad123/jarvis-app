@@ -17,7 +17,7 @@ the submission itself are done in App Store Connect, not here.
 | Name on the home screen | Yamin (`INFOPLIST_KEY_CFBundleDisplayName` and `INFOPLIST_KEY_CFBundleName`) |
 | App Store Connect Apple ID | `6840402671` |
 | SKU | `JARVIS-IOS-001` |
-| Version / build | 1.0.3 / 13 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
+| Version / build | 1.0.4 / 14 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` in the project file) |
 | Devices | iPhone only, portrait, iOS 17.0 or later |
 | Signing | Automatic. No certificate, key or profile is in the repo, and none may be added. |
 | Capabilities | Sign in with Apple, Push Notifications (`aps-environment`), and the App Group `group.com.34dev.jarvis`. The Share Extension uses the same App Group. Nothing else: no In-App Purchase code, no background modes, no associated domains. |
@@ -29,8 +29,8 @@ project file does not repeat either, and a test fails if it ever does
 (`reference/typecheck/Tests/AppStoreReadinessTests.swift`).
 
 The App Store Connect record exists, with the values above. The project
-says `1.0.3`, written the way the record writes it, so the uploaded build lands
-under that version. App Store Connect currently has `1.0.2` build `12` live.
+says `1.0.4`, written the way the record writes it, so the uploaded build lands
+under that version. App Store Connect currently has `1.0.3` build `13` live.
 
 **Each upload needs a new build number.** Raise `CURRENT_PROJECT_VERSION`
 (both configurations) before every archive after the first.
@@ -672,7 +672,7 @@ yes: `docs/accounts/PIN_COLUMNS_MIGRATION.md`.
 Do these in App Store Connect. Nothing here submits, merges, or deploys.
 
 1. Confirm the app record is bundle ID `com.34dev.jarvis`, Apple ID `6840402671`, SKU `JARVIS-IOS-001`.
-2. Version 1.0.3, build 13, once the archive below is uploaded. `manageAppVersionAndBuildNumber` is false, so the project’s 1.0.3 / 13 is what uploads.
+2. Version 1.0.4, build 14, once the archive below is uploaded. `manageAppVersionAndBuildNumber` is false, so the project’s 1.0.4 / 14 is what uploads.
 3. Name **Yamin**. Subtitle **AI admin for your team** (25 characters).
 4. Paste the description, keywords, support URL and privacy URL below.
 5. Privacy nutrition labels, matching `PrivacyInfo.xcprivacy` and the table below. Data used to track you: none.
