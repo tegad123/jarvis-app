@@ -636,6 +636,10 @@ From the human's first real test on tega: plain-language persona, honest capabil
   - Ledger: threads 6 → 6, messages 6 → 6, 0 with an author; `thread_reads` 6 rows, `thread_reads_seeded` +1; `channel_settings` empty (default: only on `@jarvis`). Reply reminders unchanged: "reply reminders on at 07:00, 17:00", today's 17:00 slot still `sent` with `text_followup_sent` 3 → 3 (the restart re-sent nothing). Mac synced 2 minutes after the restart; imessages 1216 → 1226.
 - **Rehearsal not yet:** it runs app 6d847b0 / skills 74c0fb1, 83 commits behind the others, with a real mailbox. Channels there means taking all of that, and a gateway restart onto the actor-reference Hermes (verify_hermes_actor_ref.py first). **Human, 2026-10-27: leave rehearsal as is.** It stays at 6d847b0 without team channels.
 
+## Decided 2026-12-26: iPhone 1.0.4 combines Channels dock, chat photos, and task cards
+
+The iPhone app on `main` already has the Share Extension (`com.34dev.jarvis.ShareExtension`, App Group `group.com.34dev.jarvis`, `yamin://share`). This build keeps that routing and adds the Channels dock, the chat photo upload fix, and task completion from the bottom pills only. App and Share Extension are both **1.0.4 (14)** so Apple's matching version rule holds. `jarvis://auth` and the Warm Editorial `#101C38` theme are unchanged. Not merged or deployed.
+
 ## Decided 2026-12-22: iPhone dock puts Channels where Inbox was
 
 Spencer asked for an easier way into team channels, and for Yamin's inbox to leave the dock. The iPhone bottom pill is now Tasks · Leads · Ask · Channels for every signed-in person, plus Approvals for owners and admins. Inbox moved into the initials account menu, still owner and admin only. Regular agents never see Approvals or Inbox. The Channels screen reuses the shell's thread list, unread previews, and create/rename/archive sheets. Not deployed.
