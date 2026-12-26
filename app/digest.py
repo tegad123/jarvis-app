@@ -14,6 +14,15 @@ priority) or short (overdue, due today, high priority and new since the last
 digest, then counts of the rest). Both keep the reply commands; a number
 always means the task listed under it.
 
+WHOSE TASKS: an owner's or admin's digest is the whole team, one block per
+assignee with the recipient first, as the digest was before 2026-11-30. It
+holds exactly what the recipient's Tasks list holds, so a private task (texts,
+personal mail) is in it only for the person it came from, is assigned to or
+was made by. A member's digest stays the work given to them. Past-due tasks
+whose due date is more than HIDE_OVERDUE_AFTER_DAYS ago are left out of the
+team-wide digest (both formats) and counted in its header; everything else the
+recipient can see is in the full format.
+
 THE SLOT STATE IS SHARED with digest_tick.py (hermes/state/digest_last_run.json):
 whichever of the two sends a slot first records it and the other skips it, so
 turning this on while the old timer still exists cannot double-send.
@@ -48,6 +57,10 @@ PRIORITIES = ("high", "medium", "low")
 # A result that ends the slot. Anything else is retried on the next tick.
 FINAL = ("sent", "shadowed", "writes_disabled", "sentinel_denied", "recipient_refused", "no_recipient")
 FORMATS = ("full", "short")
+TEAM_ROLES = ("owner", "admin")
+# The team-wide digest leaves out tasks whose due date passed more than this
+# many days ago, and says how many it left out.
+HIDE_OVERDUE_AFTER_DAYS = 90
 
 
 def _tc():
@@ -154,48 +167,128 @@ def eligible(row: Dict[str, Any], person_key: str, assigners: set) -> bool:
                  or reviewed_private(row, person_key)))
 
 
+def team_wide(role: Optional[str]) -> bool:
+    """The owner's and admins' digest covers the whole team, as it did before
+    the in-app digest; a member's covers only the work given to them."""
+    return role in TEAM_ROLES
+
+
 def tasks_for(person_key: str, role: Optional[str]) -> List[Dict[str, Any]]:
+    if team_wide(role):
+        # Exactly the recipient's own Tasks list: everyone's open team work,
+        # and private (texts, personal mail) tasks only where the recipient is
+        # their source, assignee or creator. tasks_store._scope_sql enforces it.
+        rows, _, _ = tasks_store.query_page(status=tasks_store.ACTIVE, person=person_key, role=role, limit=None)
+        return rows
     assigners = {"jarvis", _identity().owner_key()} - {None, ""}
     rows, _, _ = tasks_store.query_page(status=tasks_store.ACTIVE, assignee=person_key,
                                         person=person_key, role=role, limit=None)
     return [r for r in rows if eligible(r, person_key, assigners)]
 
 
-def build(rows: List[Dict[str, Any]], time_label: str, now: datetime) -> Dict[str, Any]:
-    """subject, plain, html and the position map (#n -> task id)."""
+UNASSIGNED = "Unassigned"
+
+
+def by_person(rows: List[Dict[str, Any]], me: Optional[str]) -> List[Tuple[str, List[Dict[str, Any]]]]:
+    """(heading, rows) per assignee: the recipient first, then everyone else
+    by name, unassigned last. Row order inside a group is kept."""
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    names: Dict[str, str] = {}
+    for r in rows:
+        key = r.get("assignee") or ""
+        groups.setdefault(key, []).append(r)
+        names[key] = (r.get("assignee_name") or key or UNASSIGNED) if key else UNASSIGNED
+    order = sorted(groups, key=lambda k: (k != me, k == "", names[k].lower(), k))
+    return [(names[k], groups[k]) for k in order]
+
+
+def split_long_overdue(rows: List[Dict[str, Any]], today) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(kept, hidden): hidden are past due by more than HIDE_OVERDUE_AFTER_DAYS."""
+    cutoff = (today - timedelta(days=HIDE_OVERDUE_AFTER_DAYS)).isoformat()
+    kept, hidden = [], []
+    for r in rows:
+        due = str(r.get("deadline") or "")[:10]
+        (hidden if r.get("is_overdue") and due and due < cutoff else kept).append(r)
+    return kept, hidden
+
+
+def _hidden_note(hidden: List[Dict[str, Any]]) -> str:
+    return f" - +{len(hidden)} older than {HIDE_OVERDUE_AFTER_DAYS} days hidden" if hidden else ""
+
+
+def _people_counts(people: Dict[str, Dict[str, int]], hidden: List[Dict[str, Any]], me: Optional[str],
+                   grouped: bool) -> Dict[str, Dict[str, int]]:
+    if not grouped:
+        return people
+    out = {name: dict(v, hidden=0) for name, v in people.items()}
+    for name, group in by_person(hidden, me):
+        out.setdefault(name, {"open": 0, "listed": 0, "hidden": 0})["hidden"] = len(group)
+    return out
+
+
+def _groups(rows: List[Dict[str, Any]], me: Optional[str], grouped: bool):
+    return by_person(rows, me) if grouped else [(None, rows)]
+
+
+def _person_heading(plain: List[str], page: List[str], name: Optional[str], text: str) -> None:
+    if name is None:
+        return
+    plain.append(f"\n=== {name.upper()} - {text} ===")
+    page.append(f"<h2 style='border-bottom:1px solid #ccc'>{html_mod.escape(name)} "
+                f"<small style='color:#666'>{html_mod.escape(text)}</small></h2>")
+
+
+def build(rows: List[Dict[str, Any]], time_label: str, now: datetime,
+          me: Optional[str] = None, grouped: bool = False,
+          hidden: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """subject, plain, html and the position map (#n -> task id).
+
+    grouped: one block per assignee (by_person), priorities inside each;
+    the numbers run on across the blocks. hidden: open tasks left out of the
+    list (split_long_overdue), counted in the subject and the header."""
+    hidden = hidden or []
     by = {p: [r for r in rows if r.get("priority") == p] for p in PRIORITIES}
-    ordered = by["high"] + by["medium"] + by["low"]
     stale = sum(1 for r in rows if r.get("stale"))
     date_str = now.strftime("%B %d, %Y").replace(" 0", " ")
-    subject = f"[JARVIS] {len(rows)} Open Tasks \u2014 {time_label} {now.strftime('%m/%d/%Y')}"
-    positions = [(i, r["task_id"]) for i, r in enumerate(ordered, start=1)]
+    subject = f"[JARVIS] {len(rows) + len(hidden)} Open Tasks \u2014 {time_label} {now.strftime('%m/%d/%Y')}"
     head = (f"{len(rows)} open tasks - {len(by['high'])} high / {len(by['medium'])} medium / "
-            f"{len(by['low'])} low - {stale} gone quiet")
+            f"{len(by['low'])} low - {stale} gone quiet{_hidden_note(hidden)}")
     plain = [f"Daily Task Digest - {time_label}, {date_str}", head, ""]
     page = [f"<h1>Daily Task Digest &mdash; {html_mod.escape(time_label)}, {date_str}</h1>",
             f"<p><strong>{html_mod.escape(head)}</strong></p>"]
+    positions: List[Tuple[int, str]] = []
+    people: Dict[str, Dict[str, int]] = {}
+    hl = "h3" if grouped else "h2"
     pos = 1
-    for p in PRIORITIES:
-        if not by[p]:
-            continue
-        plain.append(f"\n--- {p.upper()} PRIORITY ---")
-        page.append(f"<h2>{p.upper()} PRIORITY ({len(by[p])} tasks)</h2><ol start='{pos}'>")
-        for r in by[p]:
-            marks = ("[STALE] " if r.get("stale") else "") + ("OVERDUE " if r.get("is_overdue") else "")
-            due = f" | due {r['deadline']}" if r.get("deadline") else ""
-            who = r.get("assignee_name") or "\u2014"
-            plain.append(f"  #{pos} {marks}{r['title']} | {who}{due} | {r.get('days_open', 0)}d open | {r['task_id']}")
-            page.append(f"<li>{html_mod.escape(marks + r['title'])} &mdash; {html_mod.escape(who)}"
-                        f"{html_mod.escape(due)} &mdash; {r.get('days_open', 0)}d open"
-                        f" <small style='color:#999'>{r['task_id']}</small></li>")
-            pos += 1
-        page.append("</ol>")
+    for name, group in _groups(rows, me, grouped):
+        _person_heading(plain, page, name, f"{len(group)} open")
+        listed_before = pos
+        for p in PRIORITIES:
+            mine = [r for r in group if r.get("priority") == p]
+            if not mine:
+                continue
+            plain.append(f"\n--- {p.upper()} PRIORITY ---")
+            page.append(f"<{hl}>{p.upper()} PRIORITY ({len(mine)} tasks)</{hl}><ol start='{pos}'>")
+            for r in mine:
+                marks = ("[STALE] " if r.get("stale") else "") + ("OVERDUE " if r.get("is_overdue") else "")
+                due = f" | due {r['deadline']}" if r.get("deadline") else ""
+                who = r.get("assignee_name") or "\u2014"
+                plain.append(f"  #{pos} {marks}{r['title']} | {who}{due} | {r.get('days_open', 0)}d open | {r['task_id']}")
+                page.append(f"<li>{html_mod.escape(marks + r['title'])} &mdash; {html_mod.escape(who)}"
+                            f"{html_mod.escape(due)} &mdash; {r.get('days_open', 0)}d open"
+                            f" <small style='color:#999'>{r['task_id']}</small></li>")
+                positions.append((pos, r["task_id"]))
+                pos += 1
+            page.append("</ol>")
+        if name is not None:
+            people[name] = {"open": len(group), "listed": pos - listed_before}
     plain += REPLY_PLAIN
     page.append(REPLY_HTML)
     return {"subject": subject, "plain": "\n".join(plain) + "\n",
             "html": "<!DOCTYPE html><html><body style='font-family:Arial,sans-serif'>" + "".join(page) + "</body></html>",
-            "positions": positions, "counts": {**{p: len(by[p]) for p in PRIORITIES}, "total": len(rows),
-                                                "stale": stale}}
+            "positions": positions, "people": _people_counts(people, hidden, me, grouped),
+            "counts": {**{p: len(by[p]) for p in PRIORITIES}, "total": len(rows) + len(hidden), "stale": stale,
+                       "listed": len(positions), "hidden": len(hidden)}}
 
 
 REPLY_PLAIN = ["", "Reply to update tasks:", "  done 9              \u2192 mark #9 complete",
@@ -239,39 +332,62 @@ def section_of(row: Dict[str, Any], today, since: Optional[datetime]) -> Optiona
     return None
 
 
-def build_short(rows: List[Dict[str, Any]], time_label: str, now: datetime,
-                since: Optional[datetime]) -> Dict[str, Any]:
-    """The short digest: what needs doing now, numbered; the rest as counts."""
-    today = _local_today(now)
+def _sections(rows: List[Dict[str, Any]], today, since: Optional[datetime]):
     groups: Dict[str, List[Dict[str, Any]]] = {k: [] for k, _ in SHORT_SECTIONS}
     rest: List[Dict[str, Any]] = []
     for r in sorted(rows, key=lambda r: (PRIORITIES.index(r.get("priority") or "medium"), r.get("deadline") or "9999")):
         sec = section_of(r, today, since)
         (groups[sec] if sec else rest).append(r)
+    return groups, rest
+
+
+def build_short(rows: List[Dict[str, Any]], time_label: str, now: datetime,
+                since: Optional[datetime], me: Optional[str] = None, grouped: bool = False,
+                hidden: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """The short digest: what needs doing now, numbered; the rest as counts.
+
+    grouped: one block per assignee (by_person), each with its own sections
+    and its own count of the rest; the numbers run on across the blocks.
+    hidden: as in build()."""
+    hidden = hidden or []
+    today = _local_today(now)
+    groups, rest = _sections(rows, today, since)
     listed = sum(len(v) for v in groups.values())
     stale = sum(1 for r in rows if r.get("stale"))
     date_str = now.strftime("%B %d, %Y").replace(" 0", " ")
-    subject = f"[JARVIS] {len(rows)} Open Tasks \u2014 {time_label} {now.strftime('%m/%d/%Y')}"
+    subject = f"[JARVIS] {len(rows) + len(hidden)} Open Tasks \u2014 {time_label} {now.strftime('%m/%d/%Y')}"
     head = (f"{len(groups['overdue'])} overdue - {len(groups['today'])} due today - "
-            f"{len(groups['high'])} high priority - {len(groups['new'])} new")
+            f"{len(groups['high'])} high priority - {len(groups['new'])} new{_hidden_note(hidden)}")
     plain = [f"Daily Task Digest - {time_label}, {date_str}", head]
     page = [f"<h1>Daily Task Digest &mdash; {html_mod.escape(time_label)}, {date_str}</h1>",
             f"<p><strong>{html_mod.escape(head)}</strong></p>"]
     positions: List[Tuple[int, str]] = []
+    people: Dict[str, Dict[str, int]] = {}
+    hl = "h3" if grouped else "h2"
     pos = 1
-    for key, title in SHORT_SECTIONS:
-        if not groups[key]:
-            continue
-        plain.append(f"\n--- {title.upper()} ({len(groups[key])}) ---")
-        page.append(f"<h2>{html_mod.escape(title)} ({len(groups[key])})</h2><ol start='{pos}'>")
-        for r in groups[key]:
-            due = f" | due {r['deadline']}" if r.get("deadline") and key != "today" else ""
-            who = r.get("assignee_name") or "\u2014"
-            plain.append(f"  #{pos} {r['title']} | {who}{due}")
-            page.append(f"<li>{html_mod.escape(r['title'])} &mdash; {html_mod.escape(who)}{html_mod.escape(due)}</li>")
-            positions.append((pos, r["task_id"]))
-            pos += 1
-        page.append("</ol>")
+    for name, group in _groups(rows, me, grouped):
+        mine, theirs_rest = _sections(group, today, since) if grouped else (groups, rest)
+        n_listed = sum(len(v) for v in mine.values())
+        _person_heading(plain, page, name, f"{len(group)} open, {n_listed} listed")
+        for key, title in SHORT_SECTIONS:
+            if not mine[key]:
+                continue
+            plain.append(f"\n--- {title.upper()} ({len(mine[key])}) ---")
+            page.append(f"<{hl}>{html_mod.escape(title)} ({len(mine[key])})</{hl}><ol start='{pos}'>")
+            for r in mine[key]:
+                due = f" | due {r['deadline']}" if r.get("deadline") and key != "today" else ""
+                who = r.get("assignee_name") or "\u2014"
+                plain.append(f"  #{pos} {r['title']} | {who}{due}")
+                page.append(f"<li>{html_mod.escape(r['title'])} &mdash; {html_mod.escape(who)}{html_mod.escape(due)}</li>")
+                positions.append((pos, r["task_id"]))
+                pos += 1
+            page.append("</ol>")
+        if name is not None:
+            people[name] = {"open": len(group), "listed": n_listed}
+            if theirs_rest:
+                line = f"Plus {len(theirs_rest)} more open for {name}."
+                plain.append(f"\n  {line}")
+                page.append(f"<p style='color:#666'>{html_mod.escape(line)}</p>")
     if not listed:
         plain.append("\nNothing overdue, due today, high priority or new.")
         page.append("<p>Nothing overdue, due today, high priority or new.</p>")
@@ -283,9 +399,10 @@ def build_short(rows: List[Dict[str, Any]], time_label: str, now: datetime,
     page.append(f"<p>{html_mod.escape(rest_line)}</p>" + REPLY_HTML)
     return {"subject": subject, "plain": "\n".join(plain) + "\n",
             "html": "<!DOCTYPE html><html><body style='font-family:Arial,sans-serif'>" + "".join(page) + "</body></html>",
-            "positions": positions,
+            "positions": positions, "people": _people_counts(people, hidden, me, grouped),
             "counts": {**{p: sum(1 for r in rows if r.get("priority") == p) for p in PRIORITIES},
-                       "total": len(rows), "stale": stale, "listed": listed, "rest": len(rest),
+                       "total": len(rows) + len(hidden), "stale": stale, "listed": listed, "rest": len(rest),
+                       "hidden": len(hidden),
                        **{k: len(v) for k, v in groups.items()}}}
 
 
@@ -371,14 +488,17 @@ def send(time_label: str, now: Optional[datetime] = None, to: Optional[str] = No
         log.error("digest: the team mailbox is not connected (%s); nothing was sent", st.get("status"))
         return {"result": "not_connected"}
     rows = tasks_for(who["person_key"], who["role"])
+    grouped = team_wide(who["role"])
+    rows, hidden = split_long_overdue(rows, _local_today(now)) if grouped else (rows, [])
     if settings().get("format") == "short":
         since = last_sent(to)
         if since is None:
             threads_mod.bump_counter("digest_first_short")
             log.info("digest: no earlier digest to %s; nothing counts as new this time", to)
-        built = build_short(rows, time_label, now, since)
+        built = build_short(rows, time_label, now, since, me=who["person_key"], grouped=grouped,
+                            hidden=hidden)
     else:
-        built = build(rows, time_label, now)
+        built = build(rows, time_label, now, me=who["person_key"], grouped=grouped, hidden=hidden)
     digest_id = f"digest-{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     msg = EmailMessage()
     msg["To"], msg["From"], msg["Subject"] = to, mailbox, built["subject"]
