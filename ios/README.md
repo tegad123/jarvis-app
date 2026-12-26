@@ -47,14 +47,15 @@ preview named in the last column against the web picture in
 | Screen | Web source | SwiftUI source | Web picture | Preview |
 | --- | --- | --- | --- | --- |
 | Sign in | `frontend/src/screens/Login.tsx`, `jm/SignIn/SignIn.tsx` | `Screens/SignInScreen.swift` | `01-signin` | 01 |
-| Ask home, and the initials menu (channels, Members, Activity, Settings) | `frontend/src/components/Shell.tsx`, `jm/Sidebar/Sidebar.tsx`, `jm/ConversationRow` | `Screens/ShellView.swift`, `Screens/ChatHome.swift` | `04-home`, `20-home-light`, `23-home-member` | 04, 20, 23 |
+| Ask home, and the initials menu (Members, Inbox, Activity, Settings) | `frontend/src/components/Shell.tsx`, `jm/Sidebar/Sidebar.tsx`, `jm/ConversationRow` | `Screens/ShellView.swift`, `Screens/ChatHome.swift` | `04-home`, `20-home-light`, `23-home-member` | 04, 20, 23 |
+| Team channels | `jm/Sidebar/Sidebar.tsx`, `jm/ConversationRow` | `Screens/ChannelsScreen.swift` | none | 12b, 23b |
 | New channel, rename channel | `jm/NewChannelSheet/NewChannelSheet.tsx` | `Screens/ShellView.swift` (`NewChannelSheet`) | `05-new-channel-sheet` | 05 |
 | New category, rename, move a channel | `frontend/src/components/CategorySheet.tsx` | `Screens/ShellView.swift` (`CategorySheet`) | none | 05b |
 | Ask Jarvis and channels | `frontend/src/screens/Ask.tsx`, `jm/MessageBubble`, `jm/Composer`, `jm/StepList`, `jm/SystemLine`, `jm/FileChip` | `Screens/ChatScreen.swift` | `06-ask-direct`, `06b-ask-direct-empty`, `07-channel`, `09-channel-empty`, `21-ask-direct-light` | 06, 06b, 07, 09, 21 |
 | Channel members | `jm/MembersSheet/MembersSheet.tsx` | `Screens/ChatScreen.swift` (`MembersSheet`) | `08-channel-members-sheet` | 08 |
 | Activity | `frontend/src/screens/Feed.tsx`, `jm/ActivityRow`, `jm/TodaySummary`, `jm/FilterChips` | `Screens/ActivityScreen.swift` | `10-activity` | 10 |
 | Approvals | `frontend/src/screens/Approvals.tsx`, `jm/ApprovalCard` | `Screens/ApprovalsScreen.swift` | `11-approvals`, `11-approvals-full` | 11 |
-| Inbox | `frontend/src/screens/Inbox.tsx` | `Screens/InboxScreen.swift` | `12-inbox` | 12 |
+| Inbox (initials menu, owner and admin) | `frontend/src/screens/Inbox.tsx` | `Screens/InboxScreen.swift` | `12-inbox` | 12 |
 | Tasks | `frontend/src/screens/Tasks.tsx`, `jm/TaskRow` | `Screens/TasksScreen.swift` | `13-tasks`, `13-tasks-full`, `14-tasks-new` | 13, 14 |
 | Leads | `frontend/src/screens/Leads.tsx`, `jm/LeadRow` | `Screens/LeadsScreen.swift` | `15-leads`, `16-leads-new`, `16-leads-new-full`, `22-leads-light` | 15, 16, 22 |
 | One lead | `frontend/src/components/LeadSheet.tsx` | `Screens/LeadsScreen.swift` (`LeadSheet`) | `17-lead-sheet`, `17-lead-sheet-p2` | 17 |

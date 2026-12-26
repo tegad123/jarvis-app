@@ -109,6 +109,14 @@ let previewPeople = [
     Stage(.member) { ShellView() }
 }
 
+#Preview("23b Channels, member") {
+    Stage(.member) { ShellView(route: .nav(.channels)) }
+}
+
+#Preview("23c Menu, member") {
+    Stage(.member) { ShellView(menu: true) }
+}
+
 // MARK: - Chat
 
 #Preview("06 Ask Jarvis") {
@@ -161,6 +169,10 @@ let previewPeople = [
     Stage { ShellView(route: .nav(.inbox)) }
 }
 
+#Preview("12b Channels") {
+    Stage { ShellView(route: .nav(.channels)) }
+}
+
 #Preview("13 Tasks") {
     Stage { ShellView(route: .nav(.tasks)) }
 }
@@ -209,6 +221,10 @@ let previewPeople = [
 
 #Preview("Empty: Inbox") {
     Stage(.empty) { ShellView(route: .nav(.inbox)) }
+}
+
+#Preview("Empty: Channels") {
+    Stage(.empty) { ShellView(route: .nav(.channels)) }
 }
 
 #Preview("Empty: Tasks") {
