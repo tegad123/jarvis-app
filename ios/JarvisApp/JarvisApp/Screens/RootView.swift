@@ -23,13 +23,24 @@ struct RootView: View {
         }
         .preferredColorScheme(.light)
         .tint(Color.jmAccent)
-        .task { await model.resume() }
+        .task {
+            await model.resume()
+            model.lookForSharedItem()
+        }
+        .onOpenURL { url in
+            // Sign-in still comes back through the system sheet to jarvis://auth.
+            // yamin://share only means a Share Extension payload may be waiting.
+            if ShareWording.isShareURL(url) { model.lookForSharedItem() }
+        }
         .onChange(of: scenePhase) { _, phase in
             // Recorded so a sign-in sheet that ends here can be told from a
             // Cancel tap. It must not cancel the sheet: the person may be
             // in another app approving a Google prompt.
             Platform.noteForeground(phase)
-            if phase == .active { Task { await model.resume() } }
+            if phase == .active {
+                Task { await model.resume() }
+                model.lookForSharedItem()
+            }
         }
     }
 }

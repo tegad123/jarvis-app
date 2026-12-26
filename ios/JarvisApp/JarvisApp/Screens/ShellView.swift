@@ -62,6 +62,13 @@ struct ShellView: View {
     @State private var justCreated: String?
     /// A preview of a long drawer scrolls the channel list to its last row.
     private let revealListEnd: Bool
+    /// Photos from a Share Extension payload, uploaded when the chat opens.
+    @State private var shareFiles: [PickedFile] = []
+    @State private var shareTaskTitle = ""
+    @State private var shareLeadName = ""
+    @State private var shareLeadNotes = ""
+    @State private var pickingShareChannel = false
+    @State private var pendingShareChannel: SharePayload?
 
     /// Previews open straight onto a screen, or with the menu already open.
     init(route: Route? = nil, menu: Bool = false, revealListEnd: Bool = false) {
@@ -257,6 +264,26 @@ struct ShellView: View {
                 .id(mode.key)
             }
         }
+        .jmSheet(isPresented: pickingShareChannel, onClose: {
+            pickingShareChannel = false
+            pendingShareChannel = nil
+            model.finishShare()
+        }) {
+            ShareChannelPickSheet(
+                channels: channels,
+                onPick: { thread in
+                    pickingShareChannel = false
+                    if let payload = pendingShareChannel {
+                        pendingShareChannel = nil
+                        openSharedChat(threadID: thread.threadId, payload: payload)
+                    }
+                },
+                onClose: {
+                    pickingShareChannel = false
+                    pendingShareChannel = nil
+                    model.finishShare()
+                })
+        }
         .task {
             people = (try? await model.client.directory()) ?? []
         }
@@ -284,6 +311,19 @@ struct ShellView: View {
             case .thread(let id): route = .thread(id)
             case .approvals: select(.approvals)
             case .tasks: select(.tasks)
+            }
+        }
+        .onChange(of: model.pendingShare, initial: true) { _, _ in
+            applyPendingShare()
+        }
+        .onChange(of: threads?.map(\.threadId) ?? []) { _, _ in
+            applyPendingShare()
+        }
+        .onChange(of: route) { _, new in
+            if new != .nav(.tasks) { shareTaskTitle = "" }
+            if new != .nav(.leads) {
+                shareLeadName = ""
+                shareLeadNotes = ""
             }
         }
         .task {
@@ -379,6 +419,66 @@ struct ShellView: View {
         route = .nav(id)
     }
 
+    /// Puts a Share Extension payload on the matching screen. Waits for the
+    /// channel list when the destination is a conversation. Clears the App
+    /// Group item once the screen has it, so a later launch does not repeat.
+    private func applyPendingShare() {
+        guard let payload = model.pendingShare else { return }
+        if pickingShareChannel { return }
+        menuOpen = false
+        switch payload.destination {
+        case .ask:
+            if threads == nil && threadsError == nil { return }
+            shareFiles = model.shareFiles(for: payload)
+            let line = payload.composerText
+            if line.isEmpty && shareFiles.isEmpty {
+                model.finishShare()
+                return
+            }
+            homeDraft = line
+            sendHomeLine = false
+            if let direct {
+                route = .thread(direct.threadId)
+            } else {
+                route = nil
+            }
+            model.finishShare()
+        case .channel:
+            if threads == nil && threadsError == nil { return }
+            if let id = payload.channelId, threads?.contains(where: { $0.threadId == id }) == true {
+                openSharedChat(threadID: id, payload: payload)
+            } else {
+                pendingShareChannel = payload
+                pickingShareChannel = true
+            }
+        case .task:
+            // POST /api/tasks takes a title, not files. Keep a mention so the
+            // photos are not dropped without a word.
+            shareTaskTitle = ShareWording.textKeepingPhotoMention(
+                payload.composerText, imageCount: payload.imagePaths.count)
+            shareFiles = []
+            select(.tasks)
+            model.finishShare()
+        case .lead:
+            let prefill = ShareWording.leadPrefill(payload.composerText)
+            shareLeadName = prefill.name
+            let notes = prefill.notes.isEmpty && prefill.name.isEmpty ? payload.composerText : prefill.notes
+            shareLeadNotes = ShareWording.textKeepingPhotoMention(
+                notes, imageCount: payload.imagePaths.count)
+            shareFiles = []
+            select(.leads)
+            model.finishShare()
+        }
+    }
+
+    private func openSharedChat(threadID: String, payload: SharePayload) {
+        shareFiles = model.shareFiles(for: payload)
+        homeDraft = payload.composerText
+        sendHomeLine = false
+        route = .thread(threadID)
+        model.finishShare()
+    }
+
     // MARK: Screens
 
     @ViewBuilder
@@ -390,12 +490,13 @@ struct ShellView: View {
                     thread: thread, people: people, jarvisReplies: jarvisReplies, callNames: callNames,
                     openingLine: homeDraft,
                     sendOpening: sendHomeLine,
+                    openingFiles: shareFiles,
                     pendingApprovals: manager ? pending : 0,
                     onRead: { markRead(id) },
                     onThreadsChanged: { Task { await loadThreads() } },
-                    onConsumeOpening: { homeDraft = ""; sendHomeLine = false },
+                    onConsumeOpening: { homeDraft = ""; sendHomeLine = false; shareFiles = [] },
                     onApprovals: { open(.approvals) },
-                    onNewChat: { homeDraft = ""; sendHomeLine = false; self.route = nil },
+                    onNewChat: { homeDraft = ""; sendHomeLine = false; shareFiles = []; self.route = nil },
                     startAdding: manager && justCreated == thread.threadId,
                     onAddingDone: { justCreated = nil })
                 .id(thread.threadId)
@@ -425,9 +526,11 @@ struct ShellView: View {
             case .inbox:
                 InboxScreen()
             case .tasks:
-                TasksScreen(people: people)
+                TasksScreen(people: people, composing: !shareTaskTitle.isEmpty, openingTitle: shareTaskTitle)
             case .leads:
-                LeadsScreen(people: people)
+                LeadsScreen(
+                    people: people, composing: !shareLeadName.isEmpty || !shareLeadNotes.isEmpty,
+                    openingName: shareLeadName, openingNotes: shareLeadNotes)
             case .settings:
                 SettingsScreen()
             }
@@ -452,6 +555,8 @@ struct ShellView: View {
             if let replies = response.jarvisReplies { jarvisReplies = replies }
             if let names = response.callNames, !names.isEmpty { callNames = names }
             threadsError = nil
+            model.cacheShareChannels(response.threads)
+            applyPendingShare()
             return true
         } catch {
             if model.words(for: error, fallback: "") != nil {
@@ -1358,5 +1463,36 @@ struct CategorySheet: View {
         if busy { return }
         if !moving && trimmed.isEmpty { return }
         onSave(moving ? value : trimmed)
+    }
+}
+
+/// Shown when a share asked for a group chat and none was cached, or the
+/// cached id is no longer in the list.
+struct ShareChannelPickSheet: View {
+    var channels: [ThreadItem]
+    var onPick: (ThreadItem) -> Void
+    var onClose: () -> Void
+
+    var body: some View {
+        JMSheet(title: "Send to a group chat", onClose: onClose) {
+            if channels.isEmpty {
+                Text("No group chats yet. Create one, then share again.")
+                    .jmText(.bodySm)
+                    .foregroundStyle(Color.jmFgSecondary)
+            } else {
+                ForEach(channels) { thread in
+                    Button {
+                        onPick(thread)
+                    } label: {
+                        Text(thread.name)
+                            .jmText(.body)
+                            .foregroundStyle(Color.jmFg)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, JM.Space.s2)
+                    }
+                    .buttonStyle(JMPlainStyle())
+                }
+            }
+        }
     }
 }

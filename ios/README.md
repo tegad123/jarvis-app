@@ -18,8 +18,10 @@ The one thing the server gained for it is Sign in with Apple
 | `JarvisApp/JarvisApp/Components/` | Jarvis Mono components (`frontend/src/jm/*`) in SwiftUI. |
 | `JarvisApp/JarvisApp/Screens/` | One file per web screen. |
 | `JarvisApp/JarvisApp/Platform/Platform.swift` | Everything that needs UIKit: fonts, the system sign-in sheet, Sign in with Apple, pickers, pasteboard. |
-| `JarvisApp/Config/Signing.xcconfig` | The Apple team, the bundle id and the entitlements file. The one place they are set. |
-| `JarvisApp/Config/JarvisApp.entitlements` | Sign in with Apple, the app's only entitlement. |
+| `JarvisApp/Config/Signing.xcconfig` | The Apple team, the bundle id and the entitlements file. The one place they are set for the app. |
+| `JarvisApp/Config/ShareExtension.xcconfig` | The same three values for the Share Extension (`com.34dev.jarvis.ShareExtension`). |
+| `JarvisApp/Config/JarvisApp.entitlements` | Sign in with Apple, Push Notifications, and the App Group `group.com.34dev.jarvis`. |
+| `JarvisApp/ShareExtension/` | The Share Extension: links, text, and photos from other apps, handed to Yamin through the App Group. |
 | `JarvisApp/JarvisApp/PrivacyInfo.xcprivacy` | The privacy manifest: no tracking, UserDefaults (CA92.1), and the data the app sends to the team's server. |
 | `JarvisApp/JarvisApp/Preview/Previews.swift` | A `#Preview` per reference screenshot, on the same invented rows, with times in America/Chicago whatever the Mac's zone. |
 | `JarvisApp/JarvisApp/Preview/LaunchPreview.swift` | Debug builds only: `-JarvisPreview <nn>` opens the app on that preview. |

@@ -43,6 +43,9 @@ final class AppModel: ObservableObject {
     @Published var status: String?
     /// A tapped notification's screen, for the shell to open.
     @Published var pushRoute: PushRoute?
+    /// A share the Share Extension left in the App Group container, waiting
+    /// for a signed-in shell to route it. Nil when nothing is pending.
+    @Published var pendingShare: SharePayload?
     /// Light unless the person chose dark.
     @Published var light: Bool {
         didSet { UserDefaults.standard.set(light ? "light" : "dark", forKey: Self.themeKey) }
@@ -70,6 +73,7 @@ final class AppModel: ObservableObject {
         PushBridge.shared.onToken = { [weak self] token in Task { await self?.registerPush(token) } }
         PushBridge.shared.onTap = { [weak self] route in self?.pushRoute = route }
         pushRoute = PushBridge.shared.takeWaiting()
+        lookForSharedItem()
     }
 
     /// For previews: a client that is already pointed somewhere, and
@@ -117,6 +121,7 @@ final class AppModel: ObservableObject {
         Platform.forgetGoogleAccount()
         originText = ""
         UserDefaults.standard.removeObject(forKey: Self.originKey)
+        ShareStore.appGroup()?.clearChannels()
     }
 
     /// Signs out here, at the server, in the Keychain, and in the Google
@@ -126,6 +131,46 @@ final class AppModel: ObservableObject {
         await client.logout()
         session = nil
         Platform.forgetGoogleAccount()
+        ShareStore.appGroup()?.clearChannels()
+    }
+
+    /// Reads a payload the Share Extension saved. Does nothing when the App
+    /// Group is missing or nothing is pending, so a normal launch is unchanged.
+    func lookForSharedItem() {
+        guard pendingShare == nil else { return }
+        pendingShare = ShareStore.appGroup()?.loadPending()
+    }
+
+    /// Photos copied into the App Group, prepared the same way a picked photo is.
+    func shareFiles(for payload: SharePayload) -> [PickedFile] {
+        guard let store = ShareStore.appGroup() else { return [] }
+        return payload.imagePaths.compactMap { path in
+            guard let data = store.imageData(relativePath: path) else { return nil }
+            let jpeg = Platform.preparedPhoto(data)
+            let bytes = jpeg ?? data
+            guard bytes.count <= maxUploadBytes else { return nil }
+            let raw = (path as NSString).lastPathComponent
+            let filename: String
+            if jpeg != nil {
+                let base = (raw as NSString).deletingPathExtension
+                filename = (base.isEmpty ? "photo" : base) + ".jpg"
+            } else {
+                filename = raw.isEmpty ? "photo.jpg" : raw
+            }
+            return PickedFile(filename: filename, mime: jpeg == nil ? "application/octet-stream" : "image/jpeg", data: bytes)
+        }
+    }
+
+    func cacheShareChannels(_ threads: [ThreadItem]) {
+        let channels = threads.filter { !$0.direct }.map { ShareChannel(id: $0.threadId, name: $0.name) }
+        try? ShareStore.appGroup()?.saveChannels(channels)
+    }
+
+    /// Drops the App Group payload and its temp files so the share cannot
+    /// fire twice. Call after the shell has put the content on screen.
+    func finishShare() {
+        ShareStore.appGroup()?.clearPending()
+        pendingShare = nil
     }
 
     /// Notifications for whoever is signed in. The token iOS hands back goes
